@@ -5,10 +5,11 @@ import type { CollectionSnapshot, LocalMedia, NoteEditEvent, PcCard, PcNote, Rev
 import { downloadAnkiSnapshot } from './ankiConnect';
 import { AnkiDrive, backupPending, sha256 } from './ankiDrive';
 import { emergencyExport } from './ankiExport';
-import { openAnkiDb } from './ankiDb';
+import { inSelection, openAnkiDb } from './ankiDb';
 import { cardContent, isSafeTextEdit } from './ankiRender';
 import { mediaRef, requiredMedia, stagePcMedia } from './ankiMedia';
 import { provisionalReview, schedulerOffset } from './ankiSchedule';
+import { synchronize } from './ankiSync';
 
 const createdAt = '2026-01-01T08:00:00.000Z';
 const selection = { deck: 'Sample', subdecks: true, horizon: 'whole' } as const;
@@ -406,5 +407,165 @@ test('emergency manifest preserves pending references and ZIP includes raw media
   assert.ok(extracted.has('pending-manifest.json'));
   assert.ok(extracted.has(json.batches[0].filename));
   assert.deepEqual(extracted.get('media/' + media.id + '/' + media.name), new Uint8Array(await media.blob.arrayBuffer()));
+  db.close();
+});
+
+test('excludes suspended cards even on whole horizon and retains buried cards outside today due queue', () => {
+  const suspended: PcCard = { ...card, cardId: 101, queue: -1, dueOffset: 0 };
+  const siblingBuried: PcCard = { ...card, cardId: 102, queue: -2, dueOffset: 1 };
+  const manualBuried: PcCard = { ...card, cardId: 103, queue: -3, dueOffset: 1 };
+  const dueToday: PcCard = { ...card, cardId: 104, queue: 2, dueOffset: 0 };
+  assert.equal(inSelection(suspended, { deck: '', subdecks: true, horizon: 'whole' }, createdAt), false);
+  assert.equal(inSelection(suspended, { deck: '', subdecks: true, horizon: 'next7' }, createdAt), false);
+  assert.equal(inSelection(suspended, { deck: '', subdecks: true, horizon: 'today' }, createdAt), false);
+  assert.equal(inSelection(siblingBuried, { deck: '', subdecks: true, horizon: 'whole' }, createdAt), true);
+  assert.equal(inSelection(siblingBuried, { deck: '', subdecks: true, horizon: 'today' }, createdAt), false);
+  assert.equal(inSelection(manualBuried, { deck: '', subdecks: true, horizon: 'whole' }, createdAt), true);
+  assert.equal(inSelection(manualBuried, { deck: '', subdecks: true, horizon: 'today' }, createdAt), false);
+  assert.equal(inSelection(dueToday, { deck: '', subdecks: true, horizon: 'today' }, createdAt), true);
+});
+
+test('handles partial cloze sync, dynamic unsuspend delta with media, suspend pruning, and orphan media GC', async t => {
+  const profileId = 'b'.repeat(64);
+  const collectionId = crypto.randomUUID();
+  const scheduler = { today: 300, nextRollover: '2026-01-02T01:00:00.000Z' };
+  const db = await openAnkiDb(crypto.randomUUID());
+
+  const clozeNote: PcNote = {
+    noteId: 50, modelName: 'Cloze', tags: [], mod: 1,
+    fields: {
+      Text: { value: '{{c1::First}} {{c2::Second}} <img src="shared_cloze.png">', order: 0 },
+      'Back Extra': { value: '', order: 1 },
+    },
+  };
+  const c1: PcCard = {
+    cardId: 501, note: 50, modelName: 'Cloze', deckName: 'Sample', mod: 1, ord: 0,
+    question: 'c1 q <img src="shared_cloze.png">', answer: 'c1 a', queue: 2, due: 300, dueOffset: 0, lapses: 0, interval: 1,
+  };
+  const c2: PcCard = {
+    cardId: 502, note: 50, modelName: 'Cloze', deckName: 'Sample', mod: 1, ord: 1,
+    question: 'c2 q <img src="shared_cloze.png">', answer: 'c2 a', queue: 2, due: 301, dueOffset: 1, lapses: 0, interval: 1,
+  };
+  const suspendedCard: PcCard = {
+    cardId: 599, note: 59, modelName: 'Basic', deckName: 'Sample', mod: 1, ord: 0,
+    question: 'susp', answer: 'susp', queue: -1, due: 0, dueOffset: null, lapses: 0, interval: 0,
+  };
+
+  // Seed initial snapshot containing ONLY c1 (c2 suspended on PC) + accidental suspendedCard (filtered out locally).
+  await db.installSnapshot({
+    ...collection(profileId), collectionId, scheduler, deltaCursor: 10,
+    cards: [c1, suspendedCard], notes: [clozeNote],
+    models: [{ name: 'Cloze', id: 2, fields: ['Text', 'Back Extra'], templates: { Cloze: { Front: '{{cloze:Text}}', Back: '{{cloze:Text}}' } }, css: '' }],
+  });
+  let state = await db.readProfile(profileId);
+  assert.deepEqual(state.cards.map(c => c.cardId), [501]);
+
+  // Cache shared_cloze.png and a pending user upload image that MUST survive orphan GC.
+  const clozeBlob = new Blob(['cloze-bytes'], { type: 'image/png' });
+  const clozeHash = await sha256(clozeBlob);
+  await db.linkLibraryMedia(profileId, 'shared_cloze.png', clozeHash, 'image/png', clozeBlob.size, clozeBlob);
+  const uploadBlob = new Blob(['user-upload-bytes'], { type: 'image/png' });
+  const uploadHash = await sha256(uploadBlob);
+  const uploadFile: LocalMedia = {
+    id: uploadHash, name: 'ht_' + uploadHash + '.png', mime: 'image/png',
+    size: uploadBlob.size, sha256: uploadHash, status: 'local', blob: uploadBlob,
+  };
+  await db.addMedia(profileId, uploadFile);
+  await db.recordEdit({
+    id: crypto.randomUUID(), kind: 'note-edit', profileId, collectionId, createdAt,
+    noteId: 50, fields: { 'Back Extra': '<img src="' + uploadFile.name + '">' },
+    baseFields: { 'Back Extra': '' }, baseRevision: { note: 1 }, media_refs: [mediaRef(uploadFile)],
+  }, null, [uploadFile]);
+
+  // Prepare newly unsuspended note + card + model + media arriving on delta.
+  const newImgBlob = new Blob(['unsuspended-media'], { type: 'image/png' });
+  const newImgHash = await sha256(newImgBlob);
+  const unsuspendedNote: PcNote = {
+    noteId: 60, modelName: 'Special', tags: [], mod: 2,
+    fields: { Front: { value: 'New <img src="fresh_unsusp.png">', order: 0 }, Back: { value: 'Back', order: 1 } },
+  };
+  const unsuspendedCard: PcCard = {
+    cardId: 601, note: 60, modelName: 'Special', deckName: 'Sample', mod: 2, ord: 0,
+    question: 'New <img src="fresh_unsusp.png">', answer: 'Back', queue: 0, due: 1, dueOffset: 0, lapses: 0, interval: 0,
+  };
+  const specialModel = {
+    name: 'Special', id: 9, fields: ['Front', 'Back'],
+    templates: { 'Card 1': { Front: '{{Front}}', Back: '{{Back}}' } }, css: '.special{}',
+  };
+
+  let fetchedMedia = 0;
+  t.mock.method(globalThis, 'fetch', async (url: URL, init?: RequestInit) => {
+    const pathname = url.pathname;
+    if (pathname === '/sync/status') {
+      const body = JSON.parse(String(init?.body));
+      return response({ profileId, collectionId, events: body.event_ids.map((id: string) => ({ eventId: id, status: 'pending', result: null })) });
+    }
+    if (pathname === '/sync/push') {
+      const body = JSON.parse(String(init?.body));
+      const ids = body.batches.map((b: { batch_id: string }) => b.batch_id);
+      return response({ profileId, collectionId, events: ids.map((id: string) => ({ eventId: id, status: 'pending', result: null })) });
+    }
+    if (pathname === '/media') {
+      return response({ name: uploadFile.name, sha256: uploadHash, size: uploadBlob.size, mime: 'image/png' });
+    }
+    if (pathname === '/media/' + uploadFile.name) {
+      return new Response(null, { status: 200, headers: { 'X-Media-SHA256': uploadHash, 'Content-Length': String(uploadBlob.size), 'Content-Type': 'image/png' } });
+    }
+    if (pathname === '/sync/delta') {
+      return response({
+        profileId, collectionId, cursor: 14, hasMore: false, scheduler, reviewedToday: 0,
+        models: [specialModel],
+        changes: [
+          { kind: 'cards', id: 502, record: c2 },
+          { kind: 'notes', id: 60, record: unsuspendedNote },
+          { kind: 'cards', id: 601, record: unsuspendedCard },
+        ],
+      });
+    }
+    if (pathname === '/media/fresh_unsusp.png') {
+      const headers = { 'X-Media-SHA256': newImgHash, 'Content-Length': String(newImgBlob.size), 'Content-Type': 'image/png' };
+      if (init?.method === 'HEAD') return new Response(null, { status: 200, headers });
+      fetchedMedia++;
+      return new Response(newImgBlob, { status: 200, headers });
+    }
+    if (pathname === '/media/shared_cloze.png') {
+      const headers = { 'X-Media-SHA256': clozeHash, 'Content-Length': String(clozeBlob.size), 'Content-Type': 'image/png' };
+      if (init?.method === 'HEAD') return new Response(null, { status: 200, headers });
+      return new Response(clozeBlob, { status: 200, headers });
+    }
+    throw new Error('Unexpected fetch: ' + pathname);
+  });
+
+  await synchronize(db, { url: 'https://bridge.test', token: 'tok', profileId, collectionId });
+  state = await db.readProfile(profileId);
+  assert.deepEqual(state.cards.map(c => c.cardId).sort((a, b) => a - b), [501, 502, 601]);
+  assert.ok(state.models.has('Special'));
+  assert.equal(fetchedMedia, 1);
+  assert.ok(await db.cardMedia(profileId, 'fresh_unsusp.png'));
+
+  // Suspend c1 (record: null): c1 pruned, clozeNote (50) and shared_cloze.png KEPT because c2 is still active.
+  await db.applySync(profileId, collectionId, 14, [{
+    profileId, collectionId, cursor: 15, hasMore: false, scheduler, reviewedToday: 0,
+    changes: [{ kind: 'cards', id: 501, record: null }],
+  }], []);
+  state = await db.readProfile(profileId);
+  assert.deepEqual(state.cards.map(c => c.cardId).sort((a, b) => a - b), [502, 601]);
+  assert.ok(state.notes.has(50));
+  assert.ok(await db.cardMedia(profileId, 'shared_cloze.png'));
+
+  // Suspend c2 via queue === -1 AND resolve pending edit referencing uploadFile? No, keep pending upload queued!
+  // c2 pruned, note 50 pruned (0 active cards remain), shared_cloze.png garbage-collected,
+  // fresh_unsusp.png kept (note 60 still active), pending uploadFile in 'media' store PRESERVED.
+  await db.applySync(profileId, collectionId, 15, [{
+    profileId, collectionId, cursor: 16, hasMore: false, scheduler, reviewedToday: 0,
+    changes: [{ kind: 'cards', id: 502, record: { ...c2, queue: -1 } }],
+  }], []);
+  state = await db.readProfile(profileId);
+  assert.deepEqual(state.cards.map(c => c.cardId), [601]);
+  assert.equal(state.notes.has(50), false);
+  assert.equal(await db.cardMedia(profileId, 'shared_cloze.png'), undefined);
+  assert.ok(await db.cardMedia(profileId, 'fresh_unsusp.png'));
+  assert.ok(await db.cardMedia(profileId, uploadFile.name));
+  assert.equal((await db.libraryUsage()).files, 1);
   db.close();
 });

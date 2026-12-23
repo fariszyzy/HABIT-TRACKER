@@ -1,5 +1,5 @@
 import type { AnkiDb } from './ankiDb';
-import type { CollectionSnapshot, LocalMedia, MediaRef, PendingEvent } from '../types/anki';
+import type { CollectionSnapshot, LocalMedia, MediaRef, PcCard, PcModel, PcNote, PendingEvent } from '../types/anki';
 import { validateAnkiBridgeUrl } from './ankiCloze';
 
 export const MAX_MEDIA_BYTES = 32 * 1024 * 1024;
@@ -47,24 +47,36 @@ export function mediaNames(markup: string) {
     const media = libraryMediaName(value);
     if (media) names.add(media.name);
   };
-  const doc = document.createElement('template');
-  doc.innerHTML = markup;
-  const visit = (root: DocumentFragment) => {
-    for (const el of root.querySelectorAll('*')) {
-      for (const attr of ['src', 'poster', 'href', 'xlink:href', 'data', 'background']) {
-        const value = el.getAttribute(attr);
-        if (value) add(value);
+  if (typeof document !== 'undefined') {
+    const doc = document.createElement('template');
+    doc.innerHTML = markup;
+    const visit = (root: DocumentFragment) => {
+      for (const el of root.querySelectorAll('*')) {
+        for (const attr of ['src', 'poster', 'href', 'xlink:href', 'data', 'background']) {
+          const value = el.getAttribute(attr);
+          if (value) add(value);
+        }
+        for (const entry of (el.getAttribute('srcset') ?? '').split(',')) {
+          if (entry.trim()) add(entry.trim().split(/\s+/)[0]);
+        }
+        for (const match of (el.getAttribute('style') ?? '').matchAll(cssUrlPattern)) {
+          add(cssUnescape(match[1] ?? match[2] ?? match[3]));
+        }
+        if (el instanceof HTMLTemplateElement) visit(el.content);
       }
-      for (const entry of (el.getAttribute('srcset') ?? '').split(',')) {
+    };
+    visit(doc.content);
+  } else {
+    // Node fallback (unit tests / headless GC) without a DOM.
+    for (const match of markup.matchAll(/\b(?:src|poster|href|xlink:href|data|background)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi)) {
+      add(match[1] ?? match[2] ?? match[3]);
+    }
+    for (const match of markup.matchAll(/\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
+      for (const entry of (match[1] ?? match[2]).split(',')) {
         if (entry.trim()) add(entry.trim().split(/\s+/)[0]);
       }
-      for (const match of (el.getAttribute('style') ?? '').matchAll(cssUrlPattern)) {
-        add(cssUnescape(match[1] ?? match[2] ?? match[3]));
-      }
-      if (el instanceof HTMLTemplateElement) visit(el.content);
     }
-  };
-  visit(doc.content);
+  }
   add(markup);
   for (const match of markup.matchAll(soundPattern)) add(match[1]);
   for (const match of markup.matchAll(cssUrlPattern)) add(cssUnescape(match[1] ?? match[2] ?? match[3]));
@@ -86,20 +98,20 @@ function mediaRequest(session: BridgeMediaSession, path: string, options: Reques
   }).catch(() => { throw new Error('تعذّر الاتصال بجسر الحاسوب. بقيت النسخة المحلية متاحة.'); });
 }
 
-export async function cacheSnapshotMedia(
-  db: AnkiDb, session: BridgeMediaSession, snapshot: CollectionSnapshot,
-  report: (loaded: number, total: number) => void,
+export async function cacheMediaForNotes(
+  db: AnkiDb, session: BridgeMediaSession, notes: PcNote[], models: PcModel[] = [],
+  report: (loaded: number, total: number) => void = () => {}, cards: PcCard[] = [],
 ) {
-  const usedModels = new Set(snapshot.notes.map(note => note.modelName));
+  const usedModels = new Set(notes.map(note => note.modelName));
   const names = new Set<string>();
   const add = (text: string) => { for (const name of mediaNames(text)) names.add(name); };
-  for (const note of snapshot.notes) Object.values(note.fields).forEach(field => add(field.value));
-  for (const model of snapshot.models) {
+  for (const note of notes) Object.values(note.fields).forEach(field => add(field.value));
+  for (const model of models) {
     if (!usedModels.has(model.name)) continue;
     add(model.css);
     Object.values(model.templates).forEach(template => { add(template.Front); add(template.Back); });
   }
-  for (const card of snapshot.cards) { add(card.question); add(card.answer); }
+  for (const card of cards) { add(card.question); add(card.answer); }
   let loaded = 0;
   let missing = 0;
   report(loaded, names.size);
@@ -130,6 +142,13 @@ export async function cacheSnapshotMedia(
     report(++loaded, names.size);
   }
   return missing;
+}
+
+export async function cacheSnapshotMedia(
+  db: AnkiDb, session: BridgeMediaSession, snapshot: CollectionSnapshot,
+  report: (loaded: number, total: number) => void,
+) {
+  return cacheMediaForNotes(db, session, snapshot.notes, snapshot.models, report, snapshot.cards);
 }
 
 export function ownMediaName(name: string) {

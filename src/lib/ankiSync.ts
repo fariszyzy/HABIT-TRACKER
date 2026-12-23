@@ -1,7 +1,7 @@
-import type { SyncDelta, SyncReceipt } from '../types/anki';
+import type { PcCard, PcModel, PcNote, SyncDelta, SyncReceipt } from '../types/anki';
 import type { AnkiDb } from './ankiDb';
 import { eventManifest, requiredMedia } from './ankiDrive';
-import { stageEventMedia } from './ankiMedia';
+import { cacheMediaForNotes, stageEventMedia } from './ankiMedia';
 
 interface SyncSession {
   url: string;
@@ -10,7 +10,11 @@ interface SyncSession {
   collectionId: string;
 }
 
-export async function synchronize(db: AnkiDb, session: SyncSession) {
+export async function synchronize(
+  db: AnkiDb,
+  session: SyncSession,
+  onMediaProgress?: (loaded: number, total: number) => void,
+) {
   const { profileId, collectionId } = session;
   const local = await db.readProfile(profileId);
   if (local.meta?.collectionId !== collectionId) throw new Error('نزّل نفس مجموعة أنكي قبل إرسال التغييرات.');
@@ -54,8 +58,33 @@ export async function synchronize(db: AnkiDb, session: SyncSession) {
     pages.push(page);
   } while (pages.at(-1)?.hasMore);
   await db.applySync(profileId, collectionId, cursor, pages, [...receipts.values()]);
-  return { applied: [...receipts.values()].filter(row => row.status === 'applied').length,
-    legacy: all.filter(row => !row.event.collectionId && row.status !== 'resolved').length };
+  const updatedNotes = new Map<number, PcNote>();
+  const updatedCards = new Map<number, PcCard>();
+  const updatedModels = new Map<string, PcModel>();
+  for (const page of pages) {
+    for (const model of page.models ?? []) updatedModels.set(model.name, model);
+    for (const change of page.changes) {
+      if (change.record === null) continue;
+      if (change.kind === 'notes') updatedNotes.set(change.id, change.record);
+      else if (change.record.queue !== -1) updatedCards.set(change.id, change.record);
+    }
+  }
+  let missingMedia = 0;
+  if (updatedNotes.size || updatedCards.size) {
+    missingMedia = await cacheMediaForNotes(
+      db,
+      { url: session.url, token: session.token, profileId, collectionId },
+      [...updatedNotes.values()],
+      [...updatedModels.values()],
+      onMediaProgress,
+      [...updatedCards.values()],
+    );
+  }
+  return {
+    applied: [...receipts.values()].filter(row => row.status === 'applied').length,
+    legacy: all.filter(row => !row.event.collectionId && row.status !== 'resolved').length,
+    missingMedia,
+  };
 
   function record(events: SyncReceipt[], requested: string[]) {
     if (!Array.isArray(events) || events.length !== requested.length ||

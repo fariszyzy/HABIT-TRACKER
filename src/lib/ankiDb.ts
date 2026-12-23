@@ -1,9 +1,11 @@
 import {
   DEFAULT_ANKI_CONFIG, type AnkiBridgeConfig, type CollectionSnapshot, type DriveReservation,
-  type LocalMedia, type NoteCreateEvent, type NoteEditEvent, type PendingEvent, type QueuedEvent, type ReviewEvent,
+  type LocalMedia, type NoteCreateEvent, type NoteEditEvent, type PcCard, type PcModel, type PcNote,
+  type PendingEvent, type QueuedEvent, type ReviewEvent,
   type ReviewHorizon, type SyncReceipt, type SyncDelta, type ProvisionalSchedule,
 } from '../types/anki';
 import { toLocalDateKey } from '../utils/habitEngine';
+import { mediaNames } from './ankiMedia';
 
 export interface ProfileSettings {
   deck: string;
@@ -124,7 +126,7 @@ export class AnkiDb {
     const { cards, notes, decks, models, ...meta } = snapshot;
     const profile = meta.profileId;
     await this.run([...entityStores, 'collections', 'settings', 'cardPreferences', 'specialties', 'progress', 'noteEdits',
-      'libraryMedia'], 'readwrite', async tx => {
+      'queue', 'libraryMedia', 'libraryBlobs'], 'readwrite', async tx => {
       const current = await this.get<CollectionMeta>(tx, 'collections', profile);
       if (current && Date.parse(current.capturedAt) > Date.parse(meta.capturedAt)) return;
       const changedCollection = current && current.collectionId !== meta.collectionId;
@@ -143,12 +145,18 @@ export class AnkiDb {
           if (inSelection(value, meta.selection, meta.capturedAt)) tx.objectStore('cards').delete(key);
         }
       }
-      for (const card of cards) this.put(tx, 'cards', [profile, card.cardId], { ...card, observedAt: meta.capturedAt });
+      for (const card of cards) {
+        if (card.queue === -1) continue;
+        this.put(tx, 'cards', [profile, card.cardId], { ...card, observedAt: meta.capturedAt });
+      }
       for (const note of notes) this.put(tx, 'notes', [profile, note.noteId], note);
       for (const deck of decks) this.put(tx, 'decks', [profile, deck.id], deck);
       for (const model of models) this.put(tx, 'models', [profile, model.name], model);
+      const validCursor = typeof meta.deltaCursor === 'number' && Number.isSafeInteger(meta.deltaCursor) && meta.deltaCursor >= 0
+        ? meta.deltaCursor : undefined;
       this.put(tx, 'collections', profile, {
         ...meta, lastSyncTimestamp: new Date().toISOString(), cursor: meta.snapshotId,
+        ...(validCursor !== undefined ? { deltaCursor: validCursor } : {}),
       } satisfies CollectionMeta);
       this.put(tx, 'settings', 'profile', profile);
       this.put(tx, 'settings', [profile, 'review'], meta.selection);
@@ -166,6 +174,7 @@ export class AnkiDb {
         }
         this.put(tx, 'settings', 'legacy-migrated', true);
       }
+      await this.pruneOrphanLibraryMediaTx(tx);
     });
   }
 
@@ -366,19 +375,88 @@ export class AnkiDb {
     }
   }
 
+  private async pruneOrphanLibraryMediaTx(tx: IDBTransaction) {
+    const referenced = new Set<string>();
+    const add = (text: string) => { for (const name of mediaNames(text)) referenced.add(name); };
+    const [notes, cards, models, queueRows, libraryEntries, blobKeys] = await Promise.all([
+      this.entries<PcNote>(tx, 'notes'),
+      this.entries<PcCard>(tx, 'cards'),
+      this.entries<PcModel>(tx, 'models'),
+      this.entries<QueuedEvent>(tx, 'queue'),
+      this.entries<LibraryMedia>(tx, 'libraryMedia'),
+      request<IDBValidKey[]>(tx.objectStore('libraryBlobs').getAllKeys()),
+    ]);
+    for (const { value: note } of notes) {
+      Object.values(note.fields).forEach(field => add(field.value));
+    }
+    for (const { value: card } of cards) {
+      add(card.question);
+      add(card.answer);
+    }
+    for (const { value: model } of models) {
+      add(model.css);
+      Object.values(model.templates).forEach(template => { add(template.Front); add(template.Back); });
+    }
+    for (const { value: row } of queueRows) {
+      if (row.status === 'resolved') continue;
+      for (const ref of row.event.media_refs) referenced.add(ref.name);
+      if (row.event.kind !== 'review') {
+        Object.values(row.event.fields).forEach(value => add(value));
+      }
+    }
+    const usedHashes = new Set<string>();
+    let removedLinks = 0;
+    for (const { key, value } of libraryEntries) {
+      const name = (key as [string, string])[1];
+      if (referenced.has(name)) {
+        usedHashes.add(value.hash);
+      } else {
+        tx.objectStore('libraryMedia').delete(key);
+        removedLinks++;
+      }
+    }
+    let removedBlobs = 0;
+    for (const key of blobKeys) {
+      if (!usedHashes.has(key as string)) {
+        tx.objectStore('libraryBlobs').delete(key);
+        removedBlobs++;
+      }
+    }
+    return { removedLinks, removedBlobs };
+  }
+
+  async pruneOrphanLibraryMedia() {
+    return this.run(['notes', 'cards', 'models', 'queue', 'libraryMedia', 'libraryBlobs'], 'readwrite',
+      tx => this.pruneOrphanLibraryMediaTx(tx));
+  }
+
   async applySync(profile: string, collection: string, baseCursor: number, pages: SyncDelta[], receipts: SyncReceipt[]) {
-    await this.run(['collections', 'cards', 'notes', 'queue', 'progress', 'noteEdits', 'settings'], 'readwrite', async tx => {
+    return this.run(['collections', 'cards', 'notes', 'models', 'queue', 'progress', 'noteEdits', 'settings',
+      'libraryMedia', 'libraryBlobs'], 'readwrite', async tx => {
       const meta = await this.get<CollectionMeta>(tx, 'collections', profile);
       if (meta?.collectionId !== collection || (meta.deltaCursor ?? 0) !== baseCursor) {
         throw new Error('تغيّر الملف المحفوظ أثناء المزامنة. أعد المحاولة.');
       }
       const observedAt = new Date().toISOString();
+      const prunedCardIds = new Set<number>();
       for (const page of pages) {
         if (page.profileId !== profile || page.collectionId !== collection) throw new Error('تغيّر ملف أنكي النشط.');
+        for (const model of page.models ?? []) {
+          this.put(tx, 'models', [profile, model.name], model);
+        }
         for (const delta of page.changes) {
           const key = [profile, delta.id];
-          if (delta.record === null) tx.objectStore(delta.kind).delete(key);
-          else this.put(tx, delta.kind, key, delta.kind === 'cards' ? { ...delta.record, observedAt } : delta.record);
+          if (delta.kind === 'cards') {
+            if (delta.record === null || delta.record.queue === -1) {
+              tx.objectStore('cards').delete(key);
+              prunedCardIds.add(delta.id);
+            } else {
+              this.put(tx, 'cards', key, { ...delta.record, observedAt });
+            }
+          } else {
+            if (delta.record === null) tx.objectStore('notes').delete(key);
+            else this.put(tx, 'notes', key, delta.record);
+          }
         }
       }
       for (const receipt of receipts) {
@@ -401,10 +479,29 @@ export class AnkiDb {
           this.put(tx, 'queue', key, { ...row, status: 'conflict', conflict: receipt.result } satisfies QueuedEvent);
         }
       }
+      if (prunedCardIds.size) {
+        const queuedRows = await this.entries<QueuedEvent>(tx, 'queue', profile);
+        const queuedReviewCards = new Set(queuedRows
+          .filter(({ value }) => value.status !== 'resolved' && value.event.kind === 'review')
+          .map(({ value }) => (value.event as ReviewEvent).cardId));
+        for (const cardId of prunedCardIds) {
+          if (!queuedReviewCards.has(cardId)) tx.objectStore('progress').delete([profile, cardId]);
+        }
+      }
+      const [remainingCards, remainingNotes] = await Promise.all([
+        this.entries<PcCard>(tx, 'cards', profile),
+        this.entries<PcNote>(tx, 'notes', profile),
+      ]);
+      const activeNoteIds = new Set(remainingCards.map(({ value }) => value.note));
+      for (const { key, value } of remainingNotes) {
+        if (!activeNoteIds.has(value.noteId)) tx.objectStore('notes').delete(key);
+      }
+      const gc = await this.pruneOrphanLibraryMediaTx(tx);
       const last = pages.at(-1);
       if (last) this.put(tx, 'collections', profile, { ...meta, deltaCursor: last.cursor,
         reviewedToday: last.reviewedToday, capturedAt: observedAt, scheduler: last.scheduler,
         lastSyncTimestamp: observedAt } satisfies CollectionMeta);
+      return gc;
     });
   }
 
@@ -537,6 +634,7 @@ export function inSelection(
 ) {
   if (settings.deck && card.deckName !== settings.deck &&
       !(settings.subdecks && card.deckName.startsWith(settings.deck + '::'))) return false;
+  if (card.queue === -1) return false;
   if (settings.horizon === 'whole') return true;
   if (card.queue < 0 || card.queue === 4) return false;
   if (card.queue === 0) return 'lastReview' in card;

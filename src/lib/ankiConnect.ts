@@ -40,13 +40,24 @@ export interface DrivePollerStatus {
   heldBatches: number;
 }
 
+export interface BridgeDeckSummary {
+  activeCards: number;
+  suspendedCards: number;
+  totalCards: number;
+}
+
 export interface BridgeDecks {
   profileId: string;
   profileName: string;
   collectionId?: string;
   syncWriteEnabled?: boolean;
   drivePoller?: DrivePollerStatus;
-  decks: Pick<PcDeck, 'name' | 'id'>[];
+  summary?: BridgeDeckSummary;
+  decks: (Pick<PcDeck, 'name' | 'id'> & {
+    activeCount?: number;
+    suspendedCount?: number;
+    totalCount?: number;
+  })[];
 }
 
 export async function readBridgeDecks(url: string, token: string) {
@@ -133,7 +144,11 @@ export async function downloadAnkiSnapshot(
   if (!snapshot || snapshot.cards.length !== expectedCount || snapshot.cards.some(card => !notes.has(card.note))) {
     throw new Error('تنزيل غير مكتمل. بقيت النسخة المحفوظة متاحة.');
   }
-  const { profileName, snapshotId, capturedAt, reviewedToday, decks, models, cards, collectionId, scheduler } = snapshot;
+  const { profileName, snapshotId, capturedAt, reviewedToday, decks, models, cards, collectionId, scheduler, deltaCursor } = snapshot;
+  const validCursor = typeof deltaCursor === 'number' && Number.isSafeInteger(deltaCursor) && deltaCursor >= 0
+    ? deltaCursor : undefined;
   return { profileId, profileName, snapshotId, capturedAt, reviewedToday, decks, models, selection, cards,
-    ...(collectionId ? { collectionId, scheduler } : {}), notes: [...notes.values()] };
+    ...(collectionId ? { collectionId, scheduler } : {}),
+    ...(validCursor !== undefined ? { deltaCursor: validCursor } : {}),
+    notes: [...notes.values()] };
 }

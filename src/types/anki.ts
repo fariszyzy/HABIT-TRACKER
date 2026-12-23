@@ -72,6 +72,7 @@ export interface PcCard {
 export interface CollectionSnapshot {
   profileId: string;
   collectionId?: string;
+  deltaCursor?: number;
   scheduler?: SchedulerClock;
   profileName: string;
   snapshotId: string;
@@ -226,6 +227,7 @@ export interface SyncDelta {
   hasMore: boolean;
   scheduler: SchedulerClock;
   reviewedToday: number;
+  models?: PcModel[];
   changes: ({ kind: 'cards'; id: number; record: PcCard | null } | { kind: 'notes'; id: number; record: PcNote | null })[];
 }
 

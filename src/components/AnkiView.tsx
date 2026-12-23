@@ -49,9 +49,10 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function Selection({
-  decks, value, change, prefix,
+  decks, deckLabels, value, change, prefix,
 }: {
   decks: string[];
+  deckLabels?: Record<string, string>;
   value: ProfileSettings;
   change: (change: Partial<ProfileSettings>) => void;
   prefix: string;
@@ -61,7 +62,7 @@ function Selection({
       <Field label="المجموعة">
         <select className={input} value={value.deck} data-testid={prefix + '-deck-select'} onChange={event => change({ deck: event.target.value })}>
           <option value="">كل المجموعات</option>
-          {decks.map(deck => <option key={deck} value={deck}>{deck}</option>)}
+          {decks.map(deck => <option key={deck} value={deck}>{deckLabels?.[deck] ?? deck}</option>)}
         </select>
       </Field>
       <Field label="الفترة">
@@ -323,8 +324,32 @@ function BridgeSettings({ store, run }: { store: Store; run: Action }) {
       {listing && (
         <div className="grid gap-3 border-t border-[#1C1917]/10 pt-4">
           <p className="text-sm" dir="auto">{listing.profileName}</p>
-          <Selection decks={listing.decks.map(deck => deck.name).sort()} value={selection}
-            change={changes => setSelection(current => ({ ...current, ...changes }))} prefix="anki-download" />
+          <Selection
+            decks={listing.decks.map(deck => deck.name).sort()}
+            deckLabels={Object.fromEntries(listing.decks.map(deck => [
+              deck.name,
+              typeof deck.activeCount === 'number'
+                ? `${deck.name} (${deck.activeCount.toLocaleString('en-US')} نشطة)`
+                : deck.name,
+            ]))}
+            value={selection}
+            change={changes => setSelection(current => ({ ...current, ...changes }))}
+            prefix="anki-download"
+          />
+          {(() => {
+            const chosen = selection.deck ? listing.decks.find(deck => deck.name === selection.deck) : undefined;
+            const active = chosen?.activeCount ?? listing.summary?.activeCards;
+            const suspended = chosen?.suspendedCount ?? listing.summary?.suspendedCards;
+            const total = chosen?.totalCount ?? listing.summary?.totalCards;
+            if (typeof active !== 'number' || typeof suspended !== 'number' || typeof total !== 'number') return null;
+            return (
+              <p className="text-xs text-[#78716C]" data-testid="anki-active-count-summary">
+                البطاقات النشطة فقط: <strong className="font-semibold text-[#1C1917]">{active.toLocaleString('en-US')}</strong> نشطة
+                {' · '}موقوفة مستبعدة: {suspended.toLocaleString('en-US')}
+                {' · '}الإجمالي: {total.toLocaleString('en-US')}
+              </p>
+            );
+          })()}
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={includeMedia} disabled={syncing} onChange={event => setIncludeMedia(event.target.checked)} />
             تنزيل الصور والوسائط لهذا النطاق

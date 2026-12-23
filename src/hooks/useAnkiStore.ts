@@ -280,11 +280,14 @@ export function useAnkiStore() {
         profileId !== session.listing.profileId || collectionId !== session.listing.collectionId) {
       throw new Error('اربط نفس مجموعة أنكي ونزّلها قبل المزامنة.');
     }
-    await update(async local => {
-      const result = await synchronize(local, { ...session, profileId, collectionId });
-      setMediaMessage('تغييرات أكّدها الحاسوب: ' + result.applied + (result.legacy
-        ? ' · تغييرات من نسخة سابقة محفوظة للتصدير: ' + result.legacy : ''));
+    const result = await synchronize(db, { ...session, profileId, collectionId }, (loaded, total) => {
+      setProgress({ loaded, total, media: true });
     });
+    setMediaRevision(value => value + 1);
+    await update(async () => {});
+    setMediaMessage('تغييرات أكّدها الحاسوب: ' + result.applied +
+      (result.legacy ? ' · تغييرات من نسخة سابقة محفوظة للتصدير: ' + result.legacy : '') +
+      (result.missingMedia ? ' · وسائط غير متاحة: ' + result.missingMedia : ''));
     setStatus('connected');
   });
 
