@@ -103,12 +103,18 @@ export interface AnkiReviewCard {
   answer: string;
   rich?: RichAnkiCard;
   editFields?: { name: string; value: string; attachmentOnly?: boolean; attachments?: MediaRef[] }[];
+  ioEdit?: {
+    imageName: string;
+    occlusion: string;
+    fields: Record<string, string>;
+    modelFields: string[];
+  };
   baseRevision: { card: number; note: number; last_review?: number | null };
   previousReviewId: string | null;
 }
 
 export interface RichAnkiCard {
-  mode: 'basic' | 'typed' | 'cloze' | 'anking' | 'word' | 'mcq' | 'match' | 'io';
+  mode: 'basic' | 'typed' | 'cloze' | 'anking' | 'word' | 'mcq' | 'match' | 'io' | 'io-one-by-one';
   css: string;
   question: string;
   answer: string;

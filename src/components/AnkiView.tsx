@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { useAnkiStore } from '../hooks/useAnkiStore';
 import { DEFAULT_PROFILE_SETTINGS, type ProfileSettings } from '../lib/ankiDb';
 import { formatLastSyncedArabic } from '../lib/ankiCloze';
@@ -7,6 +7,15 @@ import type { LectureTopic } from '../types/smle';
 import { AnkiDailyCard } from './AnkiDailyCard';
 import { AnkiRichCard } from './AnkiRichCard';
 import { prepareAttachment } from '../lib/ankiMedia';
+
+const AnkiIoEditor = lazy(() => import('./AnkiIoEditor').then(m => ({ default: m.AnkiIoEditor })));
+
+const isEditableTarget = (target: EventTarget | null) => {
+  if (!(target instanceof Element)) return false;
+  if (target.closest('dialog')) return true;
+  const tag = target.tagName.toLowerCase();
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || (target as HTMLElement).isContentEditable;
+};
 
 export type AnkiSubTab = 'review' | 'settings';
 type Store = ReturnType<typeof useAnkiStore>;
@@ -68,8 +77,8 @@ function Selection({
   );
 }
 
-function ReviewStage({ card, store, lectures, run, skip, dark }: {
-  card: AnkiReviewCard; store: Store; lectures: LectureTopic[]; run: Action; skip: () => void; dark: boolean;
+function ReviewStage({ card, store, lectures, run, skip, dark, canUndo }: {
+  card: AnkiReviewCard; store: Store; lectures: LectureTopic[]; run: Action; skip: () => void; dark: boolean; canUndo: boolean;
 }) {
   const [revealed, setRevealed] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -82,10 +91,23 @@ function ReviewStage({ card, store, lectures, run, skip, dark }: {
   const start = useRef(performance.now());
   const inFlight = useRef(false);
   const available = card.rich ? richReady : card.kind === 'basic' || card.kind === 'cloze';
+  const canEdit = Boolean(card.editFields || card.ioEdit);
 
   function reveal() {
     if (card.rich) setRichReady(false);
     setRevealed(true);
+  }
+
+  function startEdit() {
+    if (card.ioEdit) {
+      setEditing(true);
+      return;
+    }
+    if (!card.editFields) return;
+    setDraft(Object.fromEntries(card.editFields.map(field => [field.name, field.value])));
+    setAttachments({});
+    setRemoved({});
+    setEditing(true);
   }
 
   function rate(rating: AnkiEase) {
@@ -102,14 +124,39 @@ function ReviewStage({ card, store, lectures, run, skip, dark }: {
     });
   }
 
-  return (
-    <section className={panel} data-testid="anki-flashcard-stage" onKeyDown={event => {
-      if (event.target !== event.currentTarget) return;
-      if (event.key === ' ' && available && !editing && !revealed) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
+      if (editing) return;
+      const key = event.key.toLowerCase();
+      if (event.key === ' ' && available && !revealed) {
+        const tag = event.target instanceof Element ? event.target.tagName.toLowerCase() : '';
+        if (tag === 'button' || tag === 'a' || tag === 'summary') return;
         event.preventDefault();
         reveal();
-      } else if (/^[1-4]$/.test(event.key)) rate(Number(event.key) as AnkiEase);
-    }} tabIndex={0} aria-label="بطاقة أنكي">
+      } else if (/^[1-4]$/.test(event.key) && revealed && available) {
+        event.preventDefault();
+        rate(Number(event.key) as AnkiEase);
+      } else if (key === 'f') {
+        event.preventDefault();
+        run(() => store.toggleFlagCard(card.cardId, !card.flagged));
+      } else if (key === 's') {
+        event.preventDefault();
+        skip();
+      } else if (key === 'e' && revealed && canEdit) {
+        event.preventDefault();
+        startEdit();
+      } else if (key === 'z' && canUndo) {
+        event.preventDefault();
+        run(store.undoReview);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  return (
+    <section className={panel} data-testid="anki-flashcard-stage" tabIndex={0} aria-label="بطاقة أنكي">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="min-w-0 break-words text-sm text-[#78716C]" dir="auto">{card.deckName}</span>
         <button className={button} aria-pressed={card.flagged} data-testid="anki-flag-btn"
@@ -154,16 +201,30 @@ function ReviewStage({ card, store, lectures, run, skip, dark }: {
             {lectures.map(lecture => <option key={lecture.id} value={lecture.id}>{lecture.title}</option>)}
           </select>
         </Field>
-        {revealed && card.editFields && !editing && (
-          <button className={button} data-testid="anki-edit-card-btn" onClick={() => {
-            setDraft(Object.fromEntries(card.editFields!.map(field => [field.name, field.value])));
-            setAttachments({});
-            setRemoved({});
-            setEditing(true);
-          }}>تعديل البطاقة محلياً</button>
+        {revealed && canEdit && !editing && (
+          <button className={button} data-testid="anki-edit-card-btn" onClick={startEdit}>تعديل البطاقة محلياً</button>
         )}
       </div>
-      {editing && (
+      {editing && card.ioEdit && (
+        <div className="border-t border-[#1C1917]/10 pt-4">
+          <Suspense fallback={<p className="text-sm">جارٍ تحميل محرّر إخفاء الصور…</p>}>
+            <AnkiIoEditor
+              mode="edit"
+              media={store.readCardMedia}
+              modelFields={card.ioEdit.modelFields}
+              initialImageName={card.ioEdit.imageName}
+              initialOcclusion={card.ioEdit.occlusion}
+              initialFields={card.ioEdit.fields}
+              onCancel={() => setEditing(false)}
+              onSave={async payload => {
+                await store.editIoNote(card, payload.occlusion, payload.changedFields);
+                setEditing(false);
+              }}
+            />
+          </Suspense>
+        </div>
+      )}
+      {editing && !card.ioEdit && (
         <form className="grid gap-3 border-t border-[#1C1917]/10 pt-4" onSubmit={event => {
           event.preventDefault();
           if (inFlight.current) return;
@@ -287,6 +348,20 @@ function BridgeSettings({ store, run }: { store: Store; run: Action }) {
           onClick={() => run(store.syncChanges)}>مزامنة التغييرات مع الحاسوب</button>}
       </div>
       {listing && !listing.syncWriteEnabled && <p className="text-sm">اتصال الحاسوب للقراءة فقط. يمكنك نسخ التغييرات إلى Drive أو تصديرها.</p>}
+      {listing?.syncWriteEnabled && listing.drivePoller && (
+        <div className="grid gap-2 border-t border-[#1C1917]/10 pt-3 text-sm" data-testid="anki-drive-poller-status">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>دمج Drive التلقائي: {listing.drivePoller.running ? 'نشط' : 'متوقف'}</span>
+            <button type="button" className={button} data-testid="anki-drive-ingest-btn" disabled={syncing}
+              onClick={() => run(store.triggerDriveIngest)}>دمج نسخ Drive الآن</button>
+          </div>
+          <p className="text-xs text-[#78716C]">
+            مؤرشفة: {listing.drivePoller.archivedBatches} · معلّقة: {listing.drivePoller.heldBatches}
+            {listing.drivePoller.lastSuccessAt ? ' · آخر دمج: ' + formatLastSyncedArabic(listing.drivePoller.lastSuccessAt) : ''}
+          </p>
+          {listing.drivePoller.lastError && <p role="alert" className="text-xs text-red-700">آخر خطأ في دمج Drive: {listing.drivePoller.lastError}</p>}
+        </div>
+      )}
     </section>
   );
 }
@@ -377,34 +452,68 @@ function NewNote({ store, run }: { store: Store; run: Action }) {
   const [modelId, setModelId] = useState(() => store.newNoteModels[0]?.id);
   const [deckId, setDeckId] = useState(() => store.noteDecks[0]?.id);
   const [saved, setSaved] = useState(false);
+  const [ioEditorKey, setIoEditorKey] = useState(0);
   const model = store.newNoteModels.find(available => available.id === modelId);
+  const isIoModel = model?.name === 'Image Occlusion';
   return <details className={panel}>
     <summary className="cursor-pointer font-display text-lg font-semibold">إضافة ملاحظة</summary>
-    <form className="grid gap-3" data-testid="anki-new-note" onSubmit={event => {
-      event.preventDefault();
-      if (!model || !deckId) return;
-      const form = event.currentTarget;
-      const data = new FormData(form);
-      setSaved(false);
-      run(async () => {
-        await store.createNote(model.id, deckId, Object.fromEntries(model.fields.map(name => [name, String(data.get(name) ?? '')])));
-        form.reset();
-        setSaved(true);
-      });
-    }}>
-      <Field label="المجموعة"><select className={input} value={deckId} onChange={event => setDeckId(Number(event.target.value))}>
-        {store.noteDecks.map(deck => <option key={deck.id} value={deck.id}>{deck.name}</option>)}
-      </select></Field>
-      <Field label="القالب"><select className={input} value={modelId} onChange={event => setModelId(Number(event.target.value))}>
-        {store.newNoteModels.map(type => <option key={type.id} value={type.id}>{type.name}</option>)}
-      </select></Field>
-      {model?.fields.map((name, index) => <Field label={name} key={model.id + name}>
-        <textarea name={name} dir="auto" className={input} rows={3} required={index === 0} />
-      </Field>)}
-      {model?.name === 'Cloze' && <p className="text-sm">استخدم <bdi dir="ltr">{'{{c1::النص المخفي}}'}</bdi> لإخفاء جزء من النص.</p>}
-      <button className={primary + ' justify-self-start'}>إضافة إلى قائمة المزامنة</button>
-      {saved && <p role="status" className="text-sm">تم حفظ الملاحظة محلياً. تظهر بطاقاتها بعد المزامنة.</p>}
-    </form>
+    <div className="grid gap-3">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="القالب"><select className={input} value={modelId} data-testid="anki-new-note-model"
+          onChange={event => { setModelId(Number(event.target.value)); setSaved(false); }}>
+          {store.newNoteModels.map(type => <option key={type.id} value={type.id}>{type.name}</option>)}
+        </select></Field>
+        {!isIoModel && (
+          <Field label="المجموعة"><select className={input} value={deckId} onChange={event => setDeckId(Number(event.target.value))}>
+            {store.noteDecks.map(deck => <option key={deck.id} value={deck.id}>{deck.name}</option>)}
+          </select></Field>
+        )}
+      </div>
+      {isIoModel && model ? (
+        <div className="space-y-3" data-testid="anki-new-io-note">
+          <Suspense fallback={<p className="text-sm">جارٍ تحميل محرّر إخفاء الصور…</p>}>
+            <AnkiIoEditor
+              key={`${model.id}-${ioEditorKey}`}
+              mode="create"
+              media={store.readCardMedia}
+              decks={store.noteDecks.map(d => ({ id: d.id, name: d.name }))}
+              defaultDeckId={deckId}
+              modelFields={model.fields}
+              onSave={async payload => {
+                if (!payload.deckId || !payload.image) throw new Error('اختر مجموعة وأرفق صورة.');
+                setSaved(false);
+                await store.createIoNote(
+                  model.id, payload.deckId, payload.image, payload.occlusion, payload.fields, payload.ordinals,
+                );
+                setIoEditorKey(k => k + 1);
+                setSaved(true);
+              }}
+            />
+          </Suspense>
+          {saved && <p role="status" className="text-sm">تم حفظ بطاقة إخفاء الصور محلياً. تظهر بطاقاتها بعد المزامنة.</p>}
+        </div>
+      ) : (
+        <form className="grid gap-3" data-testid="anki-new-note" onSubmit={event => {
+          event.preventDefault();
+          if (!model || !deckId) return;
+          const form = event.currentTarget;
+          const data = new FormData(form);
+          setSaved(false);
+          run(async () => {
+            await store.createNote(model.id, deckId, Object.fromEntries(model.fields.map(name => [name, String(data.get(name) ?? '')])));
+            form.reset();
+            setSaved(true);
+          });
+        }}>
+          {model?.fields.map((name, index) => <Field label={name} key={model.id + name}>
+            <textarea name={name} dir="auto" className={input} rows={3} required={index === 0} />
+          </Field>)}
+          {model?.name === 'Cloze' && <p className="text-sm">استخدم <bdi dir="ltr">{'{{c1::النص المخفي}}'}</bdi> لإخفاء جزء من النص.</p>}
+          <button className={primary + ' justify-self-start'}>إضافة إلى قائمة المزامنة</button>
+          {saved && <p role="status" className="text-sm">تم حفظ الملاحظة محلياً. تظهر بطاقاتها بعد المزامنة.</p>}
+        </form>
+      )}
+    </div>
   </details>;
 }
 
@@ -459,7 +568,7 @@ export function AnkiView({ initialSubTab, store, lectures, theme, onToggleTheme,
             {canUndo && <button className={button} data-testid="anki-undo-review" onClick={() => run(store.undoReview)}>التراجع عن آخر تقييم</button>}
           </section>}
           {active ? <ReviewStage key={[store.profileId, active.cardId, active.previousReviewId, active.baseRevision.card, active.baseRevision.note].join('/')}
-            card={active} store={store} lectures={lectures} run={run} dark={theme === 'dark'}
+            card={active} store={store} lectures={lectures} run={run} dark={theme === 'dark'} canUndo={canUndo}
             skip={() => setSkipped(current => new Set([...current, active.cardId]))} />
             : <section className={panel}>
               <p>{store.profileId ? 'لا توجد بطاقات متبقية ضمن النطاق المحدد.' : 'نزّل بطاقاتك من الحاسوب لبدء المراجعة دون اتصال.'}</p>

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { RichAnkiCard } from '../types/anki';
 import { parseAnkiCloze, stripAnkiHtml } from '../lib/ankiCloze';
 import { ankiTemplate, createAnkiFrame, escapeAnkiMarkup } from '../lib/ankiFrame';
+import { AnkiIoViewer } from './AnkiIoViewer';
 
 type ReadMedia = (name: string) => Promise<Blob | undefined>;
 const control = 'min-h-10 rounded-xl border border-[#78716C]/30 px-3 py-2 text-start text-sm';
@@ -153,7 +154,7 @@ const resourceIds: Record<string, string> = {
 function markupFor(card: RichAnkiCard, revealed: boolean) {
   const fields = card.fields;
   const div = (value?: string, name = '') => value ? '<div class="' + name + '" dir="auto">' + value + '</div>' : '';
-  if (card.mode === 'io') return imageOcclusion(card, revealed);
+  if (card.mode === 'io' || card.mode === 'io-one-by-one') return undefined;
   if (card.mode === 'cloze' || card.mode === 'anking') {
     let original = revealed ? card.answer : card.question;
     if (card.editedCloze !== undefined) {
@@ -296,21 +297,27 @@ export function AnkiRichCard({ card, revealed, media, dark, onReady }: {
   const [visible, setVisible] = useState(0);
   const [hideMasks, setHideMasks] = useState(false);
   const [typed, setTyped] = useState('');
-  const content = useMemo(() => markupFor(card, revealed), [card, revealed]);
-  useEffect(() => { if (!content) onReady(false); }, [content, onReady]);
+  const content = useMemo(
+    () => (card.mode === 'io' || card.mode === 'io-one-by-one' ? undefined : markupFor(card, revealed)),
+    [card, revealed],
+  );
+  useEffect(() => {
+    if (card.mode !== 'io' && card.mode !== 'io-one-by-one' && !content) onReady(false);
+  }, [card.mode, content, onReady]);
+  if (card.mode === 'io' || card.mode === 'io-one-by-one') {
+    return <AnkiIoViewer card={card} revealed={revealed} media={media} dark={dark} onReady={onReady} TextFrame={CardFrame} />;
+  }
   if (!content) return <p role="status">يحتاج قالب البطاقة إلى تطبيق أنكي لعرضه.</p>;
   const normalize = (value: string) => value.normalize('NFKC').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
   return <div className="grid gap-3" data-testid="anki-rich-card" data-anki-mode={card.mode}>
     <CardFrame markup={content.html} css={card.css} dark={dark} media={media} onReady={onReady}
-      covered={visible} hideMasks={hideMasks} requireImage={card.mode === 'io'} />
+      covered={visible} hideMasks={hideMasks} requireImage={false} />
     {content.count > 0 && <div className="flex flex-wrap gap-2">
       <button type="button" className={control} disabled={visible >= content.count} onClick={() => setVisible(value => value + 1)}>إظهار الحذف التالي</button>
       <button type="button" className={control} onClick={() => setVisible(visible < content.count ? content.count : 0)}>
         {visible < content.count ? 'إظهار الكل' : 'إخفاء الكل'}
       </button>
     </div>}
-    {revealed && card.mode === 'io' && <button type="button" className={control} aria-pressed={hideMasks}
-      onClick={() => setHideMasks(!hideMasks)}>إظهار أو إخفاء الأقنعة</button>}
     {card.mode === 'typed' && (!revealed ?
       <label className="grid gap-1 text-sm">اكتب الإجابة<input dir="auto" className={control} value={typed}
         onChange={event => setTyped(event.target.value)} /></label> : typed.trim() && <p dir="auto" role="status">

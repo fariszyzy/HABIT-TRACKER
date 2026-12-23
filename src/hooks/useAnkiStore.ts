@@ -3,7 +3,7 @@ import { DEFAULT_ANKI_CONFIG, type AnkiBridgeConfig, type AnkiEase, type AnkiRev
   type NoteEditEvent, type QueuedEvent } from '../types/anki';
 import { toLocalDateKey } from '../utils/habitEngine';
 import { inferSpecialtyFromDeck, validateAnkiBridgeUrl } from '../lib/ankiCloze';
-import { downloadAnkiSnapshot, readBridgeDecks, type BridgeDecks } from '../lib/ankiConnect';
+import { downloadAnkiSnapshot, readBridgeDecks, triggerBridgeDriveIngest, type BridgeDecks } from '../lib/ankiConnect';
 import { DEFAULT_PROFILE_SETTINGS, inSelection, openAnkiDb, type AnkiDb, type CollectionMeta, type LocalAnkiProfile, type ProfileSettings } from '../lib/ankiDb';
 import { attachmentTag, cardContent, isSafeTextEdit } from '../lib/ankiRender';
 import { AnkiDrive, backupPending, DriveError, loadGoogleIdentity, requestDriveToken, type DriveToken } from '../lib/ankiDrive';
@@ -288,6 +288,21 @@ export function useAnkiStore() {
     setStatus('connected');
   });
 
+  const triggerDriveIngest = () => withBridge(async () => {
+    const session = bridge.current;
+    if (!session || !session.listing.syncWriteEnabled) {
+      throw new Error('دمج نسخ Drive غير مفعّل على هذا الجسر.');
+    }
+    const result = await triggerBridgeDriveIngest(session.url, session.token);
+    if (result.drivePoller) {
+      const updated = { ...session.listing, drivePoller: result.drivePoller };
+      bridge.current = { ...session, listing: updated };
+      setListing(updated);
+    }
+    setMediaMessage('اكتمل فحص ودمج نسخ Drive.');
+    setStatus('connected');
+  });
+
   const backup = useCallback(async () => {
     const session = driveSession.current;
     if (!db || !driveToken || !session || backupBusy.current) return;
@@ -456,7 +471,8 @@ export function useAnkiStore() {
 
   const newNoteModels = [...(profile?.models.values() ?? [])].filter(model =>
     (model.name === 'Basic' && model.fields.join('\0') === 'Front\0Back') ||
-    (model.name === 'Cloze' && model.fields.join('\0') === 'Text\0Back Extra'));
+    (model.name === 'Cloze' && model.fields.join('\0') === 'Text\0Back Extra') ||
+    (model.name === 'Image Occlusion' && model.fields.includes('Occlusion') && model.fields.includes('Image')));
 
   const createNote = (modelId: number, deckId: number, values: Record<string, string>) => update(local => {
     const model = newNoteModels.find(item => item.id === modelId);
@@ -472,6 +488,58 @@ export function useAnkiStore() {
       collectionId, createdAt: new Date().toISOString(), modelId, deckId, fields, media_refs: [],
       temporaryCards: Object.fromEntries(ordinals.map(ordinal => [ordinal, operationId()])),
     });
+  });
+
+  const escapeNoteText = (text: string) => text.replace(/[&<>\n]/g, character =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\n': '<br>' }[character] ?? character));
+
+  const createIoNote = (
+    modelId: number, deckId: number, image: LocalMedia, occlusion: string,
+    textFields: Record<string, string>, ordinals: string[],
+  ) => update(local => {
+    const model = newNoteModels.find(item => item.id === modelId && item.name === 'Image Occlusion');
+    if (!model || !profile?.decks.some(item => item.id === deckId) || !collectionId || !occlusion.trim() || !ordinals.length) {
+      throw new Error('أرفق صورة وأضف قناعاً واحداً على الأقل.');
+    }
+    const ref = mediaRef(image);
+    const fields = Object.fromEntries(model.fields.map(name => {
+      if (name === 'Occlusion') return [name, occlusion];
+      if (name === 'Image') return [name, '<img src="' + ref.name + '">'];
+      return [name, escapeNoteText(textFields[name] ?? '')];
+    }));
+    void navigator.storage?.persist?.().catch(() => {});
+    return local.recordNewNote({
+      id: operationId(), kind: 'note-create', noteId: operationId(), profileId: selected(),
+      collectionId, createdAt: new Date().toISOString(), modelId, deckId, fields, media_refs: [ref],
+      temporaryCards: Object.fromEntries(ordinals.map(ordinal => [ordinal, operationId()])),
+    }, [image]);
+  });
+
+  const editIoNote = (card: AnkiReviewCard, occlusion: string, changedTextFields: Record<string, string>) => update(local => {
+    const note = profile?.notes.get(card.noteId);
+    if (!card.ioEdit || !note || !profile || !occlusion.trim()) {
+      throw new Error('تعذّر حفظ تعديل بطاقة إخفاء الصور.');
+    }
+    const old = profile.edits.get(card.noteId);
+    const fields: Record<string, string> = Object.create(null);
+    fields.Occlusion = occlusion;
+    for (const [name, value] of Object.entries(changedTextFields)) {
+      if (name !== 'Occlusion' && name !== 'Image' && Object.hasOwn(note.fields, name)) {
+        fields[name] = value;
+      }
+    }
+    const baseFields = Object.fromEntries(Object.keys(fields)
+      .map(name => [name, old?.fields[name] ?? note.fields[name].value]));
+    if (Object.keys(fields).every(name => baseFields[name] === fields[name])) {
+      return Promise.resolve();
+    }
+    const preservedRefs = (old?.media_refs ?? []).filter(ref =>
+      Object.values(fields).some(val => val.includes(ref.name)));
+    return local.recordEdit({
+      id: operationId(), kind: 'note-edit', profileId: selected(), createdAt: new Date().toISOString(),
+      noteId: card.noteId, baseRevision: { note: card.baseRevision.note }, fields, media_refs: preservedRefs,
+      ...(collectionId ? { collectionId, baseFields } : {}),
+    }, old?.id ?? null, []);
   });
 
   const resolveConflict = (row: QueuedEvent, useOffline?: string[]) => update(async local => {
@@ -504,7 +572,8 @@ export function useAnkiStore() {
     linkCardToLecture: (id: number, lectureId: string | null) => update(local => local.updateCardPreference(selected(), id, { lectureId })),
     toggleFlagCard: (id: number, flagged: boolean) => update(local => local.updateCardPreference(selected(), id, { flagged })),
     answerCard, editCard, readCardMedia, online, mediaUsage, mediaMessage,
-    createNote, newNoteModels, noteDecks: profile?.decks ?? [], profileQueue, resolveConflict,
+    createNote, createIoNote, editIoNote, newNoteModels, noteDecks: profile?.decks ?? [], profileQueue, resolveConflict,
+    triggerDriveIngest,
     undoReview: () => update(local => local.undoReview(selected())),
     clearLibraryMedia: async () => {
       await update(local => local.clearLibraryMedia());

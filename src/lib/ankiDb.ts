@@ -294,11 +294,27 @@ export class AnkiDb {
         .sort((a, b) => a.event.createdAt.localeCompare(b.event.createdAt)));
   }
 
-  async recordNewNote(event: NoteCreateEvent) {
-    await this.run(['collections', 'queue'], 'readwrite', async tx => {
-      const meta = await this.get<CollectionMeta>(tx, 'collections', event.profileId);
-      if (!meta?.collectionId || meta.collectionId !== event.collectionId) throw new Error('تغيّر ملف أنكي المحفوظ.');
-      this.enqueue(tx, event);
+  async recordNewNote(event: NoteCreateEvent, attachments: LocalMedia[] = []) {
+    return this.binaryWrite(async asBytes => {
+      const files = new Map(await Promise.all(attachments.map(async file => [
+        file.id, { ...file, blob: asBytes ? await file.blob.arrayBuffer() : file.blob } satisfies StoredMedia,
+      ] as const)));
+      await this.run(['collections', 'queue', 'media'], 'readwrite', async tx => {
+        const meta = await this.get<CollectionMeta>(tx, 'collections', event.profileId);
+        if (!meta?.collectionId || meta.collectionId !== event.collectionId) throw new Error('تغيّر ملف أنكي المحفوظ.');
+        for (const ref of event.media_refs) {
+          const mediaKey = [event.profileId, ref.id];
+          const stored = await this.get<StoredMedia>(tx, 'media', mediaKey);
+          const file = stored ?? files.get(ref.id);
+          const bytes = file?.blob instanceof Blob ? file.blob.size : file?.blob.byteLength;
+          if (!file || file.status !== 'local' || file.sha256 !== ref.sha256 || file.name !== ref.name ||
+              file.size !== ref.size || bytes !== ref.size || file.mime !== ref.mime) {
+            throw new Error('ملف وسائط مطلوب مفقود أو غير صالح.');
+          }
+          if (!stored) this.put(tx, 'media', mediaKey, file);
+        }
+        this.enqueue(tx, event);
+      });
     });
   }
 

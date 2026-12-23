@@ -29,21 +29,54 @@ async function bridgeGet<T>(url: string, token: string, route: string, query?: R
   return response.json() as Promise<T>;
 }
 
+export interface DrivePollerStatus {
+  enabled: boolean;
+  running: boolean;
+  intervalSeconds: number;
+  lastIngestAt: string | null;
+  lastSuccessAt: string | null;
+  lastError: string | null;
+  archivedBatches: number;
+  heldBatches: number;
+}
+
 export interface BridgeDecks {
   profileId: string;
   profileName: string;
   collectionId?: string;
   syncWriteEnabled?: boolean;
+  drivePoller?: DrivePollerStatus;
   decks: Pick<PcDeck, 'name' | 'id'>[];
 }
 
 export async function readBridgeDecks(url: string, token: string) {
-  const health = await bridgeGet<{ ready: boolean; profileId: string; collectionId?: string }>(url, token, '/v1/health', undefined, 2_700);
+  const health = await bridgeGet<{ ready: boolean; profileId: string; collectionId?: string; drivePoller?: DrivePollerStatus }>(url, token, '/v1/health', undefined, 2_700);
   if (!health.ready) throw new Error('أنكي غير جاهز على الحاسوب.');
   const listing = await bridgeGet<BridgeDecks>(url, token, '/v1/decks', undefined, 8_000);
   if (listing.profileId !== health.profileId || listing.collectionId !== health.collectionId ||
       !Array.isArray(listing.decks)) throw new Error('تغيّر ملف أنكي النشط.');
-  return listing;
+  return { ...listing, ...(listing.drivePoller ?? health.drivePoller ? { drivePoller: listing.drivePoller ?? health.drivePoller } : {}) };
+}
+
+export async function triggerBridgeDriveIngest(url: string, token: string) {
+  const check = validateAnkiBridgeUrl(url);
+  if (!check.valid || !token.trim()) throw new Error('أدخل رابط الجسر ورمز الجهاز أولاً.');
+  let response: Response;
+  try {
+    response = await fetch(new URL('/sync/drive/ingest', check.normalized), {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token.trim(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+      credentials: 'omit', redirect: 'error', cache: 'no-store',
+      signal: AbortSignal.timeout(60_000),
+    });
+  } catch {
+    throw new Error('تعذّر الوصول إلى جسر أنكي.');
+  }
+  if (response.status === 401) throw new Error('رمز الجهاز غير صالح.');
+  if (response.status === 405) throw new Error('دمج نسخ Drive غير مفعّل على هذا الجسر.');
+  if (!response.ok) throw new Error('تعذّر دمج نسخ Drive حالياً.');
+  return response.json() as Promise<{ ok: boolean; drivePoller?: DrivePollerStatus }>;
 }
 
 export async function downloadAnkiSnapshot(

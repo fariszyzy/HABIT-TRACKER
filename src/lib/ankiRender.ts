@@ -1,5 +1,6 @@
 import type { AnkiReviewCard, NoteEditEvent, PcCard, PcModel, PcNote, RichAnkiCard } from '../types/anki';
 import { parseAnkiCloze, stripAnkiHtml } from './ankiCloze';
+import { extractIoImageName, parseClosetIoOneByOne, parseNativeIo } from './ankiIo';
 
 const media = /<(?:img|svg|canvas|picture|audio|video|object|embed|iframe|source|math)\b|\[sound:|\bon(?:error|load)\s*=|(?:background(?:-image)?\s*:[^;}]*|src\s*=\s*)url\s*\(/i;
 const occlusion = /image[\s_-]*occlusion|(?:anki|ank)\W*io\b|io[\s_-]*(?:enhanced|one[\s_-]*by[\s_-]*one)|\{\{(?:c\d+::)?(?:image-occlusion|occlusion):|id\s*=\s*['"](?:io-|image-occlusion)|\bio-(?:mask|overlay|wrapper|original)/i;
@@ -77,7 +78,7 @@ function options(raw: string) {
 
 export function cardContent(
   card: PcCard, note: PcNote, model?: PcModel, edit?: NoteEditEvent,
-): Pick<AnkiReviewCard, 'kind' | 'prompt' | 'answer' | 'rich' | 'editFields'> {
+): Pick<AnkiReviewCard, 'kind' | 'prompt' | 'answer' | 'rich' | 'editFields' | 'ioEdit'> {
   if (!model) {
     if (occlusion.test(note.modelName)) return { kind: 'image-occlusion', prompt: '', answer: '' };
     if (/^(?:Basic|Cloze)$/i.test(note.modelName)) return textCardContent(card, note, model, edit?.fields);
@@ -86,7 +87,8 @@ export function cardContent(
   const modelName = model.name;
   const template = Object.values(model.templates).map(side => side.Front).join('\n');
   const values = Object.fromEntries(Object.entries(note.fields).map(([name, field]) => [name, field.value]));
-  const owns = (...fields: string[]) => fields.every(field => Object.hasOwn(values, field));
+  const fields = { ...values, ...edit?.fields };
+  const owns = (...fieldNames: string[]) => fieldNames.every(field => Object.hasOwn(values, field));
   const unavailable = (kind: 'image-occlusion' | 'unsupported' = 'unsupported') => ({ kind, prompt: '', answer: '' });
   const text = textCardContent(card, note, model, edit?.fields);
   let mode: RichAnkiCard['mode'];
@@ -94,11 +96,24 @@ export function cardContent(
   let choices: string[] | undefined;
   let correctIndex: number | undefined;
   let pairs: [string, string][] | undefined;
+  let ioEdit: AnkiReviewCard['ioEdit'];
   const textField = /\{\{(?:edit:)?cloze:([^}]+)\}\}/i.exec(template)?.[1];
-  if (/^Image Occlusion Enhanced/i.test(modelName)) return unavailable('image-occlusion');
-  if (owns('Occlusion', 'Image') && /\{\{cloze:Occlusion\}\}/.test(template) &&
-      /\{\{c\d+::image-occlusion:/i.test(values.Occlusion)) {
+  if (/^Image Occlusion(?:\s+Enhanced|\+)/i.test(modelName)) return unavailable('image-occlusion');
+  if (/^IO-one by one/i.test(modelName) && owns('Image', 'I0') &&
+      parseClosetIoOneByOne(values.I0).length > 0 && extractIoImageName(values.Image)) {
+    mode = 'io-one-by-one';
+  } else if (owns('Occlusion', 'Image') && /\{\{cloze:Occlusion\}\}/.test(template) &&
+      parseNativeIo(fields.Occlusion, card.question) && extractIoImageName(fields.Image)) {
     mode = 'io';
+    const imageName = extractIoImageName(fields.Image)!;
+    if (/^Image Occlusion$/i.test(modelName)) {
+      ioEdit = {
+        imageName,
+        occlusion: fields.Occlusion,
+        fields,
+        modelFields: model.fields,
+      };
+    }
   } else if (textField && owns(textField) && /^(?:Cloze(?:\s|\+|$)|AnKingOverhaul(?:\s|\+|$)|Getting Started Cloze\b)/i.test(modelName)) {
     mode = /^AnKingOverhaul/i.test(modelName) ? 'anking' : 'cloze';
     editNames = [textField, ...['Back Extra', 'Extra'].filter(field => owns(field)).slice(0, 1)];
@@ -130,7 +145,6 @@ export function cardContent(
     return unavailable(text.kind === 'image-occlusion' ? 'image-occlusion' : 'unsupported');
   }
 
-  const fields = { ...values, ...edit?.fields };
   const editFields = editNames.map(name => {
     const content = fields[name];
     const attachments = edit?.media_refs.filter(ref => content.includes(attachmentTag(ref.name)));
@@ -139,7 +153,7 @@ export function cardContent(
         ((mode === 'cloze' || mode === 'anking') && name === textField && text.kind !== 'cloze'),
       attachments };
   });
-  const kind = mode === 'io' ? 'image-occlusion' : mode === 'cloze' || mode === 'anking' ? 'cloze' : 'basic';
+  const kind = mode === 'io' || mode === 'io-one-by-one' ? 'image-occlusion' : mode === 'cloze' || mode === 'anking' ? 'cloze' : 'basic';
   const clozeChange = textField ? edit?.fields[textField] : undefined;
   const originalCloze = textField ? values[textField] : undefined;
   const editedCloze = clozeChange !== undefined && originalCloze !== undefined && !rich.test(originalCloze) &&
@@ -147,9 +161,9 @@ export function cardContent(
   const clozeAttachments = clozeChange?.match(attachmentSuffix)?.[0];
   const editedExtra = edit?.fields['Back Extra'] ?? edit?.fields.Extra;
   return {
-    kind, prompt: text.prompt, answer: text.answer, editFields: editFields.length ? editFields : undefined,
+    kind, prompt: text.prompt, answer: text.answer, editFields: editFields.length ? editFields : undefined, ioEdit,
     rich: { mode, css: model.css, question: card.question, answer: card.answer, fields, ordinal: card.ord + 1,
-      oneByOne: /\S/.test(stripAnkiHtml(fields['One by one'] ?? '')) ||
+      oneByOne: mode === 'io-one-by-one' || /\S/.test(stripAnkiHtml(fields['One by one'] ?? '')) ||
         mode === 'io' && /(?:one[ _-]+by[ _-]+one|1[ _-]*by[ _-]*1)/i.test(modelName),
       editedCloze, clozeAttachments, editedExtra, choices, correctIndex, pairs },
   };
