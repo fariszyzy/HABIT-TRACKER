@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Check, Flag, Link2, Search, SquarePen } from 'lucide-react';
 import type { useAnkiStore } from '../hooks/useAnkiStore';
 import { DEFAULT_PROFILE_SETTINGS, type ProfileSettings } from '../lib/ankiDb';
-import { formatLastSyncedArabic } from '../lib/ankiCloze';
+import { formatLastSyncedArabic, stripAnkiHtml } from '../lib/ankiCloze';
 import type { AnkiEase, AnkiReviewCard, LocalMedia, QueuedEvent, ReviewHorizon } from '../types/anki';
 import type { LectureTopic } from '../types/smle';
 import { AnkiDailyCard } from './AnkiDailyCard';
@@ -92,6 +93,32 @@ function Selection({
   );
 }
 
+function getCardTypeBadge(card: AnkiReviewCard): string {
+  switch (card.rich?.mode) {
+    case 'io': return 'Native IO';
+    case 'io-one-by-one': return 'IO-one by one';
+    case 'anking': return 'AnKing Cloze';
+    case 'cloze': return 'Cloze';
+    case 'mcq': return 'AI-MCQ';
+    case 'match': return 'AI-Match';
+    case 'typed': return 'كتابة';
+    case 'word': return 'مفردات';
+    case 'basic': return 'Basic';
+    default: break;
+  }
+  if (card.kind === 'basic') return 'Basic';
+  if (card.kind === 'cloze') return 'Cloze';
+  if (card.kind === 'image-occlusion') return 'Image Occlusion';
+  return 'Anki';
+}
+
+function getPlainIoHeader(card: AnkiReviewCard): string {
+  if (!card.rich || (card.rich.mode !== 'io' && card.rich.mode !== 'io-one-by-one')) return '';
+  const raw = card.rich.fields.Header?.trim();
+  if (!raw || /<(?:img|svg|table)\b/i.test(raw)) return '';
+  return stripAnkiHtml(raw).trim();
+}
+
 function ReviewStage({ card, store, lectures, run, skip, dark, canUndo }: {
   card: AnkiReviewCard; store: Store; lectures: LectureTopic[]; run: Action; skip: () => void; dark: boolean; canUndo: boolean;
 }) {
@@ -103,10 +130,38 @@ function ReviewStage({ card, store, lectures, run, skip, dark, canUndo }: {
   const [original, setOriginal] = useState(false);
   const [richReady, setRichReady] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [lecturePopoverOpen, setLecturePopoverOpen] = useState(false);
+  const [lectureSearch, setLectureSearch] = useState('');
+  const lecturePopoverRef = useRef<HTMLDivElement>(null);
   const start = useRef(performance.now());
   const inFlight = useRef(false);
   const available = card.rich ? richReady : card.kind === 'basic' || card.kind === 'cloze';
   const canEdit = Boolean(card.editFields || card.ioEdit);
+  const typeBadge = getCardTypeBadge(card);
+  const plainIoHeader = getPlainIoHeader(card);
+  const cardTitle = plainIoHeader || card.deckName;
+  const linkedLecture = lectures.find(lecture => lecture.id === card.linkedLectureId);
+  const filteredLectures = lectureSearch.trim()
+    ? lectures.filter(lecture => lecture.title.toLowerCase().includes(lectureSearch.trim().toLowerCase()))
+    : lectures;
+
+  useEffect(() => {
+    if (!lecturePopoverOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (lecturePopoverRef.current && !lecturePopoverRef.current.contains(event.target as Node)) {
+        setLecturePopoverOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setLecturePopoverOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [lecturePopoverOpen]);
 
   function reveal() {
     if (card.rich) setRichReady(false);
@@ -114,6 +169,7 @@ function ReviewStage({ card, store, lectures, run, skip, dark, canUndo }: {
   }
 
   function startEdit() {
+    setLecturePopoverOpen(false);
     if (card.ioEdit) {
       setEditing(true);
       return;
@@ -171,62 +227,258 @@ function ReviewStage({ card, store, lectures, run, skip, dark, canUndo }: {
   });
 
   return (
-    <section className={panel} data-testid="anki-flashcard-stage" tabIndex={0} aria-label="بطاقة أنكي">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="min-w-0 break-words text-sm text-[#78716C]" dir="auto">{card.deckName}</span>
-        <button className={button} aria-pressed={card.flagged} data-testid="anki-flag-btn"
-          onClick={() => run(() => store.toggleFlagCard(card.cardId, !card.flagged))}>
-          {card.flagged ? 'إزالة العلامة' : 'وضع علامة'}
-        </button>
-      </div>
-      {card.rich || available ? (
-        <div className="rounded-2xl bg-[#FAF8F4] p-4 sm:p-7 min-h-32 space-y-4">
-          {card.rich ? <AnkiRichCard card={card.rich} revealed={revealed} media={store.readCardMedia} dark={dark}
-            onReady={setRichReady} onReveal={() => { if (available && !revealed) reveal(); }} /> : <>
-            <p className="whitespace-pre-wrap break-words text-lg leading-relaxed" dir="auto">{card.prompt}</p>
-            {revealed && <p className="border-t border-[#1C1917]/10 pt-4 whitespace-pre-wrap break-words text-base" dir="auto" data-testid="anki-card-extra">{card.answer}</p>}
-          </>}
+    <section
+      className={
+        editing
+          ? 'anki-stage-shell rounded-3xl flex flex-col min-w-0'
+          : 'anki-stage-shell rounded-3xl flex flex-col min-w-0 lg:h-[calc(100dvh-76px)] lg:min-h-[540px] lg:overflow-hidden'
+      }
+      data-testid="anki-flashcard-stage"
+      tabIndex={0}
+      aria-label="بطاقة أنكي"
+    >
+      {/* 1. Single Compact Header (shrink-0) */}
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3.5 sm:px-5 py-2.5 border-b border-[#1C1917]/[0.07]">
+        {/* Right (RTL Start): Type Badge + Card Title + Optional Linked Lecture */}
+        <div className="flex items-center gap-2 min-w-0 w-full sm:w-auto sm:flex-1">
+          <span className="anki-type-badge shrink-0 inline-flex items-center rounded-lg px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap">
+            {typeBadge}
+          </span>
+          <h2
+            className="min-w-0 flex-1 sm:flex-initial truncate font-display text-sm sm:text-[15px] font-bold text-[#1C1917]"
+            dir="auto"
+            title={plainIoHeader ? `${plainIoHeader} — ${card.deckName}` : card.deckName}
+          >
+            {cardTitle}
+          </h2>
+          {linkedLecture && (
+            <span
+              className="hidden md:inline-flex items-center gap-1 max-w-[220px] shrink-0 rounded-full bg-[#F4EFE7] border border-[#1C1917]/[0.07] px-2.5 py-0.5 text-[11px] font-medium text-[#57534E]"
+              title={linkedLecture.title}
+            >
+              <Link2 className="w-3 h-3 shrink-0 opacity-70" aria-hidden="true" />
+              <span className="truncate">{linkedLecture.title}</span>
+            </span>
+          )}
         </div>
-      ) : (
-        <div className="rounded-2xl bg-[#FAF8F4] p-4 space-y-3">
-          <p>{card.kind === 'image-occlusion' ? 'بطاقة إخفاء الصور. راجعها في تطبيق أنكي.' : 'محتوى هذه البطاقة يحتاج تطبيق أنكي لعرضه.'}</p>
-          <div className="flex flex-wrap gap-2"><a href="anki://" className={button}>فتح AnkiMobile</a>
-            <button className={button} onClick={skip}>تخطّي البطاقة</button></div>
+
+        {/* Left (RTL End): Compact Management Actions */}
+        <div className="flex items-center justify-end gap-1.5 w-full sm:w-auto shrink-0">
+          {/* Lecture Link Popover */}
+          <div className="relative" ref={lecturePopoverRef}>
+            <button
+              type="button"
+              data-testid="anki-link-lecture-btn"
+              aria-haspopup="listbox"
+              aria-expanded={lecturePopoverOpen}
+              onClick={() => {
+                setLecturePopoverOpen(open => !open);
+                setLectureSearch('');
+              }}
+              className="anki-header-action inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              <Link2 className="w-3.5 h-3.5 shrink-0 opacity-75" aria-hidden="true" />
+              <span>ربط بمحاضرة</span>
+            </button>
+
+            {lecturePopoverOpen && (
+              <div
+                role="dialog"
+                aria-label="اختيار المحاضرة المرتبطة"
+                data-testid="anki-link-lecture-popover"
+                className="anki-lecture-popover absolute left-0 top-full mt-1.5 z-40 w-72 max-w-[calc(100vw-2rem)] rounded-2xl p-2 space-y-1.5"
+              >
+                {lectures.length > 6 && (
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-[#78716C] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+                    <input
+                      type="search"
+                      value={lectureSearch}
+                      onChange={event => setLectureSearch(event.target.value)}
+                      placeholder="ابحث عن محاضرة..."
+                      aria-label="ابحث عن محاضرة"
+                      className="w-full h-8 pr-8 pl-2.5 rounded-xl bg-[#FAF8F4] border border-[#1C1917]/10 text-xs text-[#1C1917] placeholder:text-[#A8A29E] focus:outline-none focus:border-[#A68460]"
+                    />
+                  </div>
+                )}
+                <div role="listbox" aria-label="قائمة المحاضرات" className="max-h-56 overflow-y-auto space-y-0.5">
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={!card.linkedLectureId}
+                    onClick={() => {
+                      setLecturePopoverOpen(false);
+                      run(() => store.linkCardToLecture(card.cardId, null));
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs text-start transition-colors cursor-pointer ${
+                      !card.linkedLectureId
+                        ? 'bg-[#F4EFE7] font-semibold text-[#1C1917]'
+                        : 'text-[#57534E] hover:bg-[#FAF8F4]'
+                    }`}
+                  >
+                    <span>دون ارتباط</span>
+                    {!card.linkedLectureId && <Check className="w-3.5 h-3.5 shrink-0 text-[#A68460]" aria-hidden="true" />}
+                  </button>
+                  {filteredLectures.map(lecture => {
+                    const selected = card.linkedLectureId === lecture.id;
+                    return (
+                      <button
+                        key={lecture.id}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        onClick={() => {
+                          setLecturePopoverOpen(false);
+                          run(() => store.linkCardToLecture(card.cardId, lecture.id));
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs text-start transition-colors cursor-pointer ${
+                          selected
+                            ? 'bg-[#F4EFE7] font-semibold text-[#1C1917]'
+                            : 'text-[#1C1917] hover:bg-[#FAF8F4]'
+                        }`}
+                      >
+                        <span className="truncate" dir="auto">{lecture.title}</span>
+                        {selected && <Check className="w-3.5 h-3.5 shrink-0 text-[#A68460]" aria-hidden="true" />}
+                      </button>
+                    );
+                  })}
+                  {lectures.length === 0 && (
+                    <p className="px-2.5 py-2 text-xs text-[#78716C]">
+                      لا توجد محاضرات مضافة بعد في قسم SMLE.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Local Edit Button */}
+          {revealed && canEdit && !editing && (
+            <button
+              type="button"
+              className="anki-header-action inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold cursor-pointer whitespace-nowrap"
+              data-testid="anki-edit-card-btn"
+              title="تعديل البطاقة محلياً (E)"
+              onClick={startEdit}
+            >
+              <SquarePen className="w-3.5 h-3.5 shrink-0 opacity-75" aria-hidden="true" />
+              <span>تعديل محلياً</span>
+            </button>
+          )}
+
+          {/* Flag Button */}
+          <button
+            type="button"
+            className={`anki-header-action inline-flex h-8 items-center gap-1 rounded-xl px-2.5 text-xs font-semibold cursor-pointer whitespace-nowrap ${
+              card.flagged ? 'anki-header-action-flagged' : ''
+            }`}
+            aria-pressed={card.flagged}
+            aria-label={card.flagged ? 'إزالة العلامة' : 'وضع علامة'}
+            title={card.flagged ? 'إزالة العلامة (F)' : 'وضع علامة (F)'}
+            data-testid="anki-flag-btn"
+            onClick={() => run(() => store.toggleFlagCard(card.cardId, !card.flagged))}
+          >
+            <Flag className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline">{card.flagged ? 'إزالة العلامة' : 'علامة'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 2. Flexible Smart Split Card Body (flex-1 min-h-0) */}
+      {!editing && (
+        <div className="flex-1 min-h-0 p-3 sm:p-4 lg:overflow-hidden">
+          {card.rich || available ? (
+            card.rich ? (
+              <AnkiRichCard
+                card={card.rich}
+                revealed={revealed}
+                media={store.readCardMedia}
+                dark={dark}
+                onReady={setRichReady}
+                onReveal={() => { if (available && !revealed) reveal(); }}
+                headerShownInTopBar={Boolean(plainIoHeader)}
+              />
+            ) : (
+              <div
+                className={
+                  revealed
+                    ? 'flex flex-col gap-3 lg:grid lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:gap-3 lg:h-full lg:min-h-0'
+                    : 'flex flex-col gap-3 lg:h-full lg:min-h-0'
+                }
+              >
+                <div
+                  className={
+                    revealed
+                      ? 'anki-primary-canvas rounded-2xl p-4 sm:p-6 min-w-0 lg:h-full lg:min-h-0 lg:overflow-y-auto flex flex-col'
+                      : 'anki-primary-canvas rounded-2xl p-4 sm:p-7 min-w-0 lg:h-full lg:min-h-0 lg:overflow-y-auto flex flex-col w-full max-w-3xl mx-auto'
+                  }
+                >
+                  <p className="my-auto whitespace-pre-wrap break-words text-lg leading-relaxed" dir="auto">
+                    {card.prompt}
+                  </p>
+                </div>
+                {revealed && (
+                  <aside
+                    data-anki-side-scroll
+                    aria-label="الإجابة والشرح"
+                    className="anki-side-panel rounded-2xl p-3 sm:p-4 min-w-0 lg:h-full lg:min-h-0 lg:overflow-y-auto"
+                  >
+                    <div className="anki-side-answer-card rounded-xl p-3.5 space-y-1.5">
+                      <div className="text-[11px] font-bold tracking-wider text-[#24684B]" dir="ltr">
+                        ANSWER
+                      </div>
+                      <p
+                        className="whitespace-pre-wrap break-words text-base leading-relaxed text-[#1C1917]"
+                        dir="auto"
+                        data-testid="anki-card-extra"
+                      >
+                        {card.answer}
+                      </p>
+                    </div>
+                  </aside>
+                )}
+              </div>
+            )
+          ) : (
+            <div className="anki-primary-canvas rounded-2xl p-5 sm:p-7 h-full flex flex-col items-center justify-center text-center space-y-3 max-w-xl mx-auto">
+              <p className="text-sm sm:text-base">
+                {card.kind === 'image-occlusion'
+                  ? 'بطاقة إخفاء الصور. راجعها في تطبيق أنكي.'
+                  : 'محتوى هذه البطاقة يحتاج تطبيق أنكي لعرضه.'}
+              </p>
+              <div className="flex flex-wrap justify-center gap-2">
+                <a href="anki://" className={button}>فتح AnkiMobile</a>
+                <button className={button} onClick={skip}>تخطّي البطاقة</button>
+              </div>
+            </div>
+          )}
         </div>
       )}
-      <div className="grid items-end gap-2 sm:grid-cols-[1fr_auto]">
-        <Field label="ربط بمحاضرة">
-          <select className={input} value={card.linkedLectureId ?? ''} onChange={event => {
-            const id = event.target.value || null;
-            run(() => store.linkCardToLecture(card.cardId, id));
-          }}>
-            <option value="">دون ارتباط</option>
-            {lectures.map(lecture => <option key={lecture.id} value={lecture.id}>{lecture.title}</option>)}
-          </select>
-        </Field>
-        {revealed && canEdit && !editing && (
-          <button className={button} data-testid="anki-edit-card-btn" onClick={startEdit}>تعديل البطاقة محلياً</button>
-        )}
-      </div>
+
+      {/* 3. Pinned Compact Bottom Rating Bar (shrink-0) */}
       {(card.rich || available) && !editing && (
         <div
           data-anki-review-dock
           data-testid="anki-review-dock"
-          className="sticky bottom-3 z-20 anki-review-dock rounded-2xl p-2.5 sm:p-3"
+          className="anki-stage-footer shrink-0 sticky bottom-2 z-20 mx-3 mb-3 rounded-2xl py-2 px-3 lg:static lg:mx-0 lg:mb-0 lg:rounded-none lg:py-2 lg:px-4"
         >
           {!revealed ? (
-            <div className="flex items-center gap-2">
+            <div className="flex items-center justify-center gap-2.5">
               <button
-                className={primary + ' flex-1 min-h-11'}
+                type="button"
+                className={primary + ' flex-1 sm:flex-initial sm:min-w-[220px] min-h-10 gap-2'}
                 disabled={!available}
                 data-testid="anki-show-answer-btn"
                 onClick={reveal}
               >
-                إظهار الإجابة
+                <span>إظهار الإجابة</span>
+                <kbd className="hidden sm:inline-flex items-center rounded-md bg-white/15 px-1.5 py-0.5 font-mono text-[11px] font-medium text-white/90">
+                  Space
+                </kbd>
               </button>
               <button
                 type="button"
-                className={button + ' min-h-11 shrink-0'}
+                className={button + ' min-h-10 shrink-0'}
                 data-testid="anki-skip-card"
                 onClick={skip}
               >
@@ -238,7 +490,7 @@ function ReviewStage({ card, store, lectures, run, skip, dark, canUndo }: {
               <div className="grid flex-1 grid-cols-4 gap-1.5 sm:gap-2" aria-label="تقييم الإجابة">
                 {ratings.map(rating => (
                   <button
-                    className={`anki-rate-btn anki-rate-btn-${rating.value} inline-flex items-center justify-center px-1.5 sm:px-3 py-2 text-xs sm:text-sm cursor-pointer disabled:opacity-50 disabled:cursor-default whitespace-nowrap`}
+                    className={`anki-rate-btn anki-rate-btn-${rating.value} inline-flex items-center justify-center px-1.5 sm:px-3 py-1.5 text-xs sm:text-sm cursor-pointer disabled:opacity-50 disabled:cursor-default whitespace-nowrap`}
                     key={rating.value}
                     disabled={saving || !available}
                     data-testid={'anki-rate-' + rating.value}
@@ -261,7 +513,7 @@ function ReviewStage({ card, store, lectures, run, skip, dark, canUndo }: {
         </div>
       )}
       {editing && card.ioEdit && (
-        <div className="border-t border-[#1C1917]/10 pt-4">
+        <div className="p-4 sm:p-5">
           <Suspense fallback={<p className="text-sm">جارٍ تحميل محرّر إخفاء الصور…</p>}>
             <AnkiIoEditor
               mode="edit"
@@ -280,7 +532,7 @@ function ReviewStage({ card, store, lectures, run, skip, dark, canUndo }: {
         </div>
       )}
       {editing && !card.ioEdit && (
-        <form className="grid gap-3 border-t border-[#1C1917]/10 pt-4" onSubmit={event => {
+        <form className="grid gap-3 p-4 sm:p-5" onSubmit={event => {
           event.preventDefault();
           if (inFlight.current) return;
           inFlight.current = true;
@@ -654,7 +906,7 @@ export function AnkiView({ initialSubTab, store, lectures, theme, onToggleTheme,
   const showHeaderQuickPill = !store.previewMode && inIframe;
 
   return (
-    <div className="mx-auto max-w-5xl pt-6 sm:pt-7 pb-24 sm:pb-20 text-[#1C1917] space-y-4" dir="rtl">
+    <div className="mx-auto max-w-[1160px] pt-3 sm:pt-4 pb-20 text-[#1C1917] space-y-3" dir="rtl">
       {store.previewMode && (
         <aside
           data-testid="anki-preview-banner"

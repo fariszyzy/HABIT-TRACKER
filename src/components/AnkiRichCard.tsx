@@ -17,9 +17,23 @@ const choiceControl = 'anki-card-btn flex w-full items-center justify-between ga
 const resultStyle = (correct: boolean) => correct ? ' anki-choice-correct' : ' anki-choice-wrong';
 
 const CARD_RESOURCE_CSS = `
+html {
+  background: transparent !important;
+}
+html:has(body.nightMode),
+html:has(body.night_mode) {
+  color-scheme: dark;
+  background: transparent !important;
+}
+body,
+body.nightMode,
+body.night_mode {
+  background: transparent !important;
+}
 .ht-card {
-  line-height: 1.7;
+  line-height: 1.72;
   font-size: 17px;
+  padding: 2px 0;
 }
 .ht-card hr {
   border: none;
@@ -46,10 +60,13 @@ body.night_mode .ht-card .ai-prompt {
 .ht-card .extra,
 .ht-card .ai-explanation,
 .ht-card .ai-extra {
-  margin-top: 12px;
-  font-size: 15.5px;
+  margin-top: 0;
+  font-size: 15px;
   line-height: 1.68;
   color: #44403C;
+}
+.ht-card .ai-explanation + .ai-extra {
+  margin-top: 10px;
 }
 body.nightMode .ht-card .extra,
 body.nightMode .ht-card .ai-explanation,
@@ -143,12 +160,10 @@ body .ht-card [data-ht-cloze]:focus-visible {
   outline: 2px solid #A68460;
   outline-offset: 2px;
 }
-body:has(.ht-resource-panel-content) {
-  background: #FFFFFF !important;
-}
+body:has(.ht-resource-panel-content),
 body.nightMode:has(.ht-resource-panel-content),
 body.night_mode:has(.ht-resource-panel-content) {
-  background: #1F1D1A !important;
+  background: transparent !important;
 }
 .ht-card:has(.ht-resource-panel-content) {
   padding: 14px 16px 16px;
@@ -488,7 +503,7 @@ function CardFrame({
       {failed ? <p role="alert">تعذّر تجهيز محتوى البطاقة.</p> : src ? (
         <div className="relative">
           <iframe ref={iframe} title="محتوى بطاقة أنكي" sandbox="allow-same-origin" srcDoc={src}
-            className="block w-full min-w-0 rounded-lg" style={{ height: 96 }}
+            className="block w-full min-w-0 rounded-lg bg-transparent" style={{ height: 96, colorScheme: dark ? 'dark' : 'light' }}
             onLoad={() => {
               const doc = iframe.current?.contentDocument;
               if (!doc?.body) return;
@@ -604,7 +619,7 @@ const resourceIds: Record<string, string> = {
 
 function markupFor(card: RichAnkiCard, revealed: boolean) {
   const fields = card.fields;
-  const div = (value?: string, name = '') => value ? '<div class="' + name + '" dir="auto">' + value + '</div>' : '';
+  const div = (value?: string, name = '') => value?.trim() ? '<div class="' + name + '" dir="auto">' + value + '</div>' : '';
   if (card.mode === 'io' || card.mode === 'io-one-by-one') return undefined;
   if (card.mode === 'cloze' || card.mode === 'anking') {
     let original = revealed ? card.answer : card.question;
@@ -637,15 +652,24 @@ function markupFor(card: RichAnkiCard, revealed: boolean) {
     let front = targets[0]?.innerHTML ?? [...source.childNodes].map(node =>
       node.nodeType === Node.ELEMENT_NODE ? (node as Element).outerHTML :
         node.nodeType === Node.TEXT_NODE ? escapeAnkiMarkup(node.textContent ?? '') : '').join('');
-    if (!targets.length && !revealed) {
-      // Standard Cloze fronts may contain raw answer data in cloze attributes.
-      // The frame keeps rendered placeholders and discards those attributes.
-      front = front.replace(/<hr\b[^>]*id=["']?answer\b[^>]*>[^]*/i, '');
+    let splitExtra = '';
+    if (!targets.length) {
+      const hrMatch = /<hr\b[^>]*id=["']?answer\b[^>]*>/i.exec(front);
+      if (hrMatch) {
+        if (revealed) splitExtra = front.slice(hrMatch.index + hrMatch[0].length).trim();
+        front = front.slice(0, hrMatch.index);
+      }
     }
-    let html = '<div id="text" dir="auto">' + front + (card.clozeAttachments ?? '') + '</div>';
+    const html = '<div id="text" dir="auto">' + front + (card.clozeAttachments ?? '') + '</div>';
     const extra = fields.Extra ?? fields['Back Extra'];
-    if (revealed && targets.length && extra) html += '<div class="extra" id="extra" dir="auto">' + extra + '</div>';
-    else if (revealed && card.editedExtra !== undefined) html += div(card.editedExtra, 'extra');
+    let sideHtml = '';
+    if (revealed && targets.length && extra?.trim()) {
+      sideHtml = '<div class="extra" id="extra" dir="auto">' + extra + '</div>';
+    } else if (revealed && card.editedExtra !== undefined && card.editedExtra.trim()) {
+      sideHtml = div(card.editedExtra, 'extra');
+    } else if (revealed && splitExtra) {
+      sideHtml = '<div class="extra" id="extra" dir="auto">' + splitExtra + '</div>';
+    }
     const resources: { name: string; id: string; html: string }[] = [];
     if (revealed && card.mode === 'anking') {
       for (const [name, id] of Object.entries(resourceIds)) {
@@ -658,19 +682,55 @@ function markupFor(card: RichAnkiCard, revealed: boolean) {
         }
       }
     }
-    return { html, count: revealed && card.oneByOne ? clozes.length : 0, resources };
+    return {
+      html,
+      sideHtml,
+      sideLabel: 'EXTRA',
+      sideTone: 'neutral' as const,
+      count: revealed && card.oneByOne ? clozes.length : 0,
+      resources,
+    };
   }
-  const extras = revealed ? '<hr id="answer">' + div(fields.Explanation, 'ai-explanation') + div(fields.Extra, 'ai-extra') : '';
-  const html = {
-    basic: () => div(fields.Front) + (revealed ? '<hr id="answer">' + div(fields.Back) : ''),
-    typed: () => div(fields.Front) + (revealed ? '<hr id="answer">' + div(fields.Back) : ''),
-    word: () => div(fields.Word, 'word') + div(fields.Sentence, 'sentence') + div(fields.Game, 'game') +
-      (revealed ? '<hr id="answer">' + div(fields.Phonetic, 'phonetic') + div(fields.Audio, 'audio') +
-        div(fields.Meaning, 'meaning') + div(fields.Picture, 'picture') : ''),
-    mcq: () => div(fields.Question, 'ai-prompt') + extras,
-    match: () => div(fields.Prompt, 'ai-prompt') + extras,
+  const sideExtras = revealed ? div(fields.Explanation, 'ai-explanation') + div(fields.Extra, 'ai-extra') : '';
+  const modeContent = {
+    basic: () => ({
+      html: div(fields.Front),
+      sideHtml: revealed ? div(fields.Back) : '',
+      sideLabel: 'ANSWER',
+      sideTone: 'answer' as const,
+    }),
+    typed: () => ({
+      html: div(fields.Front),
+      sideHtml: revealed ? div(fields.Back) : '',
+      sideLabel: 'ANSWER',
+      sideTone: 'answer' as const,
+    }),
+    word: () => ({
+      html: div(fields.Word, 'word') + div(fields.Sentence, 'sentence') + div(fields.Game, 'game'),
+      sideHtml: revealed
+        ? div(fields.Phonetic, 'phonetic') + div(fields.Audio, 'audio') + div(fields.Meaning, 'meaning') + div(fields.Picture, 'picture')
+        : '',
+      sideLabel: 'ANSWER',
+      sideTone: 'answer' as const,
+    }),
+    mcq: () => ({
+      html: div(fields.Question, 'ai-prompt'),
+      sideHtml: sideExtras,
+      sideLabel: 'EXPLANATION',
+      sideTone: 'neutral' as const,
+    }),
+    match: () => ({
+      html: div(fields.Prompt, 'ai-prompt'),
+      sideHtml: sideExtras,
+      sideLabel: 'EXPLANATION',
+      sideTone: 'neutral' as const,
+    }),
   }[card.mode]();
-  return { html, count: 0, resources: [] as { name: string; id: string; html: string }[] };
+  return {
+    ...modeContent,
+    count: 0,
+    resources: [] as { name: string; id: string; html: string }[],
+  };
 }
 
 function Mcq({ card, revealed }: { card: RichAnkiCard; revealed: boolean }) {
@@ -797,13 +857,14 @@ function WordPronunciation({ word }: { word: string }) {
 }
 
 function AnkiResourceTabs({
-  resources, resetKey, css, dark, media,
+  resources, resetKey, css, dark, media, inSidePanel,
 }: {
   resources: CardResourceItem[];
   resetKey: string;
   css: string;
   dark: boolean;
   media: ReadMedia;
+  inSidePanel?: boolean;
 }) {
   const [activeResourceId, setActiveResourceId] = useState<string>();
   const [openSeq, setOpenSeq] = useState(0);
@@ -825,6 +886,15 @@ function AnkiResourceTabs({
       requestAnimationFrame(() => {
         const el = readingPanelRef.current;
         if (!el) return;
+        const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const sideScroller = el.closest('[data-anki-side-scroll]');
+        if (sideScroller) {
+          el.scrollIntoView({
+            block: 'nearest',
+            behavior: prefersReduced ? 'auto' : 'smooth',
+          });
+          return;
+        }
         const topHeader = document.querySelector('header.sticky');
         const topOffset = (topHeader?.getBoundingClientRect().height ?? 64) + 12;
         const dock = document.querySelector('[data-anki-review-dock]');
@@ -848,7 +918,6 @@ function AnkiResourceTabs({
         }
 
         if (targetY !== null) {
-          const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
           window.scrollTo({
             top: Math.max(0, Math.round(targetY)),
             behavior: prefersReduced ? 'auto' : 'smooth',
@@ -870,19 +939,28 @@ function AnkiResourceTabs({
   const activeResource = resources.find(item => item.id === activeResourceId);
   const gridCols = resources.length === 1
     ? 'grid-cols-1'
-    : resources.length === 2
+    : inSidePanel
       ? 'grid-cols-2'
-      : 'grid-cols-2 sm:grid-cols-3';
+      : resources.length === 2
+        ? 'grid-cols-2'
+        : 'grid-cols-2 sm:grid-cols-3';
 
   return (
-    <div className="space-y-3 border-t border-[#1C1917]/8 pt-3" data-testid="anki-resource-tabs">
+    <div
+      className={inSidePanel ? 'space-y-2.5' : 'space-y-3 border-t border-[#1C1917]/8 pt-3'}
+      data-testid="anki-resource-tabs"
+    >
       <div className={`grid ${gridCols} gap-2`} role="region" aria-label="مصادر وملاحظات البطاقة">
         {resources.map((item, index) => {
           const isOpen = activeResourceId === item.id;
           const isLast = index === resources.length - 1;
-          const soloSpan = resources.length > 2 && isLast
-            ? `${resources.length % 2 === 1 ? 'col-span-2' : ''} ${resources.length % 3 === 1 ? 'sm:col-span-3' : 'sm:col-span-1'}`.trim()
-            : '';
+          const soloSpan = inSidePanel
+            ? resources.length > 2 && isLast && resources.length % 2 === 1
+              ? 'col-span-2'
+              : ''
+            : resources.length > 2 && isLast
+              ? `${resources.length % 2 === 1 ? 'col-span-2' : ''} ${resources.length % 3 === 1 ? 'sm:col-span-3' : 'sm:col-span-1'}`.trim()
+              : '';
           return (
             <button
               key={item.id}
@@ -891,7 +969,7 @@ function AnkiResourceTabs({
               aria-expanded={isOpen}
               aria-controls={`anki-resource-panel-${item.id}`}
               data-testid={`anki-resource-tab-${item.id}`}
-              className={`anki-resource-tab flex w-full items-center justify-between gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold cursor-pointer text-start ${soloSpan} ${
+              className={`anki-resource-tab flex w-full items-center justify-between gap-2 px-3 py-2 text-xs font-semibold cursor-pointer text-start ${soloSpan} ${
                 isOpen ? 'anki-resource-tab-active' : ''
               }`}
               onClick={() => {
@@ -922,8 +1000,8 @@ function AnkiResourceTabs({
           data-testid="anki-resource-reading-panel"
           className="anki-resource-panel"
         >
-          <div className="anki-resource-panel-header flex items-center justify-between gap-2 px-3.5 py-2.5">
-            <span className="text-sm font-semibold truncate" dir="auto">{activeResource.name}</span>
+          <div className="anki-resource-panel-header flex items-center justify-between gap-2 px-3.5 py-2">
+            <span className="text-xs sm:text-sm font-semibold truncate" dir="auto">{activeResource.name}</span>
             <button
               type="button"
               aria-label="إغلاق الملاحظة"
@@ -932,7 +1010,7 @@ function AnkiResourceTabs({
                 setActiveResourceId(undefined);
                 pendingScrollRef.current = false;
               }}
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#78716C] hover:text-[#1C1917] hover:bg-[#1C1917]/6 transition-colors cursor-pointer"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#78716C] hover:text-[#1C1917] hover:bg-[#1C1917]/6 transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" aria-hidden="true" />
             </button>
@@ -954,15 +1032,17 @@ function AnkiResourceTabs({
   );
 }
 
-export function AnkiRichCard({ card, revealed, media, dark, onReady, onReveal }: {
+export function AnkiRichCard({ card, revealed, media, dark, onReady, onReveal, headerShownInTopBar }: {
   card: RichAnkiCard; revealed: boolean; media: ReadMedia; dark: boolean;
   onReady: (ready: boolean) => void;
   onReveal?: () => void;
+  headerShownInTopBar?: boolean;
 }) {
   const [revealedClozes, setRevealedClozes] = useState<Set<number>>(() => new Set());
-  const [hideMasks, setHideMasks] = useState(false);
+  const [hideMasks] = useState(false);
   const [typed, setTyped] = useState('');
   const pendingRevealIndexRef = useRef<number | undefined>(undefined);
+  const noopSideReady = useRef(() => {});
 
   const content = useMemo(
     () => (card.mode === 'io' || card.mode === 'io-one-by-one' ? undefined : markupFor(card, revealed)),
@@ -1009,6 +1089,7 @@ export function AnkiRichCard({ card, revealed, media, dark, onReady, onReveal }:
         onReveal={onReveal}
         TextFrame={CardFrame}
         ResourceTabs={AnkiResourceTabs}
+        headerShownInTopBar={headerShownInTopBar}
       />
     );
   }
@@ -1017,70 +1098,135 @@ export function AnkiRichCard({ card, revealed, media, dark, onReady, onReveal }:
   const typedMatches = typed.trim().length > 0 && normalize(typed) === normalize(stripAnkiHtml(card.fields.Back));
   const resourceResetKey = `${card.mode}-${card.ordinal}-${revealed ? '1' : '0'}-${card.question.length}`;
   const clozeInteractive = (card.mode === 'cloze' || card.mode === 'anking') && (!revealed || card.oneByOne);
+  const hasSidePanel = revealed && (Boolean(content.sideHtml) || content.resources.length > 0);
 
-  return <div className="grid gap-3" data-testid="anki-rich-card" data-anki-mode={card.mode}>
-    <CardFrame markup={content.html} css={card.css} dark={dark} media={media} onReady={onReady}
-      covered={revealedClozes.size} revealedIndices={revealedClozes}
-      onToggleCloze={clozeInteractive ? handleClozeTap : undefined}
-      hideMasks={hideMasks} requireImage={false} />
-    {content.count > 0 && <div className="flex flex-wrap gap-2">
-      <button
-        type="button"
-        className={control}
-        disabled={revealedClozes.size >= content.count}
-        onClick={() => setRevealedClozes(prev => {
-          for (let i = 0; i < content.count; i++) {
-            if (!prev.has(i)) {
-              const next = new Set(prev);
-              next.add(i);
-              return next;
-            }
-          }
-          return prev;
-        })}
+  return (
+    <div
+      className={
+        hasSidePanel
+          ? 'flex flex-col gap-3 lg:grid lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:gap-3 lg:h-full lg:min-h-0'
+          : 'flex flex-col gap-3 lg:h-full lg:min-h-0'
+      }
+      data-testid="anki-rich-card"
+      data-anki-mode={card.mode}
+    >
+      {/* Primary Column (60% on revealed desktop, centered single column on front) */}
+      <div
+        className={
+          hasSidePanel
+            ? 'anki-primary-canvas rounded-2xl p-4 sm:p-6 min-w-0 lg:h-full lg:min-h-0 lg:overflow-y-auto flex flex-col'
+            : 'anki-primary-canvas rounded-2xl p-4 sm:p-7 min-w-0 lg:h-full lg:min-h-0 lg:overflow-y-auto flex flex-col w-full max-w-3xl mx-auto'
+        }
       >
-        إظهار الحذف التالي
-      </button>
-      <button
-        type="button"
-        className={control}
-        onClick={() => setRevealedClozes(prev =>
-          prev.size < content.count
-            ? new Set(Array.from({ length: content.count }, (_, i) => i))
-            : new Set(),
-        )}
-      >
-        {revealedClozes.size < content.count ? 'إظهار الكل' : 'إخفاء الكل'}
-      </button>
-    </div>}
-    <AnkiResourceTabs
-      resources={content.resources}
-      resetKey={resourceResetKey}
-      css={card.css}
-      dark={dark}
-      media={media}
-    />
-    {card.mode === 'typed' && (!revealed ? (
-      <label className="grid gap-1.5 text-sm font-medium text-[#57534E]">
-        <span>اكتب الإجابة</span>
-        <input
-          dir="auto"
-          className="anki-typed-input block w-full px-3.5 py-2.5 text-base"
-          value={typed}
-          onChange={event => setTyped(event.target.value)}
-        />
-      </label>
-    ) : typed.trim() && (
-      <p
-        dir="auto"
-        role="status"
-        className={`anki-status-banner ${typedMatches ? 'anki-status-success' : 'anki-status-neutral'}`}
-      >
-        {typedMatches ? 'الإجابة مطابقة' : 'إجابتك: ' + typed}
-      </p>
-    ))}
-    {card.mode === 'mcq' && <Mcq card={card} revealed={revealed} />}
-    {card.pairs && <Match pairs={card.pairs} revealed={revealed} />}
-    {revealed && card.mode === 'word' && !card.fields.Audio?.trim() && <WordPronunciation word={card.fields.Word} />}
-  </div>;
+        <div className="my-auto space-y-4 w-full">
+          <CardFrame
+            markup={content.html}
+            css={card.css}
+            dark={dark}
+            media={media}
+            onReady={onReady}
+            covered={revealedClozes.size}
+            revealedIndices={revealedClozes}
+            onToggleCloze={clozeInteractive ? handleClozeTap : undefined}
+            hideMasks={hideMasks}
+            requireImage={false}
+          />
+          {content.count > 0 && (
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="button"
+                className={control}
+                disabled={revealedClozes.size >= content.count}
+                onClick={() => setRevealedClozes(prev => {
+                  for (let i = 0; i < content.count; i++) {
+                    if (!prev.has(i)) {
+                      const next = new Set(prev);
+                      next.add(i);
+                      return next;
+                    }
+                  }
+                  return prev;
+                })}
+              >
+                إظهار الحذف التالي
+              </button>
+              <button
+                type="button"
+                className={control}
+                onClick={() => setRevealedClozes(prev =>
+                  prev.size < content.count
+                    ? new Set(Array.from({ length: content.count }, (_, i) => i))
+                    : new Set(),
+                )}
+              >
+                {revealedClozes.size < content.count ? 'إظهار الكل' : 'إخفاء الكل'}
+              </button>
+            </div>
+          )}
+          {card.mode === 'typed' && (!revealed ? (
+            <label className="grid gap-1.5 text-sm font-medium text-[#57534E]">
+              <span>اكتب الإجابة</span>
+              <input
+                dir="auto"
+                className="anki-typed-input block w-full px-3.5 py-2.5 text-base"
+                value={typed}
+                onChange={event => setTyped(event.target.value)}
+              />
+            </label>
+          ) : typed.trim() && (
+            <p
+              dir="auto"
+              role="status"
+              className={`anki-status-banner ${typedMatches ? 'anki-status-success' : 'anki-status-neutral'}`}
+            >
+              {typedMatches ? 'الإجابة مطابقة' : 'إجابتك: ' + typed}
+            </p>
+          ))}
+          {card.mode === 'mcq' && <Mcq card={card} revealed={revealed} />}
+          {card.pairs && <Match pairs={card.pairs} revealed={revealed} />}
+          {revealed && card.mode === 'word' && !card.fields.Audio?.trim() && <WordPronunciation word={card.fields.Word} />}
+        </div>
+      </div>
+
+      {/* Side Info & Explanation Panel (40% on revealed desktop, stacked below on < lg) */}
+      {hasSidePanel && (
+        <aside
+          data-anki-side-scroll
+          aria-label="الإجابة والشرح والمصادر الإضافية"
+          className="anki-side-panel rounded-2xl p-3 sm:p-4 space-y-3 min-w-0 lg:h-full lg:min-h-0 lg:overflow-y-auto"
+        >
+          {content.sideHtml && (
+            <div
+              className={`${content.sideTone === 'answer' ? 'anki-side-answer-card' : 'anki-side-card'} rounded-xl p-3.5 space-y-1.5`}
+            >
+              <div
+                className={`text-[11px] font-bold tracking-wider ${content.sideTone === 'answer' ? 'text-[#24684B]' : 'text-[#78716C]'}`}
+                dir="ltr"
+              >
+                {content.sideLabel}
+              </div>
+              <CardFrame
+                markup={content.sideHtml}
+                css={card.css}
+                dark={dark}
+                media={media}
+                covered={0}
+                hideMasks={false}
+                requireImage={false}
+                onReady={noopSideReady.current}
+              />
+            </div>
+          )}
+          <AnkiResourceTabs
+            resources={content.resources}
+            resetKey={resourceResetKey}
+            css={card.css}
+            dark={dark}
+            media={media}
+            inSidePanel
+          />
+        </aside>
+      )}
+    </div>
+  );
 }
