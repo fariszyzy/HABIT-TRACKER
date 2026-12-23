@@ -2,16 +2,23 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ZoomIn, ZoomOut, RotateCcw } from 'lucide-react';
 import type { RichAnkiCard } from '../types/anki';
 import { extractIoImageName, parseClosetIoOneByOne, parseNativeIo, parseSvgViewBox } from '../lib/ankiIo';
-import { escapeAnkiMarkup } from '../lib/ankiFrame';
+import type { CardResourceItem } from './AnkiRichCard';
 
 type ReadMedia = (name: string) => Promise<Blob | undefined>;
 type FrameComponent = React.ComponentType<{
   markup: string; css: string; dark: boolean; media: ReadMedia;
   covered: number; hideMasks: boolean; requireImage: boolean; onReady: (ready: boolean) => void;
 }>;
+type ResourceTabsComponent = React.ComponentType<{
+  resources: CardResourceItem[];
+  resetKey: string;
+  css: string;
+  dark: boolean;
+  media: ReadMedia;
+}>;
 
-const control = 'min-h-10 rounded-xl border border-[#78716C]/30 bg-white/90 px-3 py-2 text-start text-sm cursor-pointer disabled:opacity-50 disabled:cursor-default';
-const zoomBtn = 'inline-flex h-9 min-w-9 items-center justify-center rounded-lg border border-[#1C1917]/15 bg-white px-2 text-sm font-medium cursor-pointer disabled:opacity-40';
+const control = 'anki-card-btn inline-flex items-center justify-center px-3.5 py-2 text-start text-sm';
+const zoomBtn = 'anki-card-btn inline-flex !min-h-10 h-10 min-w-10 items-center justify-center !rounded-xl px-2 text-sm';
 
 const isEditableTarget = (target: EventTarget | null) => {
   if (!(target instanceof Element)) return false;
@@ -21,14 +28,16 @@ const isEditableTarget = (target: EventTarget | null) => {
 };
 
 export function AnkiIoViewer({
-  card, revealed, media, dark, onReady, TextFrame,
+  card, revealed, media, dark, onReady, onReveal, TextFrame, ResourceTabs,
 }: {
   card: RichAnkiCard;
   revealed: boolean;
   media: ReadMedia;
   dark: boolean;
   onReady: (ready: boolean) => void;
+  onReveal?: () => void;
   TextFrame: FrameComponent;
+  ResourceTabs?: ResourceTabsComponent;
 }) {
   const isOneByOne = card.mode === 'io-one-by-one';
   const imageName = useMemo(() => extractIoImageName(card.fields.Image), [card.fields.Image]);
@@ -49,6 +58,8 @@ export function AnkiIoViewer({
   const [hideMasks, setHideMasks] = useState(false);
   const [revealedSteps, setRevealedSteps] = useState<Set<number>>(() => new Set());
   const [revealedCloset, setRevealedCloset] = useState<Set<number>>(() => new Set());
+  const [reclosedNative, setReclosedNative] = useState<Set<number>>(() => new Set());
+  const [peekedInactive, setPeekedInactive] = useState<Set<number>>(() => new Set());
 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -63,6 +74,8 @@ export function AnkiIoViewer({
     setHideMasks(false);
     setRevealedSteps(new Set());
     setRevealedCloset(new Set());
+    setReclosedNative(new Set());
+    setPeekedInactive(new Set());
     setZoom(1);
     setPan({ x: 0, y: 0 });
   }, [card.fields.Occlusion, card.fields.I0, card.ordinal, imageName]);
@@ -226,7 +239,9 @@ export function AnkiIoViewer({
     } else if (pointers.current.size === 1 && g.singleStart) {
       const dx = event.clientX - g.singleStart.x;
       const dy = event.clientY - g.singleStart.y;
-      if (Math.hypot(dx, dy) > 6) g.moved = true;
+      if (zoom > 1 && Math.hypot(dx, dy) > 10) {
+        g.moved = true;
+      }
       if (zoom > 1 && g.moved) {
         setPan({ x: g.startPan.x + dx, y: g.startPan.y + dy });
       }
@@ -244,27 +259,37 @@ export function AnkiIoViewer({
     ? '<div class="ht-io-header" dir="auto">' + card.fields.Header + '</div>'
     : '';
 
-  const backHtml = useMemo(() => {
-    if (!revealed) return '';
+  const backExtraHtml = useMemo(() => {
+    if (!revealed || isOneByOne) return '';
+    return card.fields['Back Extra']?.trim()
+      ? '<div class="extra" dir="auto">' + card.fields['Back Extra'] + '</div>'
+      : '';
+  }, [revealed, isOneByOne, card.fields]);
+
+  const backResources = useMemo<CardResourceItem[]>(() => {
+    if (!revealed) return [];
     if (isOneByOne) {
-      const sections: [string, string | undefined][] = [
-        ['Extra', card.fields.Extra],
-        ['Personal Notes', card.fields['Personal Notes']],
-        ['Missed Questions', card.fields['Missed Questions']],
+      const sections: [string, string, string | undefined][] = [
+        ['io-extra', 'Extra', card.fields.Extra],
+        ['io-personal', 'Personal Notes', card.fields['Personal Notes']],
+        ['io-missed', 'Missed Questions', card.fields['Missed Questions']],
       ];
       return sections
-        .filter(([, value]) => Boolean(value?.trim()))
-        .map(([label, value]) => '<details><summary>' + escapeAnkiMarkup(label) + '</summary><div dir="auto">' + value + '</div></details>')
-        .join('');
-    }
-    const parts: string[] = [];
-    if (card.fields['Back Extra']?.trim()) {
-      parts.push('<div class="extra" dir="auto">' + card.fields['Back Extra'] + '</div>');
+        .filter(([, , value]) => Boolean(value?.trim()))
+        .map(([id, name, value]) => ({
+          id,
+          name,
+          html: '<div class="ht-resource-panel-content" dir="auto">' + value + '</div>',
+        }));
     }
     if (card.fields.Comments?.trim()) {
-      parts.push('<details><summary>Comments</summary><div dir="auto">' + card.fields.Comments + '</div></details>');
+      return [{
+        id: 'io-comments',
+        name: 'Comments',
+        html: '<div class="ht-resource-panel-content" dir="auto">' + card.fields.Comments + '</div>',
+      }];
     }
-    return parts.join('');
+    return [];
   }, [revealed, isOneByOne, card.fields]);
 
   const viewBox = isOneByOne
@@ -313,7 +338,7 @@ export function AnkiIoViewer({
       <div
         ref={viewportRef}
         dir="ltr"
-        className="relative overflow-hidden rounded-xl border border-[#1C1917]/10 bg-black/5 touch-none select-none"
+        className={`relative overflow-hidden rounded-xl border border-[#1C1917]/10 bg-black/5 select-none ${zoom > 1 ? 'touch-none' : 'touch-pan-x touch-pan-y'}`}
         style={{ minHeight: 160 }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -370,10 +395,19 @@ export function AnkiIoViewer({
                         vectorEffect="non-scaling-stroke"
                         data-testid={`anki-io-closet-mask-${index}`}
                         data-mask-state={isRevealedRect ? 'revealed' : isFirstPending ? 'active' : 'hidden'}
-                        style={{ cursor: revealed ? 'pointer' : 'default' }}
+                        style={{ cursor: 'pointer' }}
                         onClick={event => {
-                          if (!revealed || gesture.current?.moved) return;
+                          if (gesture.current?.moved) return;
                           event.stopPropagation();
+                          if (!revealed) {
+                            onReveal?.();
+                            setRevealedCloset(prev => {
+                              const next = new Set(prev);
+                              next.add(index);
+                              return next;
+                            });
+                            return;
+                          }
                           setRevealedCloset(prev => {
                             const next = new Set(prev);
                             if (next.has(index)) next.delete(index);
@@ -387,13 +421,16 @@ export function AnkiIoViewer({
                     const active = mask.ordinal === card.ordinal;
                     if (!active && !nativeIo.occludeInactive) return null;
                     const stepwise = revealed && card.oneByOne;
-                    const outline = active && revealed && (!stepwise || revealedSteps.has(index));
+                    const activeOpen = active && revealed && (stepwise ? revealedSteps.has(index) : !reclosedNative.has(index));
+                    const inactiveOpen = !active && revealed && peekedInactive.has(index);
+                    const outline = activeOpen || inactiveOpen;
                     const fill = hideMasks ? 'transparent' : outline ? 'transparent' : active ? '#ff8b80' : '#fffeba';
                     const stroke = hideMasks ? 'none' : outline ? '#b03626' : '#30291e';
                     const strokeWidth = outline ? 2.5 : 2;
                     const transform = mask.angle
                       ? `rotate(${mask.angle} ${mask.left + mask.width / 2} ${mask.top + mask.height / 2})`
                       : undefined;
+                    const canTapMask = !hideMasks && (active || revealed);
                     const commonProps = {
                       fill,
                       stroke,
@@ -403,6 +440,50 @@ export function AnkiIoViewer({
                       transform,
                       'data-ht-mask': outline ? 'outline' : active ? 'target' : 'inactive',
                       'data-ordinal': mask.ordinal,
+                      style: canTapMask ? { cursor: 'pointer' } : undefined,
+                      onClick: canTapMask
+                        ? (event: React.MouseEvent<SVGElement>) => {
+                            if (gesture.current?.moved) return;
+                            event.stopPropagation();
+                            if (!revealed) {
+                              if (active) {
+                                onReveal?.();
+                                if (card.oneByOne) {
+                                  setRevealedSteps(prev => {
+                                    const next = new Set(prev);
+                                    next.add(index);
+                                    return next;
+                                  });
+                                }
+                              }
+                              return;
+                            }
+                            if (active) {
+                              if (card.oneByOne) {
+                                setRevealedSteps(prev => {
+                                  const next = new Set(prev);
+                                  if (next.has(index)) next.delete(index);
+                                  else next.add(index);
+                                  return next;
+                                });
+                              } else {
+                                setReclosedNative(prev => {
+                                  const next = new Set(prev);
+                                  if (next.has(index)) next.delete(index);
+                                  else next.add(index);
+                                  return next;
+                                });
+                              }
+                            } else {
+                              setPeekedInactive(prev => {
+                                const next = new Set(prev);
+                                if (next.has(index)) next.delete(index);
+                                else next.add(index);
+                                return next;
+                              });
+                            }
+                          }
+                        : undefined,
                     };
                     if (mask.shape === 'ellipse') {
                       return (
@@ -473,9 +554,19 @@ export function AnkiIoViewer({
         </div>
       )}
 
-      {backHtml && (
-        <TextFrame markup={backHtml} css={card.css} dark={dark} media={media}
+      {backExtraHtml && (
+        <TextFrame markup={backExtraHtml} css={card.css} dark={dark} media={media}
           covered={0} hideMasks={false} requireImage={false} onReady={noopReady.current} />
+      )}
+
+      {ResourceTabs && backResources.length > 0 && (
+        <ResourceTabs
+          resources={backResources}
+          resetKey={`${card.mode}-${card.ordinal}-${revealed ? '1' : '0'}-${imageName ?? ''}`}
+          css={card.css}
+          dark={dark}
+          media={media}
+        />
       )}
     </div>
   );

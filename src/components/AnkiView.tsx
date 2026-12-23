@@ -180,25 +180,13 @@ function ReviewStage({ card, store, lectures, run, skip, dark, canUndo }: {
         </button>
       </div>
       {card.rich || available ? (
-        <>
-          <div className="rounded-2xl bg-[#FAF8F4] p-4 sm:p-7 min-h-32 space-y-4">
-            {card.rich ? <AnkiRichCard card={card.rich} revealed={revealed} media={store.readCardMedia} dark={dark}
-              onReady={setRichReady} /> : <>
-              <p className="whitespace-pre-wrap break-words text-lg leading-relaxed" dir="auto">{card.prompt}</p>
-              {revealed && <p className="border-t border-[#1C1917]/10 pt-4 whitespace-pre-wrap break-words text-base" dir="auto" data-testid="anki-card-extra">{card.answer}</p>}
-            </>}
-          </div>
-          {!revealed && <button className={primary} disabled={!available} data-testid="anki-show-answer-btn" onClick={reveal}>إظهار الإجابة</button>}
-          {revealed && !editing && (
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="تقييم الإجابة">
-              {ratings.map(rating => (
-                <button className={button} key={rating.value} disabled={saving || !available} data-testid={'anki-rate-' + rating.value}
-                  onClick={() => rate(rating.value)}>{rating.label}</button>
-              ))}
-            </div>
-          )}
-          {!editing && <button type="button" className={button} data-testid="anki-skip-card" onClick={skip}>تخطّي البطاقة</button>}
-        </>
+        <div className="rounded-2xl bg-[#FAF8F4] p-4 sm:p-7 min-h-32 space-y-4">
+          {card.rich ? <AnkiRichCard card={card.rich} revealed={revealed} media={store.readCardMedia} dark={dark}
+            onReady={setRichReady} onReveal={() => { if (available && !revealed) reveal(); }} /> : <>
+            <p className="whitespace-pre-wrap break-words text-lg leading-relaxed" dir="auto">{card.prompt}</p>
+            {revealed && <p className="border-t border-[#1C1917]/10 pt-4 whitespace-pre-wrap break-words text-base" dir="auto" data-testid="anki-card-extra">{card.answer}</p>}
+          </>}
+        </div>
       ) : (
         <div className="rounded-2xl bg-[#FAF8F4] p-4 space-y-3">
           <p>{card.kind === 'image-occlusion' ? 'بطاقة إخفاء الصور. راجعها في تطبيق أنكي.' : 'محتوى هذه البطاقة يحتاج تطبيق أنكي لعرضه.'}</p>
@@ -220,6 +208,58 @@ function ReviewStage({ card, store, lectures, run, skip, dark, canUndo }: {
           <button className={button} data-testid="anki-edit-card-btn" onClick={startEdit}>تعديل البطاقة محلياً</button>
         )}
       </div>
+      {(card.rich || available) && !editing && (
+        <div
+          data-anki-review-dock
+          data-testid="anki-review-dock"
+          className="sticky bottom-3 z-20 anki-review-dock rounded-2xl p-2.5 sm:p-3"
+        >
+          {!revealed ? (
+            <div className="flex items-center gap-2">
+              <button
+                className={primary + ' flex-1 min-h-11'}
+                disabled={!available}
+                data-testid="anki-show-answer-btn"
+                onClick={reveal}
+              >
+                إظهار الإجابة
+              </button>
+              <button
+                type="button"
+                className={button + ' min-h-11 shrink-0'}
+                data-testid="anki-skip-card"
+                onClick={skip}
+              >
+                تخطّي البطاقة
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+              <div className="grid flex-1 grid-cols-4 gap-1.5 sm:gap-2" aria-label="تقييم الإجابة">
+                {ratings.map(rating => (
+                  <button
+                    className={`anki-rate-btn anki-rate-btn-${rating.value} inline-flex items-center justify-center px-1.5 sm:px-3 py-2 text-xs sm:text-sm cursor-pointer disabled:opacity-50 disabled:cursor-default whitespace-nowrap`}
+                    key={rating.value}
+                    disabled={saving || !available}
+                    data-testid={'anki-rate-' + rating.value}
+                    onClick={() => rate(rating.value)}
+                  >
+                    {rating.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className={button + ' min-h-11 w-full sm:w-auto shrink-0'}
+                data-testid="anki-skip-card"
+                onClick={skip}
+              >
+                تخطّي البطاقة
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       {editing && card.ioEdit && (
         <div className="border-t border-[#1C1917]/10 pt-4">
           <Suspense fallback={<p className="text-sm">جارٍ تحميل محرّر إخفاء الصور…</p>}>
@@ -614,7 +654,7 @@ export function AnkiView({ initialSubTab, store, lectures, theme, onToggleTheme,
   const showHeaderQuickPill = !store.previewMode && inIframe;
 
   return (
-    <div className="mx-auto max-w-5xl text-[#1C1917] space-y-4" dir="rtl">
+    <div className="mx-auto max-w-5xl pt-6 sm:pt-7 pb-24 sm:pb-20 text-[#1C1917] space-y-4" dir="rtl">
       {store.previewMode && (
         <aside
           data-testid="anki-preview-banner"
@@ -643,7 +683,7 @@ export function AnkiView({ initialSubTab, store, lectures, theme, onToggleTheme,
       {previewConflictRow && (
         <ConflictResolver row={previewConflictRow} store={store} close={() => setPreviewConflictId(undefined)} />
       )}
-      <header className="flex flex-wrap items-end justify-between gap-3 px-1">
+      <header className="flex flex-wrap items-center justify-between gap-3 px-1">
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="font-display text-2xl font-bold">مراجعة أنكي</h1>
           {showHeaderQuickPill && (

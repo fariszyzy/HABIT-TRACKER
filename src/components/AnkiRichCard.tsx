@@ -1,28 +1,418 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, X } from 'lucide-react';
 import type { RichAnkiCard } from '../types/anki';
 import { parseAnkiCloze, stripAnkiHtml } from '../lib/ankiCloze';
 import { ankiTemplate, createAnkiFrame, escapeAnkiMarkup } from '../lib/ankiFrame';
 import { AnkiIoViewer } from './AnkiIoViewer';
 
 type ReadMedia = (name: string) => Promise<Blob | undefined>;
-const control = 'min-h-10 rounded-xl border border-[#78716C]/30 px-3 py-2 text-start text-sm';
-const resultStyle = (correct: boolean) => correct ? ' border-green-700 bg-green-50 text-green-950' :
-  ' border-red-700 bg-red-50 text-red-950';
+export interface CardResourceItem {
+  id: string;
+  name: string;
+  html: string;
+}
 
-function CardFrame({ markup, css, dark, media, covered, hideMasks, requireImage, onReady }: {
+const control = 'anki-card-btn inline-flex items-center justify-center px-3.5 py-2 text-start text-sm';
+const choiceControl = 'anki-card-btn flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-start text-sm';
+const resultStyle = (correct: boolean) => correct ? ' anki-choice-correct' : ' anki-choice-wrong';
+
+const CARD_RESOURCE_CSS = `
+.ht-card {
+  line-height: 1.7;
+  font-size: 17px;
+}
+.ht-card hr {
+  border: none;
+  border-top: 1px solid rgba(28, 25, 23, 0.10);
+  margin: 14px 0;
+}
+body.nightMode .ht-card hr,
+body.night_mode .ht-card hr {
+  border-top-color: rgba(243, 239, 233, 0.12);
+}
+.ht-card .ht-io-header,
+.ht-card .ai-prompt {
+  font-size: 17.5px;
+  font-weight: 600;
+  line-height: 1.65;
+  color: #1C1917;
+}
+body.nightMode .ht-card .ht-io-header,
+body.nightMode .ht-card .ai-prompt,
+body.night_mode .ht-card .ht-io-header,
+body.night_mode .ht-card .ai-prompt {
+  color: #F5EFE7;
+}
+.ht-card .extra,
+.ht-card .ai-explanation,
+.ht-card .ai-extra {
+  margin-top: 12px;
+  font-size: 15.5px;
+  line-height: 1.68;
+  color: #44403C;
+}
+body.nightMode .ht-card .extra,
+body.nightMode .ht-card .ai-explanation,
+body.nightMode .ht-card .ai-extra,
+body.night_mode .ht-card .extra,
+body.night_mode .ht-card .ai-explanation,
+body.night_mode .ht-card .ai-extra {
+  color: #D6CFC7;
+}
+.ht-card .word {
+  font-size: 22px;
+  font-weight: 700;
+  color: #1C1917;
+  margin-bottom: 4px;
+}
+.ht-card .phonetic {
+  font-size: 14.5px;
+  color: #8C5A2B;
+  margin-bottom: 6px;
+}
+.ht-card .sentence,
+.ht-card .meaning {
+  font-size: 16px;
+  line-height: 1.68;
+}
+body.nightMode .ht-card .word,
+body.night_mode .ht-card .word {
+  color: #FAF6F0;
+}
+body.nightMode .ht-card .phonetic,
+body.night_mode .ht-card .phonetic {
+  color: #E5C299;
+}
+.ht-card #text {
+  line-height: 1.85;
+}
+.ht-card #text .cloze:not(.ht-covered),
+.ht-card .cloze:not(.ht-covered) {
+  color: #8C5A2B !important;
+  background: rgba(166, 132, 96, 0.14) !important;
+  border-radius: 6px;
+  padding: 0.06em 0.36em;
+  font-weight: 600;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+body.nightMode .ht-card #text .cloze:not(.ht-covered),
+body.nightMode .ht-card .cloze:not(.ht-covered),
+body.night_mode .ht-card #text .cloze:not(.ht-covered),
+body.night_mode .ht-card .cloze:not(.ht-covered) {
+  color: #E5C299 !important;
+  background: rgba(201, 164, 123, 0.16) !important;
+}
+body .ht-card .cloze.ht-covered,
+body .ht-card .ht-covered {
+  color: transparent !important;
+  background: #EFE7DA !important;
+  border: 1px solid rgba(166, 132, 96, 0.34);
+  border-bottom: 2px solid #A68460;
+  border-radius: 7px;
+  padding: 0.05em 0.44em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease;
+}
+body.nightMode .ht-card .cloze.ht-covered,
+body.nightMode .ht-card .ht-covered,
+body.night_mode .ht-card .cloze.ht-covered,
+body.night_mode .ht-card .ht-covered {
+  color: transparent !important;
+  background: rgba(201, 164, 123, 0.16) !important;
+  border: 1px solid rgba(201, 164, 123, 0.32);
+  border-bottom: 2px solid #C9A47B;
+}
+body .ht-card [data-ht-cloze] {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  user-select: none;
+}
+body .ht-card [data-ht-cloze].ht-covered:hover {
+  background: #E6DAC7 !important;
+  border-color: rgba(166, 132, 96, 0.55);
+}
+body.nightMode .ht-card [data-ht-cloze].ht-covered:hover,
+body.night_mode .ht-card [data-ht-cloze].ht-covered:hover {
+  background: rgba(201, 164, 123, 0.25) !important;
+  border-color: rgba(201, 164, 123, 0.55);
+}
+body .ht-card [data-ht-cloze]:focus-visible {
+  outline: 2px solid #A68460;
+  outline-offset: 2px;
+}
+body:has(.ht-resource-panel-content) {
+  background: #FFFFFF !important;
+}
+body.nightMode:has(.ht-resource-panel-content),
+body.night_mode:has(.ht-resource-panel-content) {
+  background: #1F1D1A !important;
+}
+.ht-card:has(.ht-resource-panel-content) {
+  padding: 14px 16px 16px;
+}
+.ht-resource-panel-content {
+  font-size: 15.5px;
+  line-height: 1.7;
+  color: #292524;
+  text-align: start;
+}
+.ht-resource-panel-content > :first-child { margin-top: 0; }
+.ht-resource-panel-content > :last-child { margin-bottom: 0; }
+.ht-resource-panel-content ul,
+.ht-resource-panel-content ol { margin: 0.45em 0; padding-inline-start: 1.35em; }
+.ht-resource-panel-content li { margin: 0.25em 0; }
+.ht-resource-panel-content img { border-radius: 10px; margin-top: 8px; }
+.ht-resource-panel-content b,
+.ht-resource-panel-content strong { color: #1C1917; }
+.nightMode .ht-resource-panel-content,
+.night_mode .ht-resource-panel-content {
+  color: #E7E0D7;
+}
+.nightMode .ht-resource-panel-content b,
+.nightMode .ht-resource-panel-content strong,
+.night_mode .ht-resource-panel-content b,
+.night_mode .ht-resource-panel-content strong {
+  color: #FAF6F0;
+}
+.ht-resources {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(28, 25, 23, 0.08);
+  display: grid;
+  gap: 8px;
+}
+.ht-resources.ht-resources-io {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+.ht-card details.ht-resource,
+.ht-card details {
+  margin: 0;
+  border-radius: 14px;
+  border: 1px solid rgba(28, 25, 23, 0.09);
+  background: #FFFFFF;
+  box-shadow: 0 1px 2px rgba(41, 33, 24, 0.025);
+  overflow: hidden;
+  text-align: start;
+  transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+}
+.ht-card details + details {
+  margin-top: 8px;
+}
+.ht-resources details + details {
+  margin-top: 0;
+}
+.ht-card details.ht-resource[open],
+.ht-card details[open] {
+  border-color: rgba(166, 132, 96, 0.42);
+  box-shadow: 0 3px 12px rgba(41, 33, 24, 0.06);
+}
+.ht-card summary.ht-resource-summary,
+.ht-card details > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 10px 15px;
+  box-sizing: border-box;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.005em;
+  color: #44403C;
+  background: transparent;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+.ht-card summary.ht-resource-summary::-webkit-details-marker,
+.ht-card details > summary::-webkit-details-marker {
+  display: none;
+}
+.ht-card summary.ht-resource-summary::marker,
+.ht-card details > summary::marker {
+  display: none;
+  content: "";
+}
+.ht-card summary.ht-resource-summary:hover,
+.ht-card details > summary:hover {
+  background: #F6F3EE;
+  color: #1C1917;
+}
+.ht-card summary.ht-resource-summary:focus-visible,
+.ht-card details > summary:focus-visible {
+  outline: 2px solid #A68460;
+  outline-offset: -2px;
+  border-radius: 13px;
+}
+.ht-card details[open] > summary.ht-resource-summary,
+.ht-card details[open] > summary {
+  background: #F4EFE7;
+  color: #1C1917;
+  border-bottom: 1px solid rgba(28, 25, 23, 0.08);
+}
+.ht-card summary.ht-resource-summary::after,
+.ht-card details > summary::after {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 2px;
+  border-right: 1.8px solid currentColor;
+  border-bottom: 1.8px solid currentColor;
+  opacity: 0.52;
+  transform: rotate(45deg) translateY(-2px);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), opacity 160ms ease, border-color 160ms ease;
+}
+.ht-card details[open] > summary.ht-resource-summary::after,
+.ht-card details[open] > summary::after {
+  transform: rotate(225deg) translateY(-1px);
+  opacity: 0.95;
+  border-color: #9A6B42;
+}
+.ht-resource-title {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.ht-resource-body,
+.ht-card details > :not(summary) {
+  padding: 13px 16px 15px;
+  font-size: 15px;
+  line-height: 1.65;
+  color: #292524;
+  text-align: start;
+  background: #FFFFFF;
+}
+.ht-resource-body > :first-child {
+  margin-top: 0;
+}
+.ht-resource-body > :last-child {
+  margin-bottom: 0;
+}
+.ht-resource-body ul,
+.ht-resource-body ol {
+  margin: 0.45em 0;
+  padding-inline-start: 1.35em;
+}
+.ht-resource-body li {
+  margin: 0.25em 0;
+}
+.ht-resource-body img {
+  border-radius: 10px;
+  margin-top: 8px;
+}
+.ht-resource-body b,
+.ht-resource-body strong {
+  color: #1C1917;
+}
+.nightMode .ht-resources,
+.night_mode .ht-resources {
+  border-top-color: rgba(243, 239, 233, 0.10);
+}
+.nightMode .ht-card details.ht-resource,
+.nightMode .ht-card details,
+.night_mode .ht-card details.ht-resource,
+.night_mode .ht-card details {
+  background: #1F1D1A;
+  border-color: rgba(243, 239, 233, 0.10);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+}
+.nightMode .ht-card details.ht-resource[open],
+.nightMode .ht-card details[open],
+.night_mode .ht-card details.ht-resource[open],
+.night_mode .ht-card details[open] {
+  border-color: rgba(201, 164, 123, 0.38);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
+}
+.nightMode .ht-card summary.ht-resource-summary,
+.nightMode .ht-card details > summary,
+.night_mode .ht-card summary.ht-resource-summary,
+.night_mode .ht-card details > summary {
+  color: #D6CFC7;
+}
+.nightMode .ht-card summary.ht-resource-summary:hover,
+.nightMode .ht-card details > summary:hover,
+.night_mode .ht-card summary.ht-resource-summary:hover,
+.night_mode .ht-card details > summary:hover {
+  background: #272420;
+  color: #F5EFE7;
+}
+.nightMode .ht-card details[open] > summary.ht-resource-summary,
+.nightMode .ht-card details[open] > summary,
+.night_mode .ht-card details[open] > summary.ht-resource-summary,
+.night_mode .ht-card details[open] > summary {
+  background: #2C2824;
+  color: #F5EFE7;
+  border-bottom-color: rgba(243, 239, 233, 0.09);
+}
+.nightMode .ht-card details[open] > summary.ht-resource-summary::after,
+.nightMode .ht-card details[open] > summary::after,
+.night_mode .ht-card details[open] > summary.ht-resource-summary::after,
+.night_mode .ht-card details[open] > summary::after {
+  border-color: #D4AD82;
+}
+.nightMode .ht-resource-body,
+.nightMode .ht-card details > :not(summary),
+.night_mode .ht-resource-body,
+.night_mode .ht-card details > :not(summary) {
+  background: #1F1D1A;
+  color: #E7E0D7;
+}
+.nightMode .ht-resource-body b,
+.nightMode .ht-resource-body strong,
+.night_mode .ht-resource-body b,
+.night_mode .ht-resource-body strong {
+  color: #FAF6F0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ht-card details,
+  .ht-card details > summary,
+  .ht-card details > summary::after {
+    transition: none !important;
+  }
+}
+`;
+
+interface ClozeHitbox {
+  index: number;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  hidden: boolean;
+}
+
+function CardFrame({
+  markup, css, dark, media, covered, revealedIndices, hideMasks, requireImage, onReady, onMeasured, onToggleCloze,
+}: {
   markup: string; css: string; dark: boolean; media: ReadMedia;
-  covered: number; hideMasks: boolean; requireImage: boolean; onReady: (ready: boolean) => void;
+  covered: number; revealedIndices?: ReadonlySet<number>; hideMasks: boolean; requireImage: boolean;
+  onReady: (ready: boolean) => void;
+  onMeasured?: () => void;
+  onToggleCloze?: (index: number) => void;
 }) {
   const iframe = useRef<HTMLIFrameElement>(null);
   const syncSize = useRef<ResizeObserver>(undefined);
   const [src, setSrc] = useState('');
   const [missing, setMissing] = useState(0);
   const [failed, setFailed] = useState(false);
+  const [hitboxes, setHitboxes] = useState<ClozeHitbox[]>([]);
+
   useEffect(() => {
     let canceled = false;
     let dispose: (() => void) | undefined;
     setFailed(false);
-    void createAnkiFrame(markup, css, dark, media).then(result => {
+    setHitboxes([]);
+    const framedCss = css ? css + '\n' + CARD_RESOURCE_CSS : CARD_RESOURCE_CSS;
+    void createAnkiFrame(markup, framedCss, dark, media).then(result => {
       if (canceled) { result.dispose(); return; }
       dispose = result.dispose;
       setSrc(result.html);
@@ -41,47 +431,108 @@ function CardFrame({ markup, css, dark, media, covered, hideMasks, requireImage,
     };
   }, [markup, css, dark, media, requireImage, onReady]);
 
-  function updateControls() {
+  const measureHitboxes = useCallback(() => {
+    if (!onToggleCloze) {
+      setHitboxes(prev => (prev.length ? [] : prev));
+      return;
+    }
+    const doc = iframe.current?.contentDocument;
+    if (!doc) return;
+    const next: ClozeHitbox[] = [];
+    for (const node of doc.querySelectorAll('[data-ht-cloze]')) {
+      if (node.classList.contains('ht-io-mask')) continue;
+      const index = Number(node.getAttribute('data-ht-cloze'));
+      if (!Number.isFinite(index)) continue;
+      const hidden = node.classList.contains('ht-covered');
+      const rects = node.getClientRects();
+      for (const rect of rects) {
+        if (rect.width < 2 || rect.height < 2) continue;
+        next.push({
+          index,
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
+          hidden,
+        });
+      }
+    }
+    setHitboxes(next);
+  }, [onToggleCloze]);
+
+  const updateControls = useCallback(() => {
     const doc = iframe.current?.contentDocument;
     if (!doc) return;
     doc.body.classList.toggle('ht-io-hide', hideMasks);
     for (const node of doc.querySelectorAll('[data-ht-cloze]')) {
-      const hidden = Number(node.getAttribute('data-ht-cloze')) >= covered;
+      const index = Number(node.getAttribute('data-ht-cloze'));
+      const hidden = revealedIndices ? !revealedIndices.has(index) : index >= covered;
       if (node.classList.contains('ht-io-mask')) {
         node.classList.toggle('ht-io-outline', !hidden);
         continue;
       }
+      if (node.classList.contains('ht-cloze-front')) continue;
       node.classList.toggle('ht-covered', hidden);
-      if (node.classList.contains('ht-covered')) node.setAttribute('aria-hidden', 'true');
+      if (hidden) node.setAttribute('aria-hidden', 'true');
       else node.removeAttribute('aria-hidden');
     }
-  }
-  useEffect(updateControls, [covered, hideMasks]);
+    requestAnimationFrame(measureHitboxes);
+  }, [covered, revealedIndices, hideMasks, measureHitboxes]);
+
+  useEffect(() => {
+    updateControls();
+  }, [updateControls]);
 
   return (
     <div>
-      {failed ? <p role="alert">تعذّر تجهيز محتوى البطاقة.</p> : src ?
-        <iframe ref={iframe} title="محتوى بطاقة أنكي" sandbox="allow-same-origin" srcDoc={src}
-          className="block w-full min-w-0 rounded-lg" style={{ height: 96 }}
-          onLoad={() => {
-            const doc = iframe.current?.contentDocument;
-            if (!doc?.body) return;
-            updateControls();
-            syncSize.current?.disconnect();
-            const size = () => {
-              if (!iframe.current) return;
-              const height = Math.ceil(Math.max(doc.body.scrollHeight, doc.body.getBoundingClientRect().height));
-              iframe.current.style.height = Math.min(1800, Math.max(48, height + 2)) + 'px';
-            };
-            syncSize.current = new ResizeObserver(size);
-            syncSize.current.observe(doc.body);
-            size();
-            if (requireImage) {
-              const image = doc.querySelector<HTMLImageElement>('.ht-io img');
-              onReady(Boolean(image?.complete && image.naturalWidth > 0));
-            }
-          }}
-        /> : <p role="status">جارٍ عرض البطاقة…</p>}
+      {failed ? <p role="alert">تعذّر تجهيز محتوى البطاقة.</p> : src ? (
+        <div className="relative">
+          <iframe ref={iframe} title="محتوى بطاقة أنكي" sandbox="allow-same-origin" srcDoc={src}
+            className="block w-full min-w-0 rounded-lg" style={{ height: 96 }}
+            onLoad={() => {
+              const doc = iframe.current?.contentDocument;
+              if (!doc?.body) return;
+              updateControls();
+              syncSize.current?.disconnect();
+              const size = () => {
+                if (!iframe.current) return;
+                const height = Math.ceil(Math.max(doc.body.scrollHeight, doc.body.getBoundingClientRect().height));
+                iframe.current.style.height = Math.min(1800, Math.max(48, height + 2)) + 'px';
+                requestAnimationFrame(measureHitboxes);
+              };
+              syncSize.current = new ResizeObserver(size);
+              syncSize.current.observe(doc.body);
+              size();
+              onMeasured?.();
+              if (requireImage) {
+                const image = doc.querySelector<HTMLImageElement>('.ht-io img');
+                onReady(Boolean(image?.complete && image.naturalWidth > 0));
+              }
+            }}
+          />
+          {onToggleCloze && hitboxes.length > 0 && (
+            <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-lg">
+              {hitboxes.map((hit, rectIdx) => (
+                <button
+                  key={`${hit.index}-${rectIdx}`}
+                  type="button"
+                  data-testid={`anki-cloze-hit-${hit.index}`}
+                  aria-label={hit.hidden ? 'إظهار الإجابة المخفية' : 'إخفاء الإجابة'}
+                  aria-expanded={!hit.hidden}
+                  onClick={() => onToggleCloze(hit.index)}
+                  className="pointer-events-auto absolute rounded-[7px] bg-transparent cursor-pointer touch-manipulation transition-colors hover:bg-[#A68460]/12 active:bg-[#A68460]/20 focus-visible:outline-2 focus-visible:outline-[#A68460]"
+                  style={{
+                    left: Math.max(0, hit.left - 2),
+                    top: Math.max(0, hit.top - 2),
+                    width: Math.max(24, hit.width + 4),
+                    height: Math.max(24, hit.height + 4),
+                  }}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      ) : <p role="status">جارٍ عرض البطاقة…</p>}
       {missing > 0 && <p className="px-3 text-sm" role="status">وسائط غير محفوظة لهذه البطاقة ({missing})</p>}
     </div>
   );
@@ -175,6 +626,11 @@ function markupFor(card: RichAnkiCard, revealed: boolean) {
         cloze.setAttribute('data-ht-cloze', String(index));
         cloze.classList.add('ht-covered');
       });
+    } else if (!revealed) {
+      clozes.forEach((cloze, index) => {
+        cloze.setAttribute('data-ht-cloze', String(index));
+        cloze.classList.add('ht-cloze-front');
+      });
     }
     // Prefer Anki's rendered cloze spans. They handle the collection's cloze
     // syntax, including nesting and the difference between active ordinals.
@@ -190,15 +646,19 @@ function markupFor(card: RichAnkiCard, revealed: boolean) {
     const extra = fields.Extra ?? fields['Back Extra'];
     if (revealed && targets.length && extra) html += '<div class="extra" id="extra" dir="auto">' + extra + '</div>';
     else if (revealed && card.editedExtra !== undefined) html += div(card.editedExtra, 'extra');
+    const resources: { name: string; id: string; html: string }[] = [];
     if (revealed && card.mode === 'anking') {
       for (const [name, id] of Object.entries(resourceIds)) {
         if (fields[name]?.trim()) {
-          html += '<details><summary>' + escapeAnkiMarkup(name) + '</summary><div id="' + id + '" dir="auto">' +
-            fields[name] + '</div></details>';
+          resources.push({
+            name,
+            id,
+            html: '<div class="ht-resource-panel-content" id="' + id + '" dir="auto">' + fields[name] + '</div>',
+          });
         }
       }
     }
-    return { html, count: revealed && card.oneByOne ? clozes.length : 0 };
+    return { html, count: revealed && card.oneByOne ? clozes.length : 0, resources };
   }
   const extras = revealed ? '<hr id="answer">' + div(fields.Explanation, 'ai-explanation') + div(fields.Extra, 'ai-extra') : '';
   const html = {
@@ -210,19 +670,26 @@ function markupFor(card: RichAnkiCard, revealed: boolean) {
     mcq: () => div(fields.Question, 'ai-prompt') + extras,
     match: () => div(fields.Prompt, 'ai-prompt') + extras,
   }[card.mode]();
-  return { html, count: 0 };
+  return { html, count: 0, resources: [] as { name: string; id: string; html: string }[] };
 }
 
 function Mcq({ card, revealed }: { card: RichAnkiCard; revealed: boolean }) {
   const [choice, setChoice] = useState<number>();
-  return <div className="grid gap-2">
+  const isCorrect = choice !== undefined && choice === card.correctIndex;
+  return <div className="grid gap-2.5">
     {card.choices?.map((text, index) => (
       <button type="button" key={index} dir="auto" aria-pressed={choice === index} disabled={revealed}
-        className={control + (choice === index || revealed && index === card.correctIndex
+        className={choiceControl + (choice === index || revealed && index === card.correctIndex
           ? resultStyle(index === card.correctIndex) : '')}
-        onClick={() => setChoice(index)}>{stripAnkiHtml(text)}</button>
+        onClick={() => setChoice(index)}>
+        <span className="min-w-0 flex-1">{stripAnkiHtml(text)}</span>
+      </button>
     ))}
-    {choice !== undefined && <p role="status">{choice === card.correctIndex ? 'اختيار صحيح' : 'اختيار غير صحيح'}</p>}
+    {choice !== undefined && (
+      <p role="status" className={`anki-status-banner ${isCorrect ? 'anki-status-success' : 'anki-status-error'}`}>
+        {isCorrect ? 'اختيار صحيح' : 'اختيار غير صحيح'}
+      </p>
+    )}
   </div>;
 }
 
@@ -238,34 +705,72 @@ function Match({ pairs, revealed }: { pairs: [string, string][]; revealed: boole
     }
     return order;
   }, [pairs]);
-  if (revealed) return <dl className="grid gap-2">{pairs.map(([key, value], index) =>
-    <div key={index} className="grid grid-cols-2 gap-3" dir="auto">
-      <dt>{stripAnkiHtml(key)}</dt><dd>{stripAnkiHtml(value)}</dd>
-    </div>)}</dl>;
+  if (revealed) {
+    return (
+      <dl className="grid gap-2">
+        {pairs.map(([key, value], index) => (
+          <div key={index} className="anki-match-row grid grid-cols-1 sm:grid-cols-2 gap-1.5 sm:gap-4 px-3.5 py-2.5 text-sm" dir="auto">
+            <dt className="font-semibold text-[#1C1917]">{stripAnkiHtml(key)}</dt>
+            <dd className="text-[#57534E] sm:border-s sm:border-[#1C1917]/10 sm:ps-3.5">{stripAnkiHtml(value)}</dd>
+          </div>
+        ))}
+      </dl>
+    );
+  }
+  const correctCount = pairs.filter((_, index) => links[index] === index).length;
   return <div className="grid gap-3">
-    <div className="grid grid-cols-2 gap-2" dir="ltr">
-      <div className="grid content-start gap-2">{pairs.map(([key], index) =>
-        <button type="button" className={control + (index === left ? ' ring-2 ring-[#a36647]' : '')}
-          key={index} dir="auto" aria-pressed={left === index} onClick={() => setLeft(index)}>
-          {stripAnkiHtml(key)}{links[index] !== undefined ? ' · ' + (index + 1) : ''}
-        </button>)}</div>
+    <div className="grid grid-cols-2 gap-2.5" dir="ltr">
+      <div className="grid content-start gap-2">{pairs.map(([key], index) => {
+        const isSelected = index === left;
+        const isLinked = links[index] !== undefined;
+        return (
+          <button
+            type="button"
+            className={choiceControl + (isSelected ? ' anki-choice-selected' : isLinked ? ' anki-choice-linked' : '')}
+            key={index}
+            dir="auto"
+            aria-pressed={isSelected}
+            onClick={() => setLeft(isSelected ? undefined : index)}
+          >
+            <span className="min-w-0 flex-1">{stripAnkiHtml(key)}</span>
+            {isLinked && <span className="font-mono text-xs font-bold text-[#A68460] tabular-nums shrink-0">{index + 1}</span>}
+          </button>
+        );
+      })}</div>
       <div className="grid content-start gap-2">{right.map(index => {
         const match = Object.entries(links).find(([, value]) => value === index)?.[0];
-        return <button type="button" className={control} key={index} disabled={left === undefined} dir="auto"
-          onClick={() => {
-            if (left === undefined) return;
-            setLinks(previous => ({ ...Object.fromEntries(Object.entries(previous).filter(([, value]) => value !== index)), [left]: index }));
-            setLeft(undefined);
-            setChecked(false);
-          }}>{stripAnkiHtml(pairs[index][1])}{match !== undefined ? ' · ' + (Number(match) + 1) : ''}</button>;
+        return (
+          <button
+            type="button"
+            className={choiceControl + (match !== undefined ? ' anki-choice-linked' : '')}
+            key={index}
+            disabled={left === undefined}
+            dir="auto"
+            onClick={() => {
+              if (left === undefined) return;
+              setLinks(previous => ({ ...Object.fromEntries(Object.entries(previous).filter(([, value]) => value !== index)), [left]: index }));
+              setLeft(undefined);
+              setChecked(false);
+            }}
+          >
+            <span className="min-w-0 flex-1">{stripAnkiHtml(pairs[index][1])}</span>
+            {match !== undefined && <span className="font-mono text-xs font-bold text-[#A68460] tabular-nums shrink-0">{Number(match) + 1}</span>}
+          </button>
+        );
       })}</div>
     </div>
-    <div className="flex gap-2">
+    <div className="flex flex-wrap gap-2">
       <button type="button" className={control} disabled={Object.keys(links).length !== pairs.length}
         onClick={() => setChecked(true)}>تحقّق من المطابقة</button>
       <button type="button" className={control} onClick={() => { setLinks({}); setLeft(undefined); setChecked(false); }}>مسح الاختيارات</button>
     </div>
-    {checked && <p role="status">المطابقات الصحيحة {pairs.filter((_, index) => links[index] === index).length} / {pairs.length}</p>}
+    {checked && (
+      <p role="status" className={`anki-status-banner tabular-nums ${
+        correctCount === pairs.length ? 'anki-status-success' : correctCount === 0 ? 'anki-status-error' : 'anki-status-neutral'
+      }`}>
+        المطابقات الصحيحة {correctCount} / {pairs.length}
+      </p>
+    )}
   </div>;
 }
 
@@ -283,7 +788,7 @@ function WordPronunciation({ word }: { word: string }) {
     return () => speech.removeEventListener('voiceschanged', choose);
   }, []);
   if (!voice) return null;
-  return <button type="button" className={control} onClick={() => {
+  return <button type="button" className={control + ' justify-self-start'} onClick={() => {
     const speech = new SpeechSynthesisUtterance(stripAnkiHtml(word));
     speech.voice = voice;
     speech.lang = voice.lang;
@@ -291,38 +796,289 @@ function WordPronunciation({ word }: { word: string }) {
   }}>نطق الكلمة على الجهاز</button>;
 }
 
-export function AnkiRichCard({ card, revealed, media, dark, onReady }: {
-  card: RichAnkiCard; revealed: boolean; media: ReadMedia; dark: boolean; onReady: (ready: boolean) => void;
+function AnkiResourceTabs({
+  resources, resetKey, css, dark, media,
+}: {
+  resources: CardResourceItem[];
+  resetKey: string;
+  css: string;
+  dark: boolean;
+  media: ReadMedia;
 }) {
-  const [visible, setVisible] = useState(0);
+  const [activeResourceId, setActiveResourceId] = useState<string>();
+  const [openSeq, setOpenSeq] = useState(0);
+  const readingPanelRef = useRef<HTMLDivElement>(null);
+  const pendingScrollRef = useRef(false);
+  const noopReady = useRef(() => {});
+
+  useEffect(() => {
+    setActiveResourceId(undefined);
+    pendingScrollRef.current = false;
+  }, [resetKey]);
+
+  const scrollReadingPanelIntoView = useCallback(() => {
+    if (!pendingScrollRef.current) return;
+    const panelEl = readingPanelRef.current;
+    if (!panelEl) return;
+    pendingScrollRef.current = false;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const el = readingPanelRef.current;
+        if (!el) return;
+        const topHeader = document.querySelector('header.sticky');
+        const topOffset = (topHeader?.getBoundingClientRect().height ?? 64) + 12;
+        const dock = document.querySelector('[data-anki-review-dock]');
+        const dockClearance = dock ? dock.getBoundingClientRect().height + 18 : 84;
+        const viewportHeight = window.innerHeight;
+        const availableHeight = viewportHeight - topOffset - dockClearance;
+        const rect = el.getBoundingClientRect();
+        const panelTopDoc = rect.top + window.scrollY;
+        const panelHeight = rect.height;
+
+        let targetY: number | null = null;
+        if (panelHeight <= availableHeight) {
+          const visibleBottom = viewportHeight - dockClearance;
+          if (rect.top < topOffset) {
+            targetY = panelTopDoc - topOffset;
+          } else if (rect.bottom > visibleBottom) {
+            targetY = panelTopDoc + panelHeight - visibleBottom;
+          }
+        } else {
+          targetY = panelTopDoc - topOffset;
+        }
+
+        if (targetY !== null) {
+          const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          window.scrollTo({
+            top: Math.max(0, Math.round(targetY)),
+            behavior: prefersReduced ? 'auto' : 'smooth',
+          });
+        }
+      });
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!activeResourceId || !pendingScrollRef.current) return;
+    const timer = window.setTimeout(() => {
+      scrollReadingPanelIntoView();
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [activeResourceId, openSeq, scrollReadingPanelIntoView]);
+
+  if (!resources.length) return null;
+  const activeResource = resources.find(item => item.id === activeResourceId);
+  const gridCols = resources.length === 1
+    ? 'grid-cols-1'
+    : resources.length === 2
+      ? 'grid-cols-2'
+      : 'grid-cols-2 sm:grid-cols-3';
+
+  return (
+    <div className="space-y-3 border-t border-[#1C1917]/8 pt-3" data-testid="anki-resource-tabs">
+      <div className={`grid ${gridCols} gap-2`} role="region" aria-label="مصادر وملاحظات البطاقة">
+        {resources.map((item, index) => {
+          const isOpen = activeResourceId === item.id;
+          const isLast = index === resources.length - 1;
+          const soloSpan = resources.length > 2 && isLast
+            ? `${resources.length % 2 === 1 ? 'col-span-2' : ''} ${resources.length % 3 === 1 ? 'sm:col-span-3' : 'sm:col-span-1'}`.trim()
+            : '';
+          return (
+            <button
+              key={item.id}
+              type="button"
+              dir="auto"
+              aria-expanded={isOpen}
+              aria-controls={`anki-resource-panel-${item.id}`}
+              data-testid={`anki-resource-tab-${item.id}`}
+              className={`anki-resource-tab flex w-full items-center justify-between gap-2 px-3.5 py-2 text-xs sm:text-sm font-semibold cursor-pointer text-start ${soloSpan} ${
+                isOpen ? 'anki-resource-tab-active' : ''
+              }`}
+              onClick={() => {
+                if (isOpen) {
+                  setActiveResourceId(undefined);
+                  pendingScrollRef.current = false;
+                } else {
+                  pendingScrollRef.current = true;
+                  setActiveResourceId(item.id);
+                  setOpenSeq(seq => seq + 1);
+                }
+              }}
+            >
+              <span className="truncate">{item.name}</span>
+              <ChevronDown
+                className={`w-4 h-4 shrink-0 opacity-60 transition-transform duration-150 ${isOpen ? 'rotate-180 opacity-100 text-[#A68460]' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
+          );
+        })}
+      </div>
+      {activeResource && (
+        <div
+          key={`${activeResource.id}-${openSeq}`}
+          ref={readingPanelRef}
+          id={`anki-resource-panel-${activeResource.id}`}
+          data-testid="anki-resource-reading-panel"
+          className="anki-resource-panel"
+        >
+          <div className="anki-resource-panel-header flex items-center justify-between gap-2 px-3.5 py-2.5">
+            <span className="text-sm font-semibold truncate" dir="auto">{activeResource.name}</span>
+            <button
+              type="button"
+              aria-label="إغلاق الملاحظة"
+              data-testid="anki-resource-panel-close"
+              onClick={() => {
+                setActiveResourceId(undefined);
+                pendingScrollRef.current = false;
+              }}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#78716C] hover:text-[#1C1917] hover:bg-[#1C1917]/6 transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+          <CardFrame
+            markup={activeResource.html}
+            css={css}
+            dark={dark}
+            media={media}
+            covered={0}
+            hideMasks={false}
+            requireImage={false}
+            onReady={noopReady.current}
+            onMeasured={scrollReadingPanelIntoView}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function AnkiRichCard({ card, revealed, media, dark, onReady, onReveal }: {
+  card: RichAnkiCard; revealed: boolean; media: ReadMedia; dark: boolean;
+  onReady: (ready: boolean) => void;
+  onReveal?: () => void;
+}) {
+  const [revealedClozes, setRevealedClozes] = useState<Set<number>>(() => new Set());
   const [hideMasks, setHideMasks] = useState(false);
   const [typed, setTyped] = useState('');
+  const pendingRevealIndexRef = useRef<number | undefined>(undefined);
+
   const content = useMemo(
     () => (card.mode === 'io' || card.mode === 'io-one-by-one' ? undefined : markupFor(card, revealed)),
     [card, revealed],
   );
+
+  useEffect(() => {
+    if (revealed && pendingRevealIndexRef.current !== undefined) {
+      const idx = pendingRevealIndexRef.current;
+      pendingRevealIndexRef.current = undefined;
+      setRevealedClozes(new Set([idx]));
+    } else {
+      setRevealedClozes(new Set());
+    }
+  }, [card, revealed]);
+
+  const handleClozeTap = useCallback((index: number) => {
+    if (!revealed) {
+      if (card.oneByOne) pendingRevealIndexRef.current = index;
+      onReveal?.();
+      return;
+    }
+    if (!card.oneByOne) return;
+    setRevealedClozes(prev => {
+      const next = new Set(prev);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  }, [revealed, card.oneByOne, onReveal]);
+
   useEffect(() => {
     if (card.mode !== 'io' && card.mode !== 'io-one-by-one' && !content) onReady(false);
   }, [card.mode, content, onReady]);
+
   if (card.mode === 'io' || card.mode === 'io-one-by-one') {
-    return <AnkiIoViewer card={card} revealed={revealed} media={media} dark={dark} onReady={onReady} TextFrame={CardFrame} />;
+    return (
+      <AnkiIoViewer
+        card={card}
+        revealed={revealed}
+        media={media}
+        dark={dark}
+        onReady={onReady}
+        onReveal={onReveal}
+        TextFrame={CardFrame}
+        ResourceTabs={AnkiResourceTabs}
+      />
+    );
   }
   if (!content) return <p role="status">يحتاج قالب البطاقة إلى تطبيق أنكي لعرضه.</p>;
   const normalize = (value: string) => value.normalize('NFKC').replace(/\s+/g, ' ').trim().toLocaleLowerCase();
+  const typedMatches = typed.trim().length > 0 && normalize(typed) === normalize(stripAnkiHtml(card.fields.Back));
+  const resourceResetKey = `${card.mode}-${card.ordinal}-${revealed ? '1' : '0'}-${card.question.length}`;
+  const clozeInteractive = (card.mode === 'cloze' || card.mode === 'anking') && (!revealed || card.oneByOne);
+
   return <div className="grid gap-3" data-testid="anki-rich-card" data-anki-mode={card.mode}>
     <CardFrame markup={content.html} css={card.css} dark={dark} media={media} onReady={onReady}
-      covered={visible} hideMasks={hideMasks} requireImage={false} />
+      covered={revealedClozes.size} revealedIndices={revealedClozes}
+      onToggleCloze={clozeInteractive ? handleClozeTap : undefined}
+      hideMasks={hideMasks} requireImage={false} />
     {content.count > 0 && <div className="flex flex-wrap gap-2">
-      <button type="button" className={control} disabled={visible >= content.count} onClick={() => setVisible(value => value + 1)}>إظهار الحذف التالي</button>
-      <button type="button" className={control} onClick={() => setVisible(visible < content.count ? content.count : 0)}>
-        {visible < content.count ? 'إظهار الكل' : 'إخفاء الكل'}
+      <button
+        type="button"
+        className={control}
+        disabled={revealedClozes.size >= content.count}
+        onClick={() => setRevealedClozes(prev => {
+          for (let i = 0; i < content.count; i++) {
+            if (!prev.has(i)) {
+              const next = new Set(prev);
+              next.add(i);
+              return next;
+            }
+          }
+          return prev;
+        })}
+      >
+        إظهار الحذف التالي
+      </button>
+      <button
+        type="button"
+        className={control}
+        onClick={() => setRevealedClozes(prev =>
+          prev.size < content.count
+            ? new Set(Array.from({ length: content.count }, (_, i) => i))
+            : new Set(),
+        )}
+      >
+        {revealedClozes.size < content.count ? 'إظهار الكل' : 'إخفاء الكل'}
       </button>
     </div>}
-    {card.mode === 'typed' && (!revealed ?
-      <label className="grid gap-1 text-sm">اكتب الإجابة<input dir="auto" className={control} value={typed}
-        onChange={event => setTyped(event.target.value)} /></label> : typed.trim() && <p dir="auto" role="status">
-      {normalize(typed) === normalize(stripAnkiHtml(card.fields.Back)) ? 'الإجابة مطابقة' : 'إجابتك: ' + typed}
-    </p>)}
+    <AnkiResourceTabs
+      resources={content.resources}
+      resetKey={resourceResetKey}
+      css={card.css}
+      dark={dark}
+      media={media}
+    />
+    {card.mode === 'typed' && (!revealed ? (
+      <label className="grid gap-1.5 text-sm font-medium text-[#57534E]">
+        <span>اكتب الإجابة</span>
+        <input
+          dir="auto"
+          className="anki-typed-input block w-full px-3.5 py-2.5 text-base"
+          value={typed}
+          onChange={event => setTyped(event.target.value)}
+        />
+      </label>
+    ) : typed.trim() && (
+      <p
+        dir="auto"
+        role="status"
+        className={`anki-status-banner ${typedMatches ? 'anki-status-success' : 'anki-status-neutral'}`}
+      >
+        {typedMatches ? 'الإجابة مطابقة' : 'إجابتك: ' + typed}
+      </p>
+    ))}
     {card.mode === 'mcq' && <Mcq card={card} revealed={revealed} />}
     {card.pairs && <Match pairs={card.pairs} revealed={revealed} />}
     {revealed && card.mode === 'word' && !card.fields.Audio?.trim() && <WordPronunciation word={card.fields.Word} />}

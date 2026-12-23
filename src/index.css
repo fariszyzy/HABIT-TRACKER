@@ -209,3 +209,325 @@ html[data-theme='dark'] .hover\:bg-\[\#292524\]:hover {
   background-color: #E5DED4 !important;
 }
 
+/* Anki Review Sticky Bottom Dock & Resource Reading Panel */
+.anki-review-dock {
+  background-color: rgba(246, 243, 238, 0.92);
+  border: 1px solid rgba(28, 25, 23, 0.09);
+  box-shadow: 0 8px 28px rgba(28, 25, 23, 0.10), 0 1px 2px rgba(28, 25, 23, 0.04);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+html[data-theme='dark'] .anki-review-dock {
+  background-color: rgba(22, 21, 19, 0.92);
+  border-color: rgba(243, 239, 233, 0.11);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.44);
+}
+
+.anki-rate-btn {
+  min-height: 44px;
+  border-radius: 12px;
+  border: 1px solid rgba(28, 25, 23, 0.12);
+  background-color: #FFFFFF;
+  font-weight: 600;
+  transition: background-color 150ms ease, border-color 150ms ease, transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.anki-rate-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.anki-rate-btn-1 { color: #B43B27; border-color: rgba(180, 59, 39, 0.24); }
+.anki-rate-btn-1:hover:not(:disabled) { background-color: #FDF2F0; border-color: rgba(180, 59, 39, 0.42); }
+
+.anki-rate-btn-2 { color: #9A642C; border-color: rgba(166, 132, 96, 0.32); }
+.anki-rate-btn-2:hover:not(:disabled) { background-color: #FAF4EB; border-color: rgba(166, 132, 96, 0.55); }
+
+.anki-rate-btn-3 { color: #24684B; border-color: rgba(36, 104, 75, 0.26); }
+.anki-rate-btn-3:hover:not(:disabled) { background-color: #EFF8F3; border-color: rgba(36, 104, 75, 0.48); }
+
+.anki-rate-btn-4 { color: #2C6482; border-color: rgba(44, 100, 130, 0.24); }
+.anki-rate-btn-4:hover:not(:disabled) { background-color: #EFF6FA; border-color: rgba(44, 100, 130, 0.46); }
+
+html[data-theme='dark'] .anki-rate-btn {
+  background-color: #1F1D1A;
+  border-color: rgba(243, 239, 233, 0.12);
+}
+
+html[data-theme='dark'] .anki-rate-btn-1 { color: #F2A090; border-color: rgba(242, 160, 144, 0.26); }
+html[data-theme='dark'] .anki-rate-btn-1:hover:not(:disabled) { background-color: #2D211F; }
+
+html[data-theme='dark'] .anki-rate-btn-2 { color: #E2B882; border-color: rgba(226, 184, 130, 0.28); }
+html[data-theme='dark'] .anki-rate-btn-2:hover:not(:disabled) { background-color: #2B251E; }
+
+html[data-theme='dark'] .anki-rate-btn-3 { color: #82CFA9; border-color: rgba(130, 207, 169, 0.26); }
+html[data-theme='dark'] .anki-rate-btn-3:hover:not(:disabled) { background-color: #1E2A24; }
+
+html[data-theme='dark'] .anki-rate-btn-4 { color: #8CC3E0; border-color: rgba(140, 195, 224, 0.26); }
+html[data-theme='dark'] .anki-rate-btn-4:hover:not(:disabled) { background-color: #1D262C; }
+
+.anki-resource-tab {
+  min-height: 44px;
+  border-radius: 12px;
+  border: 1px solid rgba(28, 25, 23, 0.10);
+  background-color: #FFFFFF;
+  color: #44403C;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.anki-resource-tab:hover {
+  background-color: #F6F3EE;
+  border-color: rgba(166, 132, 96, 0.45);
+  color: #1C1917;
+}
+
+.anki-resource-tab-active {
+  background-color: #F4EFE7;
+  border-color: #A68460;
+  color: #1C1917;
+  box-shadow: 0 1px 4px rgba(166, 132, 96, 0.16);
+}
+
+html[data-theme='dark'] .anki-resource-tab {
+  background-color: #1F1D1A;
+  border-color: rgba(243, 239, 233, 0.10);
+  color: #D6CFC7;
+}
+
+html[data-theme='dark'] .anki-resource-tab:hover {
+  background-color: #2A2622;
+  border-color: rgba(201, 164, 123, 0.45);
+  color: #FAF6F0;
+}
+
+html[data-theme='dark'] .anki-resource-tab-active {
+  background-color: #2E2822;
+  border-color: #C9A47B;
+  color: #FAF6F0;
+  box-shadow: 0 1px 6px rgba(201, 164, 123, 0.18);
+}
+
+@keyframes ankiResourceBronzePulse {
+  0% {
+    border-color: #A68460;
+    box-shadow: 0 0 0 0 rgba(166, 132, 96, 0.42), 0 4px 16px rgba(41, 33, 24, 0.06);
+  }
+  45% {
+    border-color: #A68460;
+    box-shadow: 0 0 0 4px rgba(166, 132, 96, 0.22), 0 4px 16px rgba(41, 33, 24, 0.06);
+  }
+  100% {
+    border-color: rgba(166, 132, 96, 0.38);
+    box-shadow: 0 0 0 0 rgba(166, 132, 96, 0), 0 3px 12px rgba(41, 33, 24, 0.05);
+  }
+}
+
+.anki-resource-panel {
+  border-radius: 16px;
+  border: 1px solid rgba(166, 132, 96, 0.38);
+  background-color: #FFFFFF;
+  overflow: hidden;
+  animation: ankiResourceBronzePulse 900ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.anki-resource-panel-header {
+  background-color: #F4EFE7;
+  border-bottom: 1px solid rgba(28, 25, 23, 0.08);
+  color: #1C1917;
+}
+
+html[data-theme='dark'] .anki-resource-panel {
+  border-color: rgba(201, 164, 123, 0.38);
+  background-color: #1F1D1A;
+}
+
+html[data-theme='dark'] .anki-resource-panel-header {
+  background-color: #2C2824;
+  border-bottom-color: rgba(243, 239, 233, 0.09);
+  color: #F5EFE7;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .anki-resource-panel,
+  .anki-rate-btn,
+  .anki-resource-tab,
+  .anki-card-btn {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Unified Anki Card Interactive Controls (Cloze, IO, MCQ, Match, Typed, Word) */
+.anki-card-btn {
+  min-height: 44px;
+  border-radius: 12px;
+  border: 1px solid rgba(28, 25, 23, 0.12);
+  background-color: #FFFFFF;
+  color: #292524;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease, transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.anki-card-btn:hover:not(:disabled) {
+  background-color: #F6F3EE;
+  border-color: rgba(166, 132, 96, 0.50);
+  color: #1C1917;
+}
+
+.anki-card-btn:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+.anki-card-btn:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+
+html[data-theme='dark'] .anki-card-btn {
+  background-color: #1F1D1A;
+  border-color: rgba(243, 239, 233, 0.12);
+  color: #F3EFE9;
+}
+
+html[data-theme='dark'] .anki-card-btn:hover:not(:disabled) {
+  background-color: #2A2622;
+  border-color: rgba(201, 164, 123, 0.48);
+  color: #FAF6F0;
+}
+
+.anki-choice-selected {
+  background-color: #F4EFE7 !important;
+  border-color: #A68460 !important;
+  color: #1C1917 !important;
+  box-shadow: 0 0 0 2px rgba(166, 132, 96, 0.25);
+}
+
+html[data-theme='dark'] .anki-choice-selected {
+  background-color: #2E2822 !important;
+  border-color: #C9A47B !important;
+  color: #FAF6F0 !important;
+  box-shadow: 0 0 0 2px rgba(201, 164, 123, 0.28);
+}
+
+.anki-choice-linked {
+  background-color: #FAF6F0 !important;
+  border-color: rgba(166, 132, 96, 0.45) !important;
+}
+
+html[data-theme='dark'] .anki-choice-linked {
+  background-color: #27231E !important;
+  border-color: rgba(201, 164, 123, 0.40) !important;
+}
+
+.anki-choice-correct {
+  background-color: #EFF8F3 !important;
+  border-color: rgba(36, 104, 75, 0.55) !important;
+  color: #194E38 !important;
+  opacity: 1 !important;
+}
+
+html[data-theme='dark'] .anki-choice-correct {
+  background-color: #1D2B24 !important;
+  border-color: rgba(130, 207, 169, 0.52) !important;
+  color: #A7E3C3 !important;
+  opacity: 1 !important;
+}
+
+.anki-choice-wrong {
+  background-color: #FDF2F0 !important;
+  border-color: rgba(180, 59, 39, 0.48) !important;
+  color: #8E2A1A !important;
+  opacity: 1 !important;
+}
+
+html[data-theme='dark'] .anki-choice-wrong {
+  background-color: #2E201E !important;
+  border-color: rgba(242, 160, 144, 0.48) !important;
+  color: #F7B9AD !important;
+  opacity: 1 !important;
+}
+
+.anki-match-row {
+  border-radius: 12px;
+  border: 1px solid rgba(28, 25, 23, 0.09);
+  background-color: #FFFFFF;
+}
+
+html[data-theme='dark'] .anki-match-row {
+  border-color: rgba(243, 239, 233, 0.10);
+  background-color: #1F1D1A;
+}
+
+.anki-typed-input {
+  min-height: 44px;
+  border-radius: 12px;
+  border: 1px solid rgba(28, 25, 23, 0.14);
+  background-color: #FFFFFF;
+  color: #1C1917;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.anki-typed-input:focus {
+  outline: none;
+  border-color: #A68460;
+  box-shadow: 0 0 0 3px rgba(166, 132, 96, 0.18);
+}
+
+html[data-theme='dark'] .anki-typed-input {
+  border-color: rgba(243, 239, 233, 0.14);
+  background-color: #1F1D1A;
+  color: #F3EFE9;
+}
+
+html[data-theme='dark'] .anki-typed-input:focus {
+  border-color: #C9A47B;
+  box-shadow: 0 0 0 3px rgba(201, 164, 123, 0.22);
+}
+
+.anki-status-banner {
+  border-radius: 12px;
+  border: 1px solid rgba(28, 25, 23, 0.10);
+  padding: 10px 14px;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.anki-status-success {
+  background-color: #EFF8F3;
+  border-color: rgba(36, 104, 75, 0.32);
+  color: #194E38;
+}
+
+.anki-status-error {
+  background-color: #FDF2F0;
+  border-color: rgba(180, 59, 39, 0.30);
+  color: #8E2A1A;
+}
+
+.anki-status-neutral {
+  background-color: #F4EFE7;
+  border-color: rgba(166, 132, 96, 0.32);
+  color: #44403C;
+}
+
+html[data-theme='dark'] .anki-status-success {
+  background-color: #1D2B24;
+  border-color: rgba(130, 207, 169, 0.34);
+  color: #A7E3C3;
+}
+
+html[data-theme='dark'] .anki-status-error {
+  background-color: #2E201E;
+  border-color: rgba(242, 160, 144, 0.34);
+  color: #F7B9AD;
+}
+
+html[data-theme='dark'] .anki-status-neutral {
+  background-color: #2C2824;
+  border-color: rgba(201, 164, 123, 0.30);
+  color: #E7E0D7;
+}
+
+
+
