@@ -94,9 +94,26 @@ export interface AnkiReviewCard {
   kind: 'basic' | 'cloze' | 'image-occlusion' | 'unsupported';
   prompt: string;
   answer: string;
-  editFields?: { name: string; value: string }[];
+  rich?: RichAnkiCard;
+  editFields?: { name: string; value: string; attachmentOnly?: boolean; attachments?: MediaRef[] }[];
   baseRevision: { card: number; note: number };
   previousReviewId: string | null;
+}
+
+export interface RichAnkiCard {
+  mode: 'basic' | 'typed' | 'cloze' | 'anking' | 'word' | 'mcq' | 'match' | 'io';
+  css: string;
+  question: string;
+  answer: string;
+  fields: Record<string, string>;
+  ordinal: number;
+  oneByOne: boolean;
+  editedCloze?: string;
+  clozeAttachments?: string;
+  editedExtra?: string;
+  choices?: string[];
+  correctIndex?: number;
+  pairs?: [string, string][];
 }
 
 export interface AnkiSyncSnapshot {

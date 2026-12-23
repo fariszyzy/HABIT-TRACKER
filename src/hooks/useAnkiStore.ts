@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_ANKI_CONFIG, type AnkiBridgeConfig, type AnkiEase, type AnkiReviewCard, type AnkiSyncSnapshot } from '../types/anki';
+import { DEFAULT_ANKI_CONFIG, type AnkiBridgeConfig, type AnkiEase, type AnkiReviewCard, type AnkiSyncSnapshot, type LocalMedia } from '../types/anki';
 import { toLocalDateKey } from '../utils/habitEngine';
 import { inferSpecialtyFromDeck, validateAnkiBridgeUrl } from '../lib/ankiCloze';
 import { downloadAnkiSnapshot, readBridgeDecks, type BridgeDecks } from '../lib/ankiConnect';
 import { DEFAULT_PROFILE_SETTINGS, inSelection, openAnkiDb, type AnkiDb, type CollectionMeta, type LocalAnkiProfile, type ProfileSettings } from '../lib/ankiDb';
-import { cardContent, isSafeTextEdit } from '../lib/ankiRender';
+import { attachmentTag, cardContent, isSafeTextEdit } from '../lib/ankiRender';
 import { AnkiDrive, backupPending, DriveError, loadGoogleIdentity, requestDriveToken, type DriveToken } from '../lib/ankiDrive';
 import { downloadExport, emergencyExport } from '../lib/ankiExport';
+import { cacheSnapshotMedia, mediaRef, stagePcMedia } from '../lib/ankiMedia';
 
 const legacyKeys = {
   config: 'iqa_anki_bridge_config_v1',
@@ -42,10 +43,10 @@ function buildReviewCards(profile: LocalAnkiProfile, now: string) {
     const progress = profile.progress.get(card.cardId);
     const pending = profile.edits.get(card.note);
     const prefs = profile.preferences.get(card.cardId);
-    const edits = pending?.baseRevision.note === note.mod ? pending.fields : undefined;
+    const edit = pending?.baseRevision.note === note.mod ? pending : undefined;
     const specialty = profile.specialties.get(card.deckName) ?? inferSpecialtyFromDeck(card.deckName, note.tags);
     const record: AnkiReviewCard = {
-      ...cardContent(card, note, profile.models.get(card.modelName), edits),
+      ...cardContent(card, note, profile.models.get(card.modelName), edit),
       cardId: card.cardId, noteId: card.note, deckName: card.deckName, specialty,
       tags: note.tags, flagged: prefs?.flagged ?? Boolean(card.flags), lapses: card.lapses,
       linkedLectureId: prefs?.lectureId ?? null, baseRevision: { card: card.mod, note: note.mod },
@@ -82,12 +83,19 @@ export function useAnkiStore() {
   const [profiles, setProfiles] = useState<CollectionMeta[]>([]);
   const [profile, setProfile] = useState<LocalAnkiProfile>();
   const [queue, setQueue] = useState({ pending: 0, backedUp: 0 });
+  const [pendingProfiles, setPendingProfiles] = useState<string[]>([]);
   const [status, setStatus] = useState<AnkiSyncSnapshot['status']>('idle');
   const [error, setError] = useState<string | null>(null);
   const [listing, setListing] = useState<BridgeDecks>();
-  const [progress, setProgress] = useState<{ loaded: number; total: number }>();
+  const [progress, setProgress] = useState<{ loaded: number; total: number; media?: boolean }>();
+  const [mediaUsage, setMediaUsage] = useState({ files: 0, bytes: 0 });
+  const [mediaMessage, setMediaMessage] = useState<string>();
+  const [mediaRevision, setMediaRevision] = useState(0);
   const [driveToken, setDriveToken] = useState<DriveToken>();
   const [driveReady, setDriveReady] = useState(false);
+  const [driveLoading, setDriveLoading] = useState(false);
+  const [driveConnecting, setDriveConnecting] = useState(false);
+  const [online, setOnline] = useState(() => navigator.onLine);
   const [driveBusy, setDriveBusy] = useState(false);
   const [driveError, setDriveError] = useState<string>();
   const [now, setNow] = useState(() => new Date());
@@ -101,11 +109,17 @@ export function useAnkiStore() {
     const version = ++refreshVersion.current;
     const [connection, all] = await Promise.all([local.connection(), local.profiles()]);
     const selected = all.selected;
-    const [next, rows] = selected ? await Promise.all([local.readProfile(selected), local.queue(selected)]) : [undefined, []];
+    const [next, rows, usage] = await Promise.all([
+      selected ? local.readProfile(selected) : undefined, local.queue(), local.libraryUsage(),
+    ]);
     if (version !== refreshVersion.current) return;
     setConfig(connection);
     setProfiles(all.profiles);
     setProfile(next);
+    setMediaUsage(usage);
+    const pending = [...new Set(rows.filter(row => row.status === 'pending').map(row => row.event.profileId))].sort();
+    setPendingProfiles(previous => previous.length === pending.length &&
+      previous.every((id, index) => id === pending[index]) ? previous : pending);
     setQueue({
       pending: rows.filter(row => row.status === 'pending').length,
       backedUp: rows.filter(row => row.status === 'backed-up-awaiting-merge').length,
@@ -146,6 +160,16 @@ export function useAnkiStore() {
     };
   }, [refresh]);
 
+  useEffect(() => {
+    const updateOnline = () => setOnline(navigator.onLine);
+    window.addEventListener('online', updateOnline);
+    window.addEventListener('offline', updateOnline);
+    return () => {
+      window.removeEventListener('online', updateOnline);
+      window.removeEventListener('offline', updateOnline);
+    };
+  }, []);
+
   const update = useCallback(async (action: (local: AnkiDb) => Promise<void>) => {
     if (!db) throw new Error(unavailable);
     await action(db);
@@ -166,9 +190,10 @@ export function useAnkiStore() {
   const profileId = profile?.meta?.profileId;
   const settings = profile?.settings ?? DEFAULT_PROFILE_SETTINGS;
 
-  async function download(selection: ProfileSettings = settings, session = bridge.current) {
+  async function download(selection: ProfileSettings = settings, session = bridge.current, includeMedia = true) {
     if (!session || !db) throw new Error('اربط جسر الحاسوب لتنزيل البطاقات.');
     setStatus('syncing');
+    setMediaMessage(undefined);
     void navigator.storage?.persist?.().catch(() => {});
     const data = await downloadAnkiSnapshot(session.url, session.token, selection, session.listing.profileId, (loaded, total) => {
       setProgress({ loaded, total });
@@ -180,6 +205,17 @@ export function useAnkiStore() {
         specialties: legacyRecord<Record<string, string>>(legacyKeys.specialties) as Record<string, string>,
       });
     });
+    if (includeMedia) {
+      try {
+        const missing = await cacheSnapshotMedia(db, { ...session, profileId: data.profileId }, data, (loaded, total) => {
+          setProgress({ loaded, total, media: true });
+        });
+        if (missing) setMediaMessage('وسائط غير متاحة على الحاسوب أو تجاوزت حد الحجم: ' + missing);
+      } finally {
+        setMediaRevision(value => value + 1);
+        await update(async () => {});
+      }
+    }
     removeLegacy(legacyKeys.flags, legacyKeys.links, legacyKeys.specialties);
     setStatus('connected');
   }
@@ -216,24 +252,27 @@ export function useAnkiStore() {
     }
   });
 
-  const syncWithAnkiDesktop = (selection?: ProfileSettings) => {
+  const syncWithAnkiDesktop = (selection?: ProfileSettings, includeMedia = true) => {
     if (!bridge.current) {
       setError('اربط جسر الحاسوب لتنزيل البطاقات.');
       return Promise.resolve();
     }
     const session = bridge.current;
     const previous = profiles.find(item => item.profileId === session.listing.profileId)?.selection;
-    return withBridge(() => download(selection ?? previous ?? DEFAULT_PROFILE_SETTINGS, session));
+    return withBridge(() => download(selection ?? previous ?? DEFAULT_PROFILE_SETTINGS, session, includeMedia));
   };
 
   const backup = useCallback(async () => {
     const session = driveSession.current;
-    if (!db || !profileId || !driveToken || !session || backupBusy.current) return;
+    if (!db || !driveToken || !session || backupBusy.current) return;
     backupBusy.current = true;
     setDriveBusy(true);
     setDriveError(undefined);
     try {
-      await update(local => backupPending(local, new AnkiDrive(driveToken, session.signal), profileId));
+      await update(async local => {
+        const drive = new AnkiDrive(driveToken, session.signal);
+        for (const id of pendingProfiles) await backupPending(local, drive, id);
+      });
     } catch (failure) {
       if (!session.signal.aborted) {
         if (failure instanceof DriveError && failure.status === 401) setDriveToken(undefined);
@@ -245,7 +284,7 @@ export function useAnkiStore() {
       backupBusy.current = false;
       setDriveBusy(false);
     }
-  }, [db, profileId, driveToken, update, refresh]);
+  }, [db, pendingProfiles, driveToken, update, refresh]);
 
   useEffect(() => {
     if (!driveToken) return;
@@ -271,14 +310,33 @@ export function useAnkiStore() {
     setDriveToken(undefined);
   }
 
+  const prepareDrive = useCallback(async () => {
+    if (!navigator.onLine || driveReady) return;
+    setDriveLoading(true);
+    try {
+      await loadGoogleIdentity();
+      setDriveReady(true);
+      setDriveError(undefined);
+    } catch (failure) {
+      setDriveError(message(failure));
+    } finally {
+      setDriveLoading(false);
+    }
+  }, [driveReady]);
+
+  useEffect(() => {
+    if (queue.pending && online && !driveToken) void prepareDrive();
+  }, [queue.pending, online, driveToken, prepareDrive]);
+
   async function connectDrive() {
     setDriveError(undefined);
+    if (!driveReady) {
+      await prepareDrive();
+      return;
+    }
+    if (driveConnecting) return;
+    setDriveConnecting(true);
     try {
-      if (!driveReady) {
-        await loadGoogleIdentity();
-        setDriveReady(true);
-        return;
-      }
       const token = await requestDriveToken();
       const session = new AbortController();
       const drive = new AnkiDrive(token, session.signal);
@@ -288,6 +346,7 @@ export function useAnkiStore() {
       driveSession.current = session;
       setDriveToken(token);
     } catch (failure) { setDriveError(message(failure)); }
+    finally { setDriveConnecting(false); }
   }
 
   const { reviewCards, dueCards, decks } = useMemo(() => profile ? buildReviewCards(profile, now.toISOString()) :
@@ -315,6 +374,9 @@ export function useAnkiStore() {
   }
 
   const answerCard = (card: AnkiReviewCard, rating: AnkiEase, durationMs: number) => update(local => {
+    if (card.kind === 'unsupported' || card.kind === 'image-occlusion' && !card.rich) {
+      throw new Error('قالب البطاقة غير متاح للمراجعة.');
+    }
     const at = new Date();
     return local.recordReview({
       id: operationId(), kind: 'review', profileId: selected(), createdAt: at.toISOString(), media_refs: [],
@@ -322,24 +384,40 @@ export function useAnkiStore() {
     }, card.previousReviewId, toLocalDateKey(at));
   });
 
-  const editCard = (card: AnkiReviewCard, values: Record<string, string>) => update(local => {
+  const editCard = (card: AnkiReviewCard, values: Record<string, string>, added: Record<string, LocalMedia[]> = {},
+    removed: Record<string, string[]> = {}) => update(local => {
     const fields: Record<string, string> = Object.create(null);
     const note = profile?.notes.get(card.noteId);
     if (!card.editFields || !note || !profile) throw new Error('هذا النص غير قابل للتعديل الآمن.');
+    const refs = new Map<string, ReturnType<typeof mediaRef>>();
+    const attachments: LocalMedia[] = [];
     for (const field of card.editFields) {
-      const value = values[field.name]?.trim();
-      if (value === undefined || !isSafeTextEdit(note.fields[field.name].value, value)) {
+      const value = field.attachmentOnly ? field.value : values[field.name];
+      if (value === undefined || !field.attachmentOnly && value !== field.value && !isSafeTextEdit(note.fields[field.name].value, value)) {
         throw new Error('أدخل نصاً صالحاً مع إبقاء أرقام الحذف كما هي.');
       }
-      fields[field.name] = value;
+      const chosen = new Map((field.attachments ?? []).filter(ref => !removed[field.name]?.includes(ref.id))
+        .map(ref => [ref.id, ref]));
+      for (const file of added[field.name] ?? []) {
+        attachments.push(file);
+        chosen.set(file.id, mediaRef(file));
+      }
+      for (const ref of chosen.values()) refs.set(ref.id, ref);
+      fields[field.name] = value + [...chosen.values()].map(ref => attachmentTag(ref.name)).join('');
     }
     const old = profile.edits.get(card.noteId);
-    if (card.editFields.every(field => field.value === fields[field.name])) return Promise.resolve();
+    if (card.editFields.every(field => (old?.fields[field.name] ?? note.fields[field.name].value) === fields[field.name])) {
+      return Promise.resolve();
+    }
+    void navigator.storage?.persist?.().catch(() => {});
     return local.recordEdit({
       id: operationId(), kind: 'note-edit', profileId: selected(), createdAt: new Date().toISOString(),
-      noteId: card.noteId, baseRevision: { note: card.baseRevision.note }, fields, media_refs: [],
-    }, old?.id ?? null);
+      noteId: card.noteId, baseRevision: { note: card.baseRevision.note }, fields, media_refs: [...refs.values()],
+    }, old?.id ?? null, attachments);
   });
+
+  const readCardMedia = useCallback((name: string) => profileId && db
+    ? db.cardMedia(profileId, name) : Promise.resolve(undefined), [db, profileId, mediaRevision]);
 
   return {
     config, snapshot, profiles, profileId, settings, reviewCards, listing, progress, queue,
@@ -350,8 +428,19 @@ export function useAnkiStore() {
     updateDeckSpecialty: (deck: string, specialty: string) => update(local => local.setSpecialty(selected(), deck, specialty)),
     linkCardToLecture: (id: number, lectureId: string | null) => update(local => local.updateCardPreference(selected(), id, { lectureId })),
     toggleFlagCard: (id: number, flagged: boolean) => update(local => local.updateCardPreference(selected(), id, { flagged })),
-    answerCard, editCard,
-    driveConnected: Boolean(driveToken), driveReady, driveBusy, driveError, connectDrive, backup,
+    answerCard, editCard, readCardMedia, online, mediaUsage, mediaMessage,
+    clearLibraryMedia: async () => {
+      await update(local => local.clearLibraryMedia());
+      setMediaRevision(value => value + 1);
+    },
+    stagePcMedia: () => withBridge(async () => {
+      const session = bridge.current;
+      if (!session || !db || session.listing.profileId !== profileId) throw new Error('اربط نفس ملف أنكي على الحاسوب.');
+      const count = await stagePcMedia(db, { ...session, profileId });
+      setMediaMessage('صور مؤكّدة على الحاسوب: ' + count + ' · تعديلات البطاقات تنتظر الدمج.');
+      setStatus('connected');
+    }),
+    driveConnected: Boolean(driveToken), driveReady, driveLoading, driveConnecting, driveBusy, driveError, prepareDrive, connectDrive, backup,
     disconnectDrive,
     exportPending: async (zip: boolean) => {
       if (!db) throw new Error(unavailable);

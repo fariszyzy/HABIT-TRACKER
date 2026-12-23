@@ -2,9 +2,11 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { useAnkiStore } from '../hooks/useAnkiStore';
 import { DEFAULT_PROFILE_SETTINGS, type ProfileSettings } from '../lib/ankiDb';
 import { formatLastSyncedArabic } from '../lib/ankiCloze';
-import type { AnkiEase, AnkiReviewCard, ReviewHorizon } from '../types/anki';
+import type { AnkiEase, AnkiReviewCard, LocalMedia, ReviewHorizon } from '../types/anki';
 import type { LectureTopic } from '../types/smle';
 import { AnkiDailyCard } from './AnkiDailyCard';
+import { AnkiRichCard } from './AnkiRichCard';
+import { prepareAttachment } from '../lib/ankiMedia';
 
 export type AnkiSubTab = 'review' | 'settings';
 type Store = ReturnType<typeof useAnkiStore>;
@@ -66,16 +68,25 @@ function Selection({
   );
 }
 
-function ReviewStage({ card, store, lectures, run, skip }: {
-  card: AnkiReviewCard; store: Store; lectures: LectureTopic[]; run: Action; skip: () => void;
+function ReviewStage({ card, store, lectures, run, skip, dark }: {
+  card: AnkiReviewCard; store: Store; lectures: LectureTopic[]; run: Action; skip: () => void; dark: boolean;
 }) {
   const [revealed, setRevealed] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<Record<string, string>>({});
+  const [attachments, setAttachments] = useState<Record<string, LocalMedia[]>>({});
+  const [removed, setRemoved] = useState<Record<string, string[]>>({});
+  const [original, setOriginal] = useState(false);
+  const [richReady, setRichReady] = useState(false);
   const [saving, setSaving] = useState(false);
   const start = useRef(performance.now());
   const inFlight = useRef(false);
-  const available = card.kind === 'basic' || card.kind === 'cloze';
+  const available = card.rich ? richReady : card.kind === 'basic' || card.kind === 'cloze';
+
+  function reveal() {
+    if (card.rich) setRichReady(false);
+    setRevealed(true);
+  }
 
   function rate(rating: AnkiEase) {
     if (!revealed || !available || editing || inFlight.current) return;
@@ -96,7 +107,7 @@ function ReviewStage({ card, store, lectures, run, skip }: {
       if (event.target !== event.currentTarget) return;
       if (event.key === ' ' && available && !editing && !revealed) {
         event.preventDefault();
-        setRevealed(true);
+        reveal();
       } else if (/^[1-4]$/.test(event.key)) rate(Number(event.key) as AnkiEase);
     }} tabIndex={0} aria-label="بطاقة أنكي">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -106,21 +117,25 @@ function ReviewStage({ card, store, lectures, run, skip }: {
           {card.flagged ? 'إزالة العلامة' : 'وضع علامة'}
         </button>
       </div>
-      {available ? (
+      {card.rich || available ? (
         <>
           <div className="rounded-2xl bg-[#FAF8F4] p-4 sm:p-7 min-h-32 space-y-4">
-            <p className="whitespace-pre-wrap break-words text-lg leading-relaxed" dir="auto">{card.prompt}</p>
-            {revealed && <p className="border-t border-[#1C1917]/10 pt-4 whitespace-pre-wrap break-words text-base" dir="auto" data-testid="anki-card-extra">{card.answer}</p>}
+            {card.rich ? <AnkiRichCard card={card.rich} revealed={revealed} media={store.readCardMedia} dark={dark}
+              onReady={setRichReady} /> : <>
+              <p className="whitespace-pre-wrap break-words text-lg leading-relaxed" dir="auto">{card.prompt}</p>
+              {revealed && <p className="border-t border-[#1C1917]/10 pt-4 whitespace-pre-wrap break-words text-base" dir="auto" data-testid="anki-card-extra">{card.answer}</p>}
+            </>}
           </div>
-          {!revealed && <button className={primary} data-testid="anki-show-answer-btn" onClick={() => setRevealed(true)}>إظهار الإجابة</button>}
+          {!revealed && <button className={primary} disabled={!available} data-testid="anki-show-answer-btn" onClick={reveal}>إظهار الإجابة</button>}
           {revealed && !editing && (
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="تقييم الإجابة">
               {ratings.map(rating => (
-                <button className={button} key={rating.value} disabled={saving} data-testid={'anki-rate-' + rating.value}
+                <button className={button} key={rating.value} disabled={saving || !available} data-testid={'anki-rate-' + rating.value}
                   onClick={() => rate(rating.value)}>{rating.label}</button>
               ))}
             </div>
           )}
+          {!editing && <button type="button" className={button} data-testid="anki-skip-card" onClick={skip}>تخطّي البطاقة</button>}
         </>
       ) : (
         <div className="rounded-2xl bg-[#FAF8F4] p-4 space-y-3">
@@ -142,8 +157,10 @@ function ReviewStage({ card, store, lectures, run, skip }: {
         {revealed && card.editFields && !editing && (
           <button className={button} data-testid="anki-edit-card-btn" onClick={() => {
             setDraft(Object.fromEntries(card.editFields!.map(field => [field.name, field.value])));
+            setAttachments({});
+            setRemoved({});
             setEditing(true);
-          }}>تعديل النص محلياً</button>
+          }}>تعديل البطاقة محلياً</button>
         )}
       </div>
       {editing && (
@@ -154,7 +171,7 @@ function ReviewStage({ card, store, lectures, run, skip }: {
           setSaving(true);
           run(async () => {
             try {
-              await store.editCard(card, draft);
+              await store.editCard(card, draft, attachments, removed);
               setEditing(false);
             } finally {
               inFlight.current = false;
@@ -162,9 +179,46 @@ function ReviewStage({ card, store, lectures, run, skip }: {
             }
           });
         }}>
-          {card.editFields?.map(field => <Field key={field.name} label={field.name}>
-            <textarea className={input} dir="auto" rows={3} value={draft[field.name]} onChange={event => setDraft({ ...draft, [field.name]: event.target.value })} />
-          </Field>)}
+          <label className="flex items-center gap-2 text-sm">
+            <input data-testid="anki-original-image" type="checkbox" checked={original} disabled={saving}
+              onChange={event => setOriginal(event.target.checked)} />
+            الاحتفاظ بالجودة الأصلية للصورة
+          </label>
+          {card.editFields?.map(field => <div key={field.name} className="grid gap-2">
+            {field.attachmentOnly ? <p className="text-sm" dir="auto">{field.name} · إرفاق الصور متاح</p> : <Field label={field.name}>
+              <textarea className={input} dir="auto" rows={3} value={draft[field.name]} disabled={saving}
+                onChange={event => setDraft({ ...draft, [field.name]: event.target.value })} />
+            </Field>}
+            <Field label="إرفاق صورة">
+              <input type="file" accept="image/*" className={input} disabled={saving} data-testid={'anki-attach-' + field.name}
+                onChange={event => {
+                  const file = event.target.files?.[0];
+                  event.target.value = '';
+                  if (!file || inFlight.current) return;
+                  inFlight.current = true;
+                  setSaving(true);
+                  run(async () => {
+                    try {
+                      const item = await prepareAttachment(file, original);
+                      setAttachments(current => ({
+                        ...current, [field.name]: [...(current[field.name] ?? []).filter(old => old.id !== item.id), item],
+                      }));
+                    } finally { inFlight.current = false; setSaving(false); }
+                  });
+                }} />
+            </Field>
+            {[
+              ...(field.attachments ?? []).filter(item => !removed[field.name]?.includes(item.id) &&
+                !attachments[field.name]?.some(added => added.id === item.id)),
+              ...attachments[field.name] ?? [],
+            ].map(item => <div className="flex items-center justify-between gap-2 text-sm" key={item.id}>
+              <span>صورة مرفقة · {Math.ceil(item.size / 1024)} كيلوبايت</span>
+              <button type="button" className={button} disabled={saving} onClick={() => {
+                setAttachments(current => ({ ...current, [field.name]: (current[field.name] ?? []).filter(file => file.id !== item.id) }));
+                setRemoved(current => ({ ...current, [field.name]: [...current[field.name] ?? [], item.id] }));
+              }}>إزالة الصورة</button>
+            </div>)}
+          </div>)}
           <div className="flex gap-2">
             <button className={primary} disabled={saving}>حفظ التعديل</button>
             <button type="button" className={button} disabled={saving} onClick={() => setEditing(false)}>إلغاء</button>
@@ -179,6 +233,7 @@ function BridgeSettings({ store, run }: { store: Store; run: Action }) {
   const [editedUrl, setEditedUrl] = useState<string>();
   const [token, setToken] = useState('');
   const [selection, setSelection] = useState<ProfileSettings>(DEFAULT_PROFILE_SETTINGS);
+  const [includeMedia, setIncludeMedia] = useState(true);
   const syncing = store.snapshot.status === 'syncing';
   const url = editedUrl ?? store.config.url;
   const listing = store.listing;
@@ -209,15 +264,28 @@ function BridgeSettings({ store, run }: { store: Store; run: Action }) {
           <p className="text-sm" dir="auto">{listing.profileName}</p>
           <Selection decks={listing.decks.map(deck => deck.name).sort()} value={selection}
             change={changes => setSelection(current => ({ ...current, ...changes }))} prefix="anki-download" />
-          <button className={primary + ' justify-self-start'} disabled={syncing} onClick={() => run(() => store.syncWithAnkiDesktop(selection))}>
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={includeMedia} disabled={syncing} onChange={event => setIncludeMedia(event.target.checked)} />
+            تنزيل الصور والوسائط لهذا النطاق
+          </label>
+          <button className={primary + ' justify-self-start'} disabled={syncing} onClick={() => run(() => store.syncWithAnkiDesktop(selection, includeMedia))}>
             تنزيل للمراجعة دون اتصال
           </button>
         </div>
       )}
       {syncing && <p role="status" className="text-sm">{store.progress
-        ? 'البطاقات المنزّلة ' + store.progress.loaded + ' / ' + store.progress.total
+        ? (store.progress.media ? 'الوسائط المفحوصة ' : 'البطاقات المنزّلة ') + store.progress.loaded + ' / ' + store.progress.total
         : 'جارٍ قراءة أنكي…'}</p>}
       <p className="text-sm text-[#78716C]">{formatLastSyncedArabic(store.snapshot.lastSyncedAt)}</p>
+      {store.mediaMessage && <p className="text-sm" role="status">{store.mediaMessage}</p>}
+      <p className="text-sm">وسائط الحاسوب المحفوظة {store.mediaUsage.files} · {(store.mediaUsage.bytes / 1048576).toFixed(1)} ميغابايت</p>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={button} disabled={syncing || !store.mediaUsage.files}
+          onClick={() => run(store.clearLibraryMedia)}>إخلاء وسائط مكتبة الحاسوب</button>
+        <button type="button" className={button} disabled={syncing || !listing || !store.profileId}
+          onClick={() => run(store.stagePcMedia)}>إرسال الصور المرفقة إلى الحاسوب</button>
+      </div>
+      <p className="text-sm">تعديلات البطاقات والمراجعات تبقى في قائمة الانتظار حتى تتاح المزامنة مع أنكي.</p>
     </section>
   );
 }
@@ -228,6 +296,9 @@ export function AnkiView({ initialSubTab, store, lectures, theme, onToggleTheme,
   const [skipped, setSkipped] = useState<Set<number>>(() => new Set());
   const [specialtyDeck, setSpecialtyDeck] = useState('');
   useEffect(() => setSubTab(initialSubTab), [initialSubTab]);
+  useEffect(() => {
+    if (subTab === 'settings' && store.online) void store.prepareDrive();
+  }, [subTab, store.prepareDrive, store.online]);
   useEffect(() => setSkipped(new Set()), [store.profileId, store.settings.deck, store.settings.subdecks, store.settings.horizon]);
 
   const run: Action = task => {
@@ -246,7 +317,7 @@ export function AnkiView({ initialSubTab, store, lectures, theme, onToggleTheme,
           <button className={subTab === 'settings' ? primary : button} data-testid="anki-subtab-settings" onClick={() => setSubTab('settings')}>الإعدادات</button>
         </nav>
       </header>
-      {(error || store.snapshot.lastError) && <p role="alert" className="rounded-xl bg-[#FAF8F4] border border-[#1C1917]/10 p-3 text-sm">
+      {(error || store.snapshot.lastError) && <p role="alert" data-testid="anki-action-error" className="rounded-xl bg-[#FAF8F4] border border-[#1C1917]/10 p-3 text-sm">
         {error || store.snapshot.lastError}
       </p>}
       {store.profiles.length > 0 && <div className={panel}>
@@ -267,7 +338,7 @@ export function AnkiView({ initialSubTab, store, lectures, theme, onToggleTheme,
             <p className="text-sm text-[#78716C]">البطاقات المتبقية {store.reviewCards.length - skipped.size > 0 ? store.reviewCards.length - skipped.size : 0}</p>
           </section>}
           {active ? <ReviewStage key={[store.profileId, active.cardId, active.previousReviewId, active.baseRevision.card, active.baseRevision.note].join('/')}
-            card={active} store={store} lectures={lectures} run={run}
+            card={active} store={store} lectures={lectures} run={run} dark={theme === 'dark'}
             skip={() => setSkipped(current => new Set([...current, active.cardId]))} />
             : <section className={panel}>
               <p>{store.profileId ? 'لا توجد بطاقات متبقية ضمن النطاق المحدد.' : 'نزّل بطاقاتك من الحاسوب لبدء المراجعة دون اتصال.'}</p>
@@ -289,8 +360,11 @@ export function AnkiView({ initialSubTab, store, lectures, theme, onToggleTheme,
                 <button className={primary} disabled={store.driveBusy || !store.queue.pending}
                   onClick={() => run(store.backup)}>{store.driveBusy ? 'جارٍ النسخ…' : 'نسخ الآن'}</button>
                 <button className={button} onClick={store.disconnectDrive}>قطع اتصال Drive</button>
-              </> : <button className={primary} onClick={() => run(store.connectDrive)}>
-                {store.driveReady ? 'ربط Google Drive' : 'تحميل تسجيل الدخول إلى Google'}
+              </> : <button className={primary} disabled={!store.online || store.driveLoading || store.driveConnecting ||
+                !store.driveReady && !store.driveError}
+                onClick={() => run(store.connectDrive)}>
+                {store.driveLoading || store.driveConnecting || store.online && !store.driveReady && !store.driveError ? 'جارٍ الاتصال بـ Drive…' :
+                  store.driveError && !store.driveReady ? 'إعادة تحميل تسجيل الدخول' : 'ربط Google Drive'}
               </button>}
             </div>
             {store.driveError && <p role="alert" className="text-sm">{store.driveError}</p>}

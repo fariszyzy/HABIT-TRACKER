@@ -1,12 +1,13 @@
 import 'fake-indexeddb/auto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { CollectionSnapshot, LocalMedia, PcCard, PcNote, ReviewEvent } from '../types/anki';
+import type { CollectionSnapshot, LocalMedia, NoteEditEvent, PcCard, PcNote, ReviewEvent } from '../types/anki';
 import { downloadAnkiSnapshot } from './ankiConnect';
 import { AnkiDrive, backupPending, sha256 } from './ankiDrive';
 import { emergencyExport } from './ankiExport';
 import { openAnkiDb } from './ankiDb';
 import { cardContent, isSafeTextEdit } from './ankiRender';
+import { mediaRef, requiredMedia, stagePcMedia } from './ankiMedia';
 
 const createdAt = '2026-01-01T08:00:00.000Z';
 const selection = { deck: 'Sample', subdecks: true, horizon: 'whole' } as const;
@@ -218,7 +219,7 @@ test('Drive waits for binary verification, retries fixed IDs, and retains backed
   await assert.rejects(backupPending(db, connect(), 'profile-a'), /وسائط/);
   assert.equal(uploads.length, 0);
   await db.addMedia('profile-a', media);
-  await assert.rejects(backupPending(db, connect(), 'profile-a'), /simulated disconnect/);
+  await assert.rejects(backupPending(db, connect(), 'profile-a'), /تعذّر الاتصال/);
   assert.deepEqual(uploads, ['stable-1']);
   assert.equal((await db.queue())[0].status, 'pending');
   await backupPending(db, connect(), 'profile-a');
@@ -226,6 +227,114 @@ test('Drive waits for binary verification, retries fixed IDs, and retains backed
   assert.deepEqual(uploads, ['stable-1', 'stable-1', 'stable-2']);
   assert.equal(ids, 2);
   assert.equal((await db.queue())[0].status, 'backed-up-awaiting-merge');
+  db.close();
+});
+
+test('attachments share one binary across edits, and library eviction preserves the pending image', async t => {
+  const profileId = 'a'.repeat(64);
+  const db = await openAnkiDb(crypto.randomUUID());
+  const second = { ...note, noteId: note.noteId + 1 };
+  await db.installSnapshot({ ...collection(profileId), notes: [note, second] });
+  const blob = new Blob(['synthetic PNG payload'], { type: 'image/png' });
+  const hash = await sha256(blob);
+  const file: LocalMedia = { id: hash, name: 'ht_' + hash + '.png', mime: blob.type, size: blob.size,
+    sha256: hash, status: 'local', blob };
+  const event: NoteEditEvent = {
+    id: crypto.randomUUID(), kind: 'note-edit', profileId, createdAt, noteId: note.noteId,
+    media_refs: [mediaRef(file)], fields: { Back: '<img src="' + file.name + '">' }, baseRevision: { note: note.mod },
+  };
+  await assert.rejects(db.recordEdit(event, null), /وسائط/);
+  assert.equal((await db.queue(profileId)).length, 0);
+  await db.recordEdit(event, null, [file]);
+  await db.recordEdit({ ...event, noteId: second.noteId, id: crypto.randomUUID() }, null);
+  await db.linkLibraryMedia(profileId, 'desktop.png', hash, blob.type, blob.size, blob);
+  await db.linkLibraryMedia(profileId, 'alias.png', hash, blob.type, blob.size);
+  assert.deepEqual(await db.libraryUsage(), { bytes: blob.size, files: 1 });
+  await db.clearLibraryMedia();
+  assert.equal(await db.cardMedia(profileId, 'desktop.png'), undefined);
+  assert.equal(await (await db.cardMedia(profileId, file.name))?.text(), await blob.text());
+  await assert.rejects(requiredMedia(db, { ...event, media_refs: [] }), /وسائط/);
+
+  const session = { profileId, url: 'http://localhost:3057', token: 'fake-bridge-token' };
+  const methods: string[] = [];
+  let present = false;
+  let failAck = true;
+  t.mock.method(globalThis, 'fetch', async (url: URL, init?: RequestInit) => {
+    const method = init?.method ?? 'GET';
+    methods.push(method + ':' + url.pathname);
+    assert.equal(url.searchParams.get('profile'), profileId);
+    if (method === 'POST') {
+      assert.equal(url.pathname, '/media');
+      assert.equal(new Headers(init?.headers).get('X-Media-Filename'), file.name);
+      assert.equal(new Headers(init?.headers).get('X-Media-SHA256'), hash);
+      assert.equal(await sha256(init?.body as Blob), hash);
+      present = true;
+      return response({ ...mediaRef(file), sha256: failAck ? 'wrong-hash' : hash });
+    }
+    assert.equal(url.pathname, '/media/' + file.name);
+    return new Response(null, {
+      status: present ? 200 : 404,
+      headers: present ? { 'X-Media-SHA256': hash, 'Content-Length': String(blob.size), 'Content-Type': blob.type } : {},
+    });
+  });
+  await assert.rejects(stagePcMedia(db, session), /الجسر/);
+  failAck = false;
+  assert.equal(await stagePcMedia(db, session), 1);
+  assert.deepEqual(methods, ['HEAD:/media/' + file.name, 'POST:/media', 'HEAD:/media/' + file.name]);
+  assert.ok((await db.queue()).every(row => row.status === 'pending'));
+  db.close();
+});
+
+test('Drive reuses one verified ht_ file across separate notes and keeps mismatches pending', async t => {
+  const db = await openAnkiDb(crypto.randomUUID());
+  await db.installSnapshot({ ...collection(), notes: [note, { ...note, noteId: 11 }] });
+  const blob = new Blob(['synthetic PNG bytes'], { type: 'image/png' });
+  const hash = await sha256(blob);
+  const file: LocalMedia = { id: hash, name: 'ht_' + hash + '.png', mime: blob.type, size: blob.size,
+    sha256: hash, status: 'local', blob };
+  for (const noteId of [10, 11]) {
+    await db.recordEdit({
+      id: crypto.randomUUID(), kind: 'note-edit', noteId, profileId: 'profile-a', createdAt,
+      media_refs: [mediaRef(file)], fields: { Back: '<img src="' + file.name + '">' }, baseRevision: { note: note.mod },
+    }, null, [file]);
+  }
+  let generated = 0;
+  let good = false;
+  let media: Record<string, unknown> | undefined;
+  const writes: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: URL, init?: RequestInit) => {
+    const q = url.searchParams.get('q');
+    if (q?.includes('appProperties')) return response({ files: [root] });
+    if (q?.includes('mimeType')) {
+      const name = q.includes("'pending_media'") ? 'pending_media' : 'pending';
+      return response({ files: [{ id: name, name, mimeType: folder, parents: [root.id] }] });
+    }
+    if (q) {
+      assert.ok(q.includes(file.name));
+      return response({ files: media ? [{ ...media, sha256Checksum: good ? hash : 'wrong' }] : [] });
+    }
+    if (url.pathname.endsWith('generateIds')) return response({ ids: ['id-' + ++generated] });
+    const parts = (await (init?.body as Blob).text()).split('\r\n');
+    const metadata = JSON.parse(parts[3]);
+    const parent = metadata.parents[0];
+    writes.push(parent);
+    if (parent === 'pending_media') {
+      assert.equal(metadata.name, file.name);
+      media = { ...metadata, sha256Checksum: good ? hash : 'wrong', size: String(blob.size) };
+      return response(media);
+    }
+    const manifest = JSON.parse(parts[7]);
+    assert.equal(manifest.media_refs[0].drive_file_id, media?.id);
+    const batch = new Blob([parts[7]]);
+    return response({ ...metadata, sha256Checksum: await sha256(batch), size: String(batch.size) });
+  });
+  await assert.rejects(backupPending(db, connect(), 'profile-a'), /التحقق/);
+  assert.deepEqual(writes, ['pending_media']);
+  assert.ok((await db.queue()).every(row => row.status === 'pending'));
+  good = true;
+  await backupPending(db, connect(), 'profile-a');
+  assert.deepEqual(writes, ['pending_media', 'pending', 'pending']);
+  assert.ok((await db.queue()).every(row => row.status === 'backed-up-awaiting-merge'));
   db.close();
 });
 

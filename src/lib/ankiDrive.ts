@@ -1,5 +1,7 @@
 import type { AnkiDb } from './ankiDb';
-import type { LocalMedia, MediaRef, PendingEvent, QueuedEvent } from '../types/anki';
+import type { MediaRef, PendingEvent, QueuedEvent } from '../types/anki';
+import { ownMediaName, requiredMedia, sha256 } from './ankiMedia';
+export { requiredMedia, sha256 } from './ankiMedia';
 
 const scope = 'https://www.googleapis.com/auth/drive.file';
 const clientId = '607987178129-oker83jaj9p9ccafg9d86hal0t8al21g.apps.googleusercontent.com';
@@ -102,7 +104,7 @@ export class AnkiDrive {
     const response = await fetch(url, {
       ...options, headers, cache: 'no-store', redirect: 'error', credentials: 'omit',
       signal: this.signal ? AbortSignal.any([this.signal, timeout]) : timeout,
-    });
+    }).catch(cause => { throw new Error('تعذّر الاتصال بـ Drive. بقيت التغييرات محفوظة على هذا الجهاز.', { cause }); });
     if (!response.ok) throw new DriveError(response.status);
     return response.json() as Promise<T>;
   }
@@ -168,6 +170,21 @@ export class AnkiDrive {
     return result.ids[0];
   }
 
+  async existingMedia(folder: string, ref: MediaRef) {
+    if (!validId(folder) || !ownMediaName(ref.name)) throw new Error('بيانات الملف غير صالحة.');
+    const found = await this.list("'" + folder + "' in parents and trashed = false and name = '" + ref.name + "'");
+    if (!found.length) return undefined;
+    if (found.length !== 1 || !this.matches(found[0], folder, ref.name, ref.mime, ref.size, ref.sha256)) {
+      throw new Error('تعذّر التحقق من نسخة الوسائط في Drive.');
+    }
+    return found[0].id;
+  }
+
+  private matches(file: DriveFile, parent: string, name: string, mime: string, size: number, checksum: string) {
+    return validId(file.id) && file.name === name && !file.trashed && file.mimeType === mime &&
+      file.parents?.includes(parent) && file.size === String(size) && file.sha256Checksum === checksum;
+  }
+
   async upload(id: string, parent: string, name: string, mimeType: string, blob: Blob) {
     if (!validId(id) || !validId(parent) || !/^[a-z\d][a-z\d.!#$&^_+\-]*\/[a-z\d][a-z\d.!#$&^_+\-]*$/i.test(mimeType)) {
       throw new Error('بيانات الملف غير صالحة.');
@@ -191,34 +208,11 @@ export class AnkiDrive {
       if (!(error instanceof DriveError) || error.status !== 409) throw error;
       uploaded = await this.get(id);
     }
-    if (uploaded.id !== id || uploaded.name !== name || uploaded.trashed ||
-        uploaded.mimeType !== mimeType || !uploaded.parents?.includes(parent) ||
-        uploaded.size !== String(blob.size) || uploaded.sha256Checksum !== await sha256(blob)) {
+    if (uploaded.id !== id || !this.matches(uploaded, parent, name, mimeType, blob.size, await sha256(blob))) {
       throw new Error('تعذّر التحقق من محتوى الملف في Drive.');
     }
     return uploaded.id;
   }
-}
-
-export async function sha256(blob: Blob) {
-  const checksum = await crypto.subtle.digest('SHA-256', await blob.arrayBuffer());
-  return Array.from(new Uint8Array(checksum), byte => byte.toString(16).padStart(2, '0')).join('');
-}
-
-export async function requiredMedia(db: AnkiDb, event: PendingEvent) {
-  const items: { ref: MediaRef; file: LocalMedia; sha256: string }[] = [];
-  for (const ref of event.media_refs) {
-    const file = await db.getMedia(event.profileId, ref.id);
-    if (!file || file.size !== ref.size || file.blob.size !== ref.size ||
-        file.name !== ref.name || file.mime !== ref.mime ||
-        !validId(ref.id) || !ref.name || /[\\/:\x00-\x1f]/.test(ref.name) || ['.', '..'].includes(ref.name)) {
-      throw new Error('ملف وسائط مطلوب مفقود أو غير صالح.');
-    }
-    const checksum = await sha256(file.blob);
-    if (checksum !== ref.sha256) throw new Error('بصمة ملف الوسائط غير مطابقة.');
-    items.push({ ref, file, sha256: checksum });
-  }
-  return items;
 }
 
 export function batchName(event: PendingEvent, device: string) {
@@ -266,7 +260,15 @@ export async function backupPending(db: AnkiDb, drive: AnkiDrive, profile: strin
     let reservation = row.drive;
     if (!reservation) {
       const mediaFileIds: Record<string, string> = Object.create(null);
-      for (const { ref } of media) mediaFileIds[ref.id] ??= await drive.newId();
+      for (const { ref } of media) {
+        if (mediaFileIds[ref.id]) continue;
+        if (ownMediaName(ref.name)) {
+          const existing = await drive.existingMedia(mediaFolderId, ref);
+          mediaFileIds[ref.id] = existing ?? await db.reserveDriveMedia(root, mediaFolderId, ref.sha256, await drive.newId());
+        } else {
+          mediaFileIds[ref.id] = await drive.newId();
+        }
+      }
       reservation = await db.reserveDrive(event, {
         rootId: root, pendingId, mediaFolderId, batchFileId: await drive.newId(), mediaFileIds,
       });
@@ -276,12 +278,16 @@ export async function backupPending(db: AnkiDb, drive: AnkiDrive, profile: strin
     }
     const verified: Record<string, string> = Object.create(null);
     for (const { ref, file } of media) {
-      verified[ref.id] ??= await drive.upload(
-        reservation.mediaFileIds[ref.id], mediaFolderId, event.id + '_' + ref.id + '_' + ref.name, ref.mime, file.blob,
+      if (verified[ref.id]) continue;
+      const owned = ownMediaName(ref.name);
+      const name = owned ? ref.name : event.id + '_' + ref.id + '_' + ref.name;
+      const existing = owned ? await drive.existingMedia(mediaFolderId, ref) : undefined;
+      verified[ref.id] = existing ?? await drive.upload(
+        reservation.mediaFileIds[ref.id], mediaFolderId, name, ref.mime, file.blob,
       );
     }
     const body = new Blob([JSON.stringify(eventManifest(event, device, media, verified))], { type: 'application/json' });
     const batchId = await drive.upload(reservation.batchFileId, pendingId, batchName(event, device), body.type, body);
-    await db.markBackedUp(event, batchId);
+    await db.markBackedUp(event, batchId, verified);
   }
 }

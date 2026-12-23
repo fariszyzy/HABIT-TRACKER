@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ArrowUpDown, CloudUpload, Eraser, Plus, Search, X } from 'lucide-react';
 import { AppView, TopBar } from './components/TopBar';
 import { WeeklyHeroSummary } from './components/WeeklyHeroSummary';
@@ -8,7 +8,7 @@ import { DayDetailDrawer } from './components/DayDetailDrawer';
 import { TimelineView } from './components/TimelineView';
 import { SyncView } from './components/SyncView';
 import { SmleView } from './components/SmleView';
-import { AnkiSubTab, AnkiView } from './components/AnkiView';
+import type { AnkiSubTab } from './components/AnkiView';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { useHabitStore } from './hooks/useHabitStore';
 import { useHabitReminders } from './hooks/useHabitReminders';
@@ -27,6 +27,7 @@ import {
   isHabitDueOnDate,
 } from './utils/habitEngine';
 
+const AnkiView = lazy(() => import('./components/AnkiView').then(module => ({ default: module.AnkiView })));
 const SMLE_HABIT_INIT_KEY = 'iqa_smle_habit_init_v1';
 
 type HabitFilterTab = 'all' | 'today' | 'build' | 'quit' | 'timed' | 'upcoming';
@@ -308,6 +309,31 @@ export default function App() {
       />
 
       <main className="flex-1 max-w-[1160px] w-full mx-auto px-5 sm:px-8 pb-16">
+        {anki.queue.pending > 0 && (!anki.driveConnected || anki.driveError) && (
+          <section role="status" dir="rtl" data-testid="anki-drive-reconnect"
+            className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-[#a36647] bg-[#fff4e4] p-4 text-[#292524]">
+            <div>
+              <p className="font-semibold">نسخ أنكي إلى Drive متوقف</p>
+              <p className="text-sm">عمليات محفوظة على هذا الجهاز بانتظار النسخ ({anki.queue.pending})</p>
+              {!anki.online && <p className="text-sm">اتصل بالإنترنت لإعادة ربط Drive.</p>}
+              {anki.driveError && anki.online && <p className="text-sm">{anki.driveError}</p>}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" data-testid="anki-drive-reconnect-button"
+                disabled={!anki.online || anki.driveLoading || anki.driveConnecting || anki.driveBusy ||
+                  !anki.driveReady && !anki.driveError}
+                className="min-h-10 rounded-xl bg-[#292524] px-4 py-2 font-semibold text-white disabled:opacity-60"
+                onClick={() => void (anki.driveConnected ? anki.backup() : anki.connectDrive())}>
+                {anki.driveConnected ? 'إعادة محاولة النسخ' :
+                  anki.driveConnecting || anki.driveLoading || anki.online && !anki.driveReady && !anki.driveError
+                    ? 'جارٍ تجهيز اتصال Drive…' :
+                    anki.driveError && !anki.driveReady ? 'إعادة تحميل اتصال Drive' : 'إعادة ربط Drive'}
+              </button>
+              <button type="button" className="min-h-10 rounded-xl border border-[#a36647] px-3 py-2 text-sm"
+                onClick={() => openAnkiView('settings')}>خيارات الاسترداد</button>
+            </div>
+          </section>
+        )}
         {/* Dismissible Cloud Sync Error Notice (visible across views) */}
         {store.syncError && activeView !== 'sync' && (
           <div
@@ -584,14 +610,16 @@ export default function App() {
         )}
 
         {activeView === 'anki' && (
-          <AnkiView
-            initialSubTab={ankiSubTab}
-            store={anki}
-            lectures={smle.lectures}
-            theme={theme}
-            onToggleTheme={toggleTheme}
-            onJumpToSmle={() => setActiveView('smle')}
-          />
+          <Suspense fallback={<p role="status">جارٍ فتح مراجعة أنكي…</p>}>
+            <AnkiView
+              initialSubTab={ankiSubTab}
+              store={anki}
+              lectures={smle.lectures}
+              theme={theme}
+              onToggleTheme={toggleTheme}
+              onJumpToSmle={() => setActiveView('smle')}
+            />
+          </Suspense>
         )}
 
         {activeView === 'timeline' && (

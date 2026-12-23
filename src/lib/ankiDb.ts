@@ -20,10 +20,16 @@ export type CollectionMeta = Omit<CollectionSnapshot, 'cards' | 'notes' | 'decks
 type CardPreference = { flagged?: boolean; lectureId?: string | null };
 type Progress = { id: string; rating: ReviewEvent['rating']; createdAt: string };
 type Entry<T> = { key: IDBValidKey; value: T };
+type LibraryMedia = { hash: string; mime: string; size: number };
+type StoredMedia = Omit<LocalMedia, 'blob'> & { blob: Blob | ArrayBuffer };
+
+function restoreMedia(file: StoredMedia): LocalMedia {
+  return { ...file, blob: file.blob instanceof Blob ? file.blob : new Blob([file.blob], { type: file.mime }) };
+}
 const entityStores = ['cards', 'notes', 'decks', 'models'] as const;
 const stores = [
   ...entityStores, 'collections', 'settings', 'specialties', 'cardPreferences', 'reviews',
-  'queue', 'progress', 'daily', 'noteEdits', 'media',
+  'queue', 'progress', 'daily', 'noteEdits', 'media', 'libraryMedia', 'libraryBlobs',
 ] as const;
 type Store = typeof stores[number];
 
@@ -34,9 +40,11 @@ const request = <T>(result: IDBRequest<T>) => new Promise<T>((resolve, reject) =
 const range = (profile: string) => IDBKeyRange.bound([profile], [profile, []], false, true);
 
 export function openAnkiDb(name = 'habit-tracker-anki'): Promise<AnkiDb> {
-  const open = indexedDB.open(name, 1);
+  const open = indexedDB.open(name, 2);
   open.onupgradeneeded = () => {
-    for (const store of stores) open.result.createObjectStore(store, { keyPath: 'key' });
+    for (const store of stores) {
+      if (!open.result.objectStoreNames.contains(store)) open.result.createObjectStore(store, { keyPath: 'key' });
+    }
   };
   open.onblocked = () => { /* An existing tab closes on versionchange. */ };
   return request(open).then(db => {
@@ -46,6 +54,7 @@ export function openAnkiDb(name = 'habit-tracker-anki'): Promise<AnkiDb> {
 }
 
 export class AnkiDb {
+  private binaryFallback = false;
   constructor(private db: IDBDatabase) {}
   close() { this.db.close(); }
 
@@ -216,14 +225,46 @@ export class AnkiDb {
     });
   }
 
-  async recordEdit(event: NoteEditEvent, previousEditId: string | null) {
-    await this.run(['notes', 'noteEdits', 'queue'], 'readwrite', async tx => {
+  private async binaryWrite<T>(write: (asBytes: boolean) => Promise<T>) {
+    if (this.binaryFallback) return write(true);
+    try { return await write(false); }
+    catch (failure) {
+      // Some WebKit storage contexts accept structured-cloned binary buffers
+      // but fail while preparing a Blob for the very same transaction.
+      if (!(failure instanceof DOMException) || !['UnknownError', 'AbortError'].includes(failure.name)) throw failure;
+      this.binaryFallback = true;
+      return write(true);
+    }
+  }
+
+  async recordEdit(event: NoteEditEvent, previousEditId: string | null, attachments: LocalMedia[] = []) {
+    return this.binaryWrite(async asBytes => {
+      const files = new Map(await Promise.all(attachments.map(async file => [
+        file.id, { ...file, blob: asBytes ? await file.blob.arrayBuffer() : file.blob } satisfies StoredMedia,
+      ] as const)));
+      return this.saveEdit(event, previousEditId, files);
+    });
+  }
+
+  private async saveEdit(event: NoteEditEvent, previousEditId: string | null, files: ReadonlyMap<string, StoredMedia>) {
+    await this.run(['notes', 'noteEdits', 'queue', 'media'], 'readwrite', async tx => {
       const key = [event.profileId, event.noteId];
       if (await this.get(tx, 'queue', [event.profileId, event.id])) return;
       const old = await this.get<NoteEditEvent>(tx, 'noteEdits', key);
       const note = await this.get<CollectionSnapshot['notes'][number]>(tx, 'notes', key);
       if ((old?.id ?? null) !== previousEditId || note?.mod !== event.baseRevision.note) {
         throw new Error('تغيّرت الملاحظة. أعد فتح محرّر النص.');
+      }
+      for (const ref of event.media_refs) {
+        const mediaKey = [event.profileId, ref.id];
+        const stored = await this.get<StoredMedia>(tx, 'media', mediaKey);
+        const file = stored ?? files.get(ref.id);
+        const bytes = file?.blob instanceof Blob ? file.blob.size : file?.blob.byteLength;
+        if (!file || file.status !== 'local' || file.sha256 !== ref.sha256 || file.name !== ref.name ||
+            file.size !== ref.size || bytes !== ref.size || file.mime !== ref.mime) {
+          throw new Error('ملف وسائط مطلوب مفقود أو غير صالح.');
+        }
+        if (!stored) this.put(tx, 'media', mediaKey, file);
       }
       this.enqueue(tx, event);
       this.put(tx, 'noteEdits', key, event);
@@ -251,12 +292,12 @@ export class AnkiDb {
     });
   }
 
-  async markBackedUp(event: PendingEvent, batchFileId: string) {
+  async markBackedUp(event: PendingEvent, batchFileId: string, mediaFileIds: Record<string, string>) {
     await this.run(['queue'], 'readwrite', async tx => {
       const key = [event.profileId, event.id];
       const row = await this.get<QueuedEvent>(tx, 'queue', key);
       if (!row || row.drive?.batchFileId !== batchFileId) throw new Error('تعذّر التحقق من نسخة Drive.');
-      this.put(tx, 'queue', key, { ...row, status: 'backed-up-awaiting-merge' });
+      this.put(tx, 'queue', key, { ...row, status: 'backed-up-awaiting-merge', drive: { ...row.drive, mediaFileIds } });
     });
   }
 
@@ -279,13 +320,70 @@ export class AnkiDb {
   }
 
   async addMedia(profile: string, media: LocalMedia) {
-    await this.run(['media'], 'readwrite', async tx => {
-      tx.objectStore('media').add({ key: [profile, media.id], value: media });
+    await this.binaryWrite(async asBytes => {
+      const value: StoredMedia = { ...media, blob: asBytes ? await media.blob.arrayBuffer() : media.blob };
+      await this.run(['media'], 'readwrite', async tx => {
+        tx.objectStore('media').add({ key: [profile, media.id], value });
+      });
     });
   }
 
   async getMedia(profile: string, id: string) {
-    return this.run(['media'], 'readonly', tx => this.get<LocalMedia>(tx, 'media', [profile, id]));
+    const file = await this.run(['media'], 'readonly', tx => this.get<StoredMedia>(tx, 'media', [profile, id]));
+    return file && restoreMedia(file);
+  }
+
+  async reserveDriveMedia(root: string, folder: string, sha256: string, proposed: string) {
+    return this.run(['settings'], 'readwrite', async tx => {
+      const key = ['drive-media', root, folder, sha256];
+      const saved = await this.get<string>(tx, 'settings', key);
+      if (saved) return saved;
+      this.put(tx, 'settings', key, proposed);
+      return proposed;
+    });
+  }
+
+  async linkLibraryMedia(profile: string, name: string, hash: string, mime: string, size: number, blob?: Blob) {
+    return this.binaryWrite(async asBytes => {
+      const payload = blob && asBytes ? await blob.arrayBuffer() : blob;
+      return this.run(['libraryMedia', 'libraryBlobs'], 'readwrite', async tx => {
+        const present = await request(tx.objectStore('libraryBlobs').getKey(hash));
+        if (!present && !payload) return false;
+        if (!present) this.put(tx, 'libraryBlobs', hash, payload);
+        this.put(tx, 'libraryMedia', [profile, name], { hash, mime, size } satisfies LibraryMedia);
+        return true;
+      });
+    });
+  }
+
+  async cardMedia(profile: string, name: string) {
+    return this.run(['libraryMedia', 'libraryBlobs', 'media'], 'readonly', async tx => {
+      const hash = /^ht_([0-9a-f]{64})\./.exec(name)?.[1];
+      if (hash) {
+        const pending = await this.get<StoredMedia>(tx, 'media', [profile, hash]);
+        if (pending?.name === name) return restoreMedia(pending).blob;
+      }
+      const cached = await this.get<LibraryMedia>(tx, 'libraryMedia', [profile, name]);
+      if (!cached) return undefined;
+      const blob = await this.get<Blob | ArrayBuffer>(tx, 'libraryBlobs', cached.hash);
+      return blob instanceof Blob ? blob.slice(0, blob.size, cached.mime) :
+        blob && new Blob([blob], { type: cached.mime });
+    });
+  }
+
+  async libraryUsage() {
+    return this.run(['libraryMedia'], 'readonly', async tx => {
+      const entries = await this.entries<LibraryMedia>(tx, 'libraryMedia');
+      const unique = new Map(entries.map(({ value }) => [value.hash, value.size]));
+      return { files: unique.size, bytes: [...unique.values()].reduce((sum, bytes) => sum + bytes, 0) };
+    });
+  }
+
+  async clearLibraryMedia() {
+    await this.run(['libraryMedia', 'libraryBlobs'], 'readwrite', async tx => {
+      tx.objectStore('libraryMedia').clear();
+      tx.objectStore('libraryBlobs').clear();
+    });
   }
 }
 
