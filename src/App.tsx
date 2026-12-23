@@ -309,7 +309,7 @@ export default function App() {
       />
 
       <main className="flex-1 max-w-[1160px] w-full mx-auto px-5 sm:px-8 pb-16">
-        {anki.queue.pending > 0 && (!anki.driveConnected || anki.driveError) && (
+        {!anki.previewMode && anki.queue.pending > 0 && (!anki.driveConnected || anki.driveError) && (
           <section role="status" dir="rtl" data-testid="anki-drive-reconnect"
             className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-[#a36647] bg-[#fff4e4] p-4 text-[#292524]">
             <div>

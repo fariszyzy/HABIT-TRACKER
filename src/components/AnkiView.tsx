@@ -10,6 +10,20 @@ import { prepareAttachment } from '../lib/ankiMedia';
 
 const AnkiIoEditor = lazy(() => import('./AnkiIoEditor').then(m => ({ default: m.AnkiIoEditor })));
 
+const PREVIEW_JUMP_ITEMS = [
+  { cardId: 900001, label: 'AnKing Cloze' },
+  { cardId: 900002, label: 'IO-one by one' },
+  { cardId: 900003, label: 'Native IO' },
+  { cardId: 900004, label: 'AI-MCQ' },
+  { cardId: 900005, label: 'AI-Match' },
+  { cardId: 900006, label: 'كتابة الإجابة' },
+] as const;
+
+const isEmbeddedIframe = () => {
+  try { return window.self !== window.top; }
+  catch { return true; }
+};
+
 const isEditableTarget = (target: EventTarget | null) => {
   if (!(target instanceof Element)) return false;
   if (target.closest('dialog')) return true;
@@ -316,10 +330,10 @@ function BridgeSettings({ store, run }: { store: Store; run: Action }) {
           }} disabled={syncing} />
         </Field>
         <Field label="رمز الجهاز">
-          <input dir="ltr" className={input} type="password" required autoComplete="off" value={token} disabled={syncing}
+          <input dir="ltr" className={input} type="password" required={!store.previewMode} autoComplete="off" value={token} disabled={syncing}
             data-testid="anki-bridge-key-input" onChange={event => setToken(event.target.value)} />
         </Field>
-        <button className={button + ' justify-self-start'} data-testid="anki-test-connection-btn" disabled={syncing || !token.trim()}>اتصال وعرض المجموعات</button>
+        <button className={button + ' justify-self-start'} data-testid="anki-test-connection-btn" disabled={syncing || (!store.previewMode && !token.trim())}>اتصال وعرض المجموعات</button>
       </form>
       {listing && (
         <div className="grid gap-3 border-t border-[#1C1917]/10 pt-4">
@@ -547,25 +561,103 @@ export function AnkiView({ initialSubTab, store, lectures, theme, onToggleTheme,
   const [error, setError] = useState('');
   const [skipped, setSkipped] = useState<Set<number>>(() => new Set());
   const [specialtyDeck, setSpecialtyDeck] = useState('');
+  const [previewCardId, setPreviewCardId] = useState<number>();
+  const [previewConflictId, setPreviewConflictId] = useState<string>();
+  const [previewOpening, setPreviewOpening] = useState(false);
+  const [inIframe] = useState(() => isEmbeddedIframe());
   useEffect(() => setSubTab(initialSubTab), [initialSubTab]);
   useEffect(() => {
-    if (subTab === 'settings' && store.online) void store.prepareDrive();
-  }, [subTab, store.prepareDrive, store.online]);
-  useEffect(() => setSkipped(new Set()), [store.profileId, store.settings.deck, store.settings.subdecks, store.settings.horizon]);
+    if (subTab === 'settings' && store.online && !store.previewMode) void store.prepareDrive();
+  }, [subTab, store.prepareDrive, store.online, store.previewMode]);
+  useEffect(() => {
+    setSkipped(new Set());
+    setPreviewCardId(undefined);
+  }, [store.profileId, store.settings.deck, store.settings.subdecks, store.settings.horizon]);
 
   const run: Action = task => {
     setError('');
     void task().catch(failure => setError(failure instanceof Error ? failure.message : 'تعذّر إتمام العملية.'));
   };
-  const active = store.reviewCards.find(card => !skipped.has(card.cardId));
+  const openPreview = () => {
+    if (previewOpening) return;
+    setPreviewOpening(true);
+    setError('');
+    void store.enterPreviewMode().then(() => {
+      setSkipped(new Set());
+      setPreviewCardId(undefined);
+      setPreviewConflictId(undefined);
+    }).catch(failure => {
+      setError(failure instanceof Error ? failure.message : 'تعذّر فتح وضع المعاينة.');
+    }).finally(() => setPreviewOpening(false));
+  };
+  const closePreview = () => {
+    setPreviewCardId(undefined);
+    setPreviewConflictId(undefined);
+    setSkipped(new Set());
+    store.exitPreviewMode();
+  };
+  const openPreviewConflict = () => {
+    const id = store.triggerPreviewConflict();
+    if (id) setPreviewConflictId(id);
+  };
+  const pinnedPreviewCard = store.previewMode && previewCardId !== undefined
+    ? store.reviewCards.find(card => card.cardId === previewCardId)
+    : undefined;
+  const active = pinnedPreviewCard ?? store.reviewCards.find(card => !skipped.has(card.cardId));
   const deck = store.snapshot.decks.find(item => item.deckName === specialtyDeck);
   const latestReview = store.profileQueue.filter(row => row.event.kind === 'review').at(-1);
   const canUndo = latestReview?.status === 'pending' && !latestReview.submitted && !latestReview.drive;
+  const previewConflictRow = store.previewMode && previewConflictId
+    ? store.profileQueue.find(row => row.event.id === previewConflictId && row.status === 'conflict')
+    : undefined;
+  const showEmptyQuickPill = !store.previewMode && store.profiles.length === 0;
+  const showHeaderQuickPill = !store.previewMode && inIframe;
 
   return (
     <div className="mx-auto max-w-5xl text-[#1C1917] space-y-4" dir="rtl">
+      {store.previewMode && (
+        <aside
+          data-testid="anki-preview-banner"
+          role="region"
+          aria-label="وضع معاينة البطاقات"
+          className="rounded-2xl border border-amber-600/30 bg-amber-50 p-3 text-amber-950 space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm font-semibold">وضع المعاينة — لن تتم مزامنة أي بيانات</p>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" className={button} data-testid="anki-preview-conflict-btn" onClick={openPreviewConflict}>
+                معاينة نافذة التعارض
+              </button>
+              <button type="button" className={primary} data-testid="anki-preview-exit-btn" onClick={closePreview}>
+                الخروج من وضع المعاينة
+              </button>
+            </div>
+          </div>
+          {store.previewNotice && (
+            <p role="status" data-testid="anki-preview-notice" className="rounded-xl bg-white/80 px-3 py-1.5 text-xs font-medium text-amber-900">
+              {store.previewNotice}
+            </p>
+          )}
+        </aside>
+      )}
+      {previewConflictRow && (
+        <ConflictResolver row={previewConflictRow} store={store} close={() => setPreviewConflictId(undefined)} />
+      )}
       <header className="flex flex-wrap items-end justify-between gap-3 px-1">
-        <h1 className="font-display text-2xl font-bold">مراجعة أنكي</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="font-display text-2xl font-bold">مراجعة أنكي</h1>
+          {showHeaderQuickPill && (
+            <button
+              type="button"
+              disabled={previewOpening}
+              data-testid={showEmptyQuickPill ? 'anki-preview-header-btn' : 'anki-preview-quick-btn'}
+              onClick={openPreview}
+              className="inline-flex min-h-8 items-center rounded-full border border-amber-700/25 bg-amber-50/90 px-3 py-1 text-xs font-semibold text-amber-900 cursor-pointer disabled:opacity-50"
+            >
+              تفعيل وضع معاينة البطاقات <bdi dir="ltr" className="ms-1 whitespace-nowrap">(UI Preview Mode)</bdi>
+            </button>
+          )}
+        </div>
         <nav className="flex gap-2" aria-label="أقسام أنكي">
           <button className={subTab === 'review' ? primary : button} data-testid="anki-subtab-review" onClick={() => setSubTab('review')}>المراجعة</button>
           <button className={subTab === 'settings' ? primary : button} data-testid="anki-subtab-settings" onClick={() => setSubTab('settings')}>الإعدادات</button>
@@ -586,6 +678,38 @@ export function AnkiView({ initialSubTab, store, lectures, theme, onToggleTheme,
       </div>}
       {subTab === 'review' ? (
         <>
+          {store.previewMode && (
+            <nav aria-label="التنقل السريع بين أنواع البطاقات" data-testid="anki-preview-jump-bar"
+              className="flex flex-wrap gap-2 rounded-2xl border border-[#1C1917]/10 bg-[#FAF8F4] p-2">
+              {PREVIEW_JUMP_ITEMS.map(item => {
+                const isSelected = active?.cardId === item.cardId;
+                return (
+                  <button
+                    key={item.cardId}
+                    type="button"
+                    data-testid={`anki-preview-jump-${item.cardId}`}
+                    aria-pressed={isSelected}
+                    className={`inline-flex min-h-9 items-center rounded-full border px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                      isSelected
+                        ? 'border-[#292524] bg-[#292524] text-white'
+                        : 'border-[#1C1917]/15 bg-white text-[#1C1917]'
+                    }`}
+                    onClick={() => {
+                      setSkipped(current => {
+                        if (!current.has(item.cardId)) return current;
+                        const next = new Set(current);
+                        next.delete(item.cardId);
+                        return next;
+                      });
+                      setPreviewCardId(item.cardId);
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </nav>
+          )}
           {store.profileId && <section className={panel}>
             <Selection decks={store.snapshot.decks.map(item => item.deckName)} value={store.settings}
               change={changes => run(() => store.updateSettings(changes))} prefix="anki" />
@@ -594,11 +718,27 @@ export function AnkiView({ initialSubTab, store, lectures, theme, onToggleTheme,
           </section>}
           {active ? <ReviewStage key={[store.profileId, active.cardId, active.previousReviewId, active.baseRevision.card, active.baseRevision.note].join('/')}
             card={active} store={store} lectures={lectures} run={run} dark={theme === 'dark'} canUndo={canUndo}
-            skip={() => setSkipped(current => new Set([...current, active.cardId]))} />
+            skip={() => {
+              if (previewCardId === active.cardId) setPreviewCardId(undefined);
+              setSkipped(current => new Set([...current, active.cardId]));
+            }} />
             : <section className={panel}>
               <p>{store.profileId ? 'لا توجد بطاقات متبقية ضمن النطاق المحدد.' : 'نزّل بطاقاتك من الحاسوب لبدء المراجعة دون اتصال.'}</p>
-              <button className={button} onClick={() => setSubTab('settings')}>إعداد التنزيل</button>
-              {skipped.size > 0 && <button className={button + ' ms-2'} onClick={() => setSkipped(new Set())}>عرض البطاقات المتخطّاة</button>}
+              <div className="flex flex-wrap gap-2">
+                <button className={button} onClick={() => setSubTab('settings')}>إعداد التنزيل</button>
+                {skipped.size > 0 && <button className={button} onClick={() => setSkipped(new Set())}>عرض البطاقات المتخطّاة</button>}
+                {showEmptyQuickPill && (
+                  <button
+                    type="button"
+                    disabled={previewOpening}
+                    data-testid="anki-preview-quick-btn"
+                    onClick={openPreview}
+                    className="inline-flex min-h-10 items-center justify-center rounded-full border border-amber-700/25 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-900 cursor-pointer disabled:opacity-50"
+                  >
+                    <span>تفعيل وضع معاينة البطاقات <bdi dir="ltr" className="whitespace-nowrap">(UI Preview Mode)</bdi></span>
+                  </button>
+                )}
+              </div>
             </section>}
           <AnkiDailyCard config={store.config} snapshot={store.snapshot} hideReviewCta
             onStartReview={() => setSubTab('review')} onOpenBridgeSettings={() => setSubTab('settings')}
@@ -607,6 +747,23 @@ export function AnkiView({ initialSubTab, store, lectures, theme, onToggleTheme,
         </>
       ) : (
         <div className="grid items-start gap-4 lg:grid-cols-2">
+          {!store.previewMode && (
+            <section className={panel}>
+              <h2 className="font-display text-lg font-semibold">وضع المعاينة للتصميم</h2>
+              <p className="text-sm text-[#78716C]">
+                استعرض جميع أنواع البطاقات ونوافذ المزامنة ببيانات تجريبية في الذاكرة فقط دون أي اتصال بالحاسوب أو Google Drive.
+              </p>
+              <button
+                type="button"
+                disabled={previewOpening}
+                data-testid="anki-preview-enable-btn"
+                onClick={openPreview}
+                className={primary}
+              >
+                تفعيل وضع معاينة البطاقات (UI Preview Mode)
+              </button>
+            </section>
+          )}
           <BridgeSettings store={store} run={run} />
           {store.profileId && <ConflictQueue key={store.profileId} store={store} />}
           <section className={panel}>
@@ -617,10 +774,11 @@ export function AnkiView({ initialSubTab, store, lectures, theme, onToggleTheme,
                 <button className={primary} disabled={store.driveBusy || !store.queue.pending}
                   onClick={() => run(store.backup)}>{store.driveBusy ? 'جارٍ النسخ…' : 'نسخ الآن'}</button>
                 <button className={button} onClick={store.disconnectDrive}>قطع اتصال Drive</button>
-              </> : <button className={primary} disabled={!store.online || store.driveLoading || store.driveConnecting ||
-                !store.driveReady && !store.driveError}
+              </> : <button className={primary} disabled={!store.previewMode && (!store.online || store.driveLoading || store.driveConnecting ||
+                !store.driveReady && !store.driveError)}
                 onClick={() => run(store.connectDrive)}>
-                {store.driveLoading || store.driveConnecting || store.online && !store.driveReady && !store.driveError ? 'جارٍ الاتصال بـ Drive…' :
+                {store.previewMode ? 'ربط Google Drive' :
+                  store.driveLoading || store.driveConnecting || store.online && !store.driveReady && !store.driveError ? 'جارٍ الاتصال بـ Drive…' :
                   store.driveError && !store.driveReady ? 'إعادة تحميل تسجيل الدخول' : 'ربط Google Drive'}
               </button>}
             </div>
