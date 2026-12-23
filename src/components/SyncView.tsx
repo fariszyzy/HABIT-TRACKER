@@ -1,0 +1,374 @@
+import React, { useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Cloud,
+  CloudUpload,
+  Download,
+  Eraser,
+  FileJson,
+  HardDrive,
+  LogOut,
+  RotateCcw,
+  Upload,
+} from 'lucide-react';
+import { User } from 'firebase/auth';
+import { formatHabitsCount, formatLocalHabitsCount } from '../utils/arabicGrammar';
+import { PWAInstallButton } from './PWAInstallButton';
+
+interface SyncViewProps {
+  user: User | null;
+  todayKey: string;
+  authReady: boolean;
+  cloudLoaded: boolean;
+  cloudHabitCount: number;
+  localHabitCount: number;
+  unsyncedLocalCount: number;
+  isDemoSeedOnly: boolean;
+  syncError: string | null;
+  syncNotice: string | null;
+  isAuthBusy: boolean;
+  isMigrating: boolean;
+  onGoogleSignIn: () => void;
+  onSignOut: () => void;
+  onMergeLocal: () => void;
+  onResetDemo: () => void;
+  onStartFresh: () => void;
+  onExportBackup: () => string;
+  onImportBackup: (rawJson: string) => Promise<string>;
+}
+
+export function SyncView({
+  user,
+  todayKey,
+  authReady,
+  cloudLoaded,
+  cloudHabitCount,
+  localHabitCount,
+  unsyncedLocalCount,
+  isDemoSeedOnly,
+  syncError,
+  syncNotice,
+  isAuthBusy,
+  isMigrating,
+  onGoogleSignIn,
+  onSignOut,
+  onMergeLocal,
+  onResetDemo,
+  onStartFresh,
+  onExportBackup,
+  onImportBackup,
+}: SyncViewProps) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [confirmFresh, setConfirmFresh] = useState(false);
+  const [backupMessage, setBackupMessage] = useState<string | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
+  const [isImporting, setIsImporting] = useState(false);
+
+  const handleDownloadBackup = () => {
+    setBackupError(null);
+    try {
+      const json = onExportBackup();
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `iqa-backup-${todayKey}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setBackupMessage('تم تنزيل ملف النسخة الاحتياطية (JSON) على جهازك بنجاح.');
+    } catch {
+      setBackupError('تعذّر تصدير النسخة الاحتياطية. حاول مرة أخرى.');
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setBackupError(null);
+    setBackupMessage(null);
+    setIsImporting(true);
+    try {
+      const text = await file.text();
+      const resultMsg = await onImportBackup(text);
+      setBackupMessage(resultMsg);
+    } catch (err) {
+      setBackupError(
+        err instanceof Error
+          ? err.message
+          : 'ملف النسخة الاحتياطية غير صالح أو تالف.'
+      );
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
+  return (
+    <div className="py-8 sm:py-10 max-w-2xl space-y-6">
+      <div className="space-y-2">
+        <h1 className="font-display text-3xl sm:text-[38px] font-bold text-[#1C1917]">
+          المزامنة والبيانات
+        </h1>
+        <p className="text-sm text-[#78716C] leading-relaxed">
+          تُحفظ عاداتك وملاحظاتك تلقائياً على هذا الجهاز، وعند تسجيل الدخول بحساب Google تُنقل
+          عاداتك المحلية تلقائياً إلى حسابك السحابي وتبقى متزامنة عبر جميع أجهزتك.
+        </p>
+      </div>
+
+      {syncNotice && (
+        <div
+          role="status"
+          className="rounded-2xl bg-[#ECF8F3] border border-[#0F8A5F]/20 px-4 py-3 text-sm text-[#0B6F4C] flex items-center gap-2"
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{syncNotice}</span>
+        </div>
+      )}
+
+      {syncError && (
+        <div
+          role="alert"
+          className="rounded-2xl bg-[#FDF0EE] border border-[#E0432C]/25 px-4 py-3 text-sm text-[#A82A18]"
+        >
+          {syncError}
+        </div>
+      )}
+
+      {/* Cloud Sync / Local Account Card */}
+      {!authReady ? (
+        <div className="card-editorial rounded-2xl p-6 text-sm text-[#78716C]">
+          جاري التحقق من حالة الحساب...
+        </div>
+      ) : user ? (
+        <div className="card-editorial rounded-2xl p-6 space-y-5">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              <div className="w-12 h-12 rounded-xl bg-[#ECF8F3] text-[#0F8A5F] flex items-center justify-center shrink-0">
+                <Cloud className="w-6 h-6" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-bold text-[#1C1917]">
+                  {user.displayName || 'مستخدم إيقاع'}
+                </h2>
+                <p className="text-xs text-[#78716C] mt-0.5">{user.email}</p>
+              </div>
+            </div>
+
+            <span className="text-xs font-semibold text-[#0F8A5F]">المزامنة مفعّلة</span>
+          </div>
+
+          <div className="border-t border-[#1C1917]/[0.06] pt-4 text-sm text-[#57534E] flex items-center justify-between">
+            <span>العادات المحفوظة سحابياً</span>
+            <span className="font-mono font-semibold text-[#1C1917] tabular-nums">
+              {cloudLoaded ? formatHabitsCount(cloudHabitCount) : '...'}
+            </span>
+          </div>
+
+          {cloudLoaded && unsyncedLocalCount > 0 && (
+            <div className="rounded-xl bg-[#F6F3EE] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs text-[#57534E] leading-relaxed">
+                لديك{' '}
+                <strong className="text-[#1C1917]">
+                  {formatLocalHabitsCount(unsyncedLocalCount)}
+                </strong>{' '}
+                غير مدمجة بعد في حسابك السحابي. يمكنك دمجها مع سجلاتها وملاحظاتها بضغطة واحدة.
+              </div>
+              <button
+                type="button"
+                disabled={isMigrating}
+                onClick={onMergeLocal}
+                className="h-10 px-4 rounded-full bg-[#1C1917] text-white text-xs font-semibold inline-flex items-center gap-2 hover:bg-[#292524] transition-colors shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                <CloudUpload className="w-4 h-4" />
+                <span>{isMigrating ? 'جاري الدمج...' : 'دمج العادات المحلية مع السحابة'}</span>
+              </button>
+            </div>
+          )}
+
+          <div className="pt-2">
+            <button
+              type="button"
+              disabled={isAuthBusy}
+              onClick={onSignOut}
+              className="h-10 px-4 rounded-xl border border-[#1C1917]/12 text-xs font-medium text-[#57534E] hover:text-[#1C1917] hover:border-[#1C1917]/25 inline-flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>تسجيل الخروج</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="card-editorial rounded-2xl p-6 space-y-5">
+          <div className="flex items-start gap-3.5">
+            <div className="w-12 h-12 rounded-xl bg-[#EFE9DF] text-[#8A6D4F] flex items-center justify-center shrink-0">
+              <HardDrive className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="font-display text-base font-bold text-[#1C1917]">
+                الوضع المحلي النشط
+              </h2>
+              <p className="text-xs text-[#78716C] mt-1 leading-relaxed">
+                {localHabitCount > 0 ? (
+                  <>
+                    لديك حالياً{' '}
+                    <strong className="text-[#1C1917]">
+                      {formatLocalHabitsCount(localHabitCount)}
+                    </strong>{' '}
+                    محفوظة في هذا المتصفح. عند تسجيل الدخول بحساب Google سيتم نقلها وملاحظاتها
+                    تلقائياً إلى السحابة دون فقدان أي بيانات.
+                  </>
+                ) : (
+                  'صفحتك المحلية فارغة حالياً وجاهزة لبناء عاداتك الخاصة أو تسجيل الدخول للمزامنة.'
+                )}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            <button
+              type="button"
+              disabled={isAuthBusy || isMigrating}
+              onClick={onGoogleSignIn}
+              className="h-11 px-5 rounded-full bg-[#1C1917] text-white text-sm font-semibold inline-flex items-center gap-2.5 hover:bg-[#292524] transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <Cloud className="w-4 h-4" />
+              <span>
+                {isMigrating
+                  ? 'جاري نقل عاداتك...'
+                  : isAuthBusy
+                    ? 'جاري الاتصال...'
+                    : 'المتابعة بحساب Google'}
+              </span>
+            </button>
+
+            {localHabitCount > 0 && !confirmFresh && (
+              <button
+                type="button"
+                onClick={() => setConfirmFresh(true)}
+                className="h-11 px-4 rounded-full border border-[#1C1917]/12 text-xs font-medium text-[#57534E] hover:text-[#1C1917] hover:border-[#1C1917]/25 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Eraser className="w-3.5 h-3.5" />
+                <span>بدء صفحة بيضاء</span>
+              </button>
+            )}
+
+            {!isDemoSeedOnly && (
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmFresh(false);
+                  onResetDemo();
+                }}
+                className="h-11 px-4 rounded-full border border-[#1C1917]/12 text-xs font-medium text-[#57534E] hover:text-[#1C1917] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>استعادة الأمثلة التجريبية</span>
+              </button>
+            )}
+          </div>
+
+          {confirmFresh && (
+            <div className="rounded-xl bg-[#FDF0EE] border border-[#E0432C]/20 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-xs text-[#9A2515] leading-relaxed">
+                سيتم مسح جميع العادات والسجلات المحلية للبدء بصفحة بيضاء. يمكنك تصدير نسخة احتياطية
+                أولاً إن أردت.
+              </p>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onStartFresh();
+                    setConfirmFresh(false);
+                  }}
+                  className="h-8 px-3.5 rounded-full bg-[#E0432C] text-white text-xs font-semibold hover:bg-[#C63621] transition-colors cursor-pointer"
+                >
+                  تأكيد المسح
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmFresh(false)}
+                  className="h-8 px-3 rounded-full bg-white text-xs font-medium text-[#57534E] hover:text-[#1C1917] border border-[#1C1917]/10 transition-colors cursor-pointer"
+                >
+                  إلغاء
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* PWA Install Card */}
+      <PWAInstallButton variant="card" />
+
+      {/* JSON Backup Export & Import Card */}
+      <div className="card-editorial rounded-2xl p-6 space-y-4">
+        <div className="flex items-start gap-3.5">
+          <div className="w-11 h-11 rounded-xl bg-[#F6F3EE] text-[#8A6D4F] flex items-center justify-center shrink-0">
+            <FileJson className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="font-display text-base font-bold text-[#1C1917]">
+              النسخ الاحتياطي ونقل البيانات
+            </h2>
+            <p className="text-xs text-[#78716C] mt-1 leading-relaxed">
+              صدّر جميع عاداتك وسجلات الإنجاز وأيام العذر وملاحظاتك في ملف JSON واحد، أو استعدها
+              في أي وقت على أي جهاز.
+            </p>
+          </div>
+        </div>
+
+        {backupMessage && (
+          <div
+            role="status"
+            className="rounded-xl bg-[#ECF8F3] border border-[#0F8A5F]/20 px-3.5 py-2.5 text-xs text-[#0B6F4C] flex items-center gap-2"
+          >
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            <span>{backupMessage}</span>
+          </div>
+        )}
+
+        {backupError && (
+          <div
+            role="alert"
+            className="rounded-xl bg-[#FDF0EE] border border-[#E0432C]/25 px-3.5 py-2.5 text-xs text-[#A82A18]"
+          >
+            {backupError}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+          <button
+            type="button"
+            onClick={handleDownloadBackup}
+            className="h-10 px-4 rounded-full bg-[#1C1917] text-white text-xs font-semibold inline-flex items-center gap-2 hover:bg-[#292524] transition-colors cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>تصدير نسخة احتياطية (JSON)</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isImporting}
+            onClick={() => fileInputRef.current?.click()}
+            className="h-10 px-4 rounded-full border border-[#1C1917]/15 bg-white text-[#1C1917] text-xs font-medium inline-flex items-center gap-2 hover:bg-[#F6F3EE] transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>{isImporting ? 'جاري الاستيراد...' : 'استيراد نسخة JSON'}</span>
+          </button>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleFileChange}
+            className="hidden"
+            aria-label="اختيار ملف نسخة احتياطية JSON"
+          />
+        </div>
+      </div>
+    </div>
+  );
+}

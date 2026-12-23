@@ -1,0 +1,351 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private profile document for an authenticated habit tracker user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "User display name."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": ["ownerId", "displayName", "createdAt", "updatedAt"]
+    },
+    "Habit": {
+      "title": "Habit",
+      "description": "A daily or non-daily habit to build or quit with custom vector icon and duration.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "habitType": {
+          "type": "string",
+          "enum": ["build", "quit"]
+        },
+        "icon": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9\\-]+$"
+        },
+        "color": {
+          "type": "string",
+          "maxLength": 7,
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "cadenceType": {
+          "type": "string",
+          "enum": ["daily", "every_other_day", "specific_days", "every_n_days"]
+        },
+        "everyOtherOffset": {
+          "type": "integer",
+          "enum": [0, 1]
+        },
+        "weekdays": {
+          "type": "array",
+          "description": "Days of week (0=Sunday..6=Saturday), max 7 items."
+        },
+        "intervalDays": {
+          "type": "integer",
+          "description": "Repeat interval in days (2..30) for every_n_days cadence."
+        },
+        "durationType": {
+          "type": "string",
+          "enum": ["infinite", "week", "month", "custom"]
+        },
+        "startDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "endDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$"
+        },
+        "reminderTime": {
+          "type": "string",
+          "maxLength": 5,
+          "pattern": "^(|([01][0-9]|2[0-3]):[0-5][0-9])$",
+          "description": "Optional daily reminder time in HH:MM format."
+        },
+        "archived": {
+          "type": "boolean"
+        },
+        "order": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "note",
+        "habitType",
+        "icon",
+        "color",
+        "cadenceType",
+        "everyOtherOffset",
+        "weekdays",
+        "intervalDays",
+        "durationType",
+        "startDate",
+        "endDate",
+        "archived",
+        "order",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HabitLog": {
+      "title": "HabitLog",
+      "description": "Completion and daily update note record for a single habit on a specific calendar day.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "habitId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "excused": {
+          "type": "boolean",
+          "description": "True when the day is marked as an excused freeze/rest day."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "habitId", "dateKey", "completed", "note", "createdAt", "updatedAt"]
+    },
+    "DayNote": {
+      "title": "DayNote",
+      "description": "Daily journal note summarizing what happened on a given calendar day.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "dateKey", "content", "createdAt", "updatedAt"]
+    },
+    "SmleLecture": {
+      "title": "SmleLecture",
+      "description": "A medical lecture or SMLE topic scheduled via FSRS long-term spaced retrieval.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "specialty": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "highYieldNotes": {
+          "type": "string",
+          "maxLength": 3000
+        },
+        "resourceLink": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "fsrs": {
+          "type": "object",
+          "description": "FSRS-4.5/5 scheduling state (due, stability, difficulty, elapsed_days, scheduled_days, reps, lapses, state, last_review)."
+        },
+        "reviewHistory": {
+          "type": "array",
+          "description": "Chronological active recall history entries (max 100 entries)."
+        },
+        "createdAtKey": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "specialty",
+        "highYieldNotes",
+        "resourceLink",
+        "fsrs",
+        "reviewHistory",
+        "createdAtKey",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SmleSettings": {
+      "title": "SmleSettings",
+      "description": "Per-user SMLE spaced retrieval preferences (daily goal, exam date, desired retention, max interval, linked habit ID).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dailyLectureGoal": {
+          "type": "integer",
+          "description": "Target lectures retrieved per day (1..20)."
+        },
+        "examDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "desiredRetention": {
+          "type": "number",
+          "description": "FSRS target retention probability (0.70..0.97, default 0.85)."
+        },
+        "maxInterval": {
+          "type": "integer",
+          "description": "Maximum interval in days (30..365, default 180)."
+        },
+        "linkedHabitId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "dailyLectureGoal",
+        "examDate",
+        "desiredRetention",
+        "maxInterval",
+        "linkedHabitId",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile anchor document."
+    },
+    "/users/{userId}/habits/{habitId}": {
+      "schema": { "$ref": "#/entities/Habit" },
+      "description": "Habits owned by the user."
+    },
+    "/users/{userId}/logs/{logId}": {
+      "schema": { "$ref": "#/entities/HabitLog" },
+      "description": "Daily completion and update note logs owned by the user, keyed by habitId_YYYY-MM-DD."
+    },
+    "/users/{userId}/dayNotes/{dateKey}": {
+      "schema": { "$ref": "#/entities/DayNote" },
+      "description": "General daily journal notes keyed by YYYY-MM-DD."
+    },
+    "/users/{userId}/smleLectures/{lectureId}": {
+      "schema": { "$ref": "#/entities/SmleLecture" },
+      "description": "SMLE spaced retrieval lectures and FSRS review schedules owned by the user."
+    },
+    "/users/{userId}/smleSettings/config": {
+      "schema": { "$ref": "#/entities/SmleSettings" },
+      "description": "Singleton SMLE spaced retrieval settings document owned by the user."
+    }
+  }
+}

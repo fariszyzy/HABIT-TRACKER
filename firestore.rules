@@ -1,0 +1,421 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Hardened Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidDateKey(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidOptionalDateKey(val) {
+      return val is string && (val == '' || (val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')));
+    }
+
+    // Pillar 2: Validation Blueprints (Synced with firebase-blueprint.json)
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'displayName', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHabit(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'note', 'habitType', 'icon', 'color', 'cadenceType',
+          'everyOtherOffset', 'weekdays', 'intervalDays',
+          'durationType', 'startDate', 'endDate', 'archived',
+          'order', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'note', 'habitType', 'icon', 'color', 'cadenceType',
+          'everyOtherOffset', 'weekdays', 'intervalDays',
+          'durationType', 'startDate', 'endDate', 'reminderTime', 'archived',
+          'order', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 80
+        && data.note is string
+        && data.note.size() <= 200
+        && data.habitType is string
+        && data.habitType in ['build', 'quit']
+        && data.icon is string
+        && data.icon.size() >= 1
+        && data.icon.size() <= 40
+        && data.icon.matches('^[a-z0-9\\-]+$')
+        && data.color is string
+        && data.color.size() == 7
+        && data.color.matches('^#[0-9A-Fa-f]{6}$')
+        && data.cadenceType is string
+        && data.cadenceType in ['daily', 'every_other_day', 'specific_days', 'every_n_days']
+        && data.everyOtherOffset is int
+        && data.everyOtherOffset in [0, 1]
+        && data.weekdays is list
+        && data.weekdays.size() <= 7
+        && (data.weekdays.size() == 0 || data.weekdays[0] is int)
+        && data.weekdays.hasOnly([0, 1, 2, 3, 4, 5, 6])
+        && data.intervalDays is int
+        && data.intervalDays >= 2
+        && data.intervalDays <= 30
+        && data.durationType is string
+        && data.durationType in ['infinite', 'week', 'month', 'custom']
+        && isValidDateKey(data.startDate)
+        && isValidOptionalDateKey(data.endDate)
+        && (!('reminderTime' in data) || (
+          data.reminderTime is string
+          && data.reminderTime.size() <= 5
+          && (data.reminderTime == '' || data.reminderTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$'))
+        ))
+        && data.archived is bool
+        && data.order is int
+        && data.order >= 0
+        && data.order <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHabitLog(data, userId, logId) {
+      return data.keys().hasAll(['ownerId', 'habitId', 'dateKey', 'completed', 'note', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'habitId', 'dateKey', 'completed', 'excused', 'note', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && isValidId(data.habitId)
+        && isValidDateKey(data.dateKey)
+        && logId == data.habitId + '_' + data.dateKey
+        && data.completed is bool
+        && (!('excused' in data) || data.excused is bool)
+        && data.note is string
+        && data.note.size() <= 240
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDayNote(data, userId, dateKey) {
+      return data.keys().hasAll(['ownerId', 'dateKey', 'content', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'dateKey', 'content', 'createdAt', 'updatedAt'])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && isValidDateKey(data.dateKey)
+        && data.dateKey == dateKey
+        && data.content is string
+        && data.content.size() <= 600
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSmleFsrs(fsrs) {
+      return fsrs is map
+        && fsrs.keys().hasAll([
+          'due', 'stability', 'difficulty', 'elapsed_days',
+          'scheduled_days', 'reps', 'lapses', 'state', 'last_review'
+        ])
+        && fsrs.keys().hasOnly([
+          'due', 'stability', 'difficulty', 'elapsed_days',
+          'scheduled_days', 'reps', 'lapses', 'state', 'last_review'
+        ])
+        && isValidDateKey(fsrs.due)
+        && fsrs.stability is number
+        && fsrs.stability >= 0
+        && fsrs.stability <= 5000
+        && fsrs.difficulty is number
+        && fsrs.difficulty >= 0
+        && fsrs.difficulty <= 10
+        && fsrs.elapsed_days is int
+        && fsrs.elapsed_days >= 0
+        && fsrs.elapsed_days <= 5000
+        && fsrs.scheduled_days is int
+        && fsrs.scheduled_days >= 0
+        && fsrs.scheduled_days <= 3650
+        && fsrs.reps is int
+        && fsrs.reps >= 0
+        && fsrs.reps <= 10000
+        && fsrs.lapses is int
+        && fsrs.lapses >= 0
+        && fsrs.lapses <= 10000
+        && fsrs.state is string
+        && fsrs.state in ['new', 'learning', 'review', 'relearning']
+        && isValidOptionalDateKey(fsrs.last_review);
+    }
+
+    function isValidSmleLecture(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'specialty', 'highYieldNotes', 'resourceLink',
+          'fsrs', 'reviewHistory', 'createdAtKey', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'specialty', 'highYieldNotes', 'resourceLink',
+          'fsrs', 'reviewHistory', 'createdAtKey', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 120
+        && data.specialty is string
+        && data.specialty.size() >= 1
+        && data.specialty.size() <= 40
+        && data.highYieldNotes is string
+        && data.highYieldNotes.size() <= 3000
+        && data.resourceLink is string
+        && data.resourceLink.size() <= 500
+        && isValidSmleFsrs(data.fsrs)
+        && data.reviewHistory is list
+        && data.reviewHistory.size() <= 100
+        && (data.reviewHistory.size() == 0 || (
+          data.reviewHistory[0] is map
+          && data.reviewHistory[0].keys().hasAll(['date', 'rating', 'mode'])
+          && isValidDateKey(data.reviewHistory[0].date)
+          && data.reviewHistory[0].rating in [1, 2, 3, 4]
+          && data.reviewHistory[0].mode in ['blurt', 'qbank']
+        ))
+        && isValidDateKey(data.createdAtKey)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSmleSettings(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'dailyLectureGoal', 'examDate',
+          'desiredRetention', 'maxInterval', 'linkedHabitId',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'dailyLectureGoal', 'examDate',
+          'desiredRetention', 'maxInterval', 'linkedHabitId',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.ownerId)
+        && data.dailyLectureGoal is int
+        && data.dailyLectureGoal >= 1
+        && data.dailyLectureGoal <= 20
+        && isValidDateKey(data.examDate)
+        && data.desiredRetention is number
+        && data.desiredRetention >= 0.7
+        && data.desiredRetention <= 0.97
+        && data.maxInterval is int
+        && data.maxInterval >= 30
+        && data.maxInterval <= 365
+        && data.linkedHabitId is string
+        && (data.linkedHabitId == '' || isValidId(data.linkedHabitId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Collection 1: Owner-only User Profiles
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
+
+      // Collection 2: Habits
+      match /habits/{habitId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(habitId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(habitId)
+          && isValidHabit(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(habitId)
+          && isValidHabit(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action 1: Edit habit definition or order
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'note', 'habitType', 'icon', 'color', 'cadenceType', 'everyOtherOffset',
+              'weekdays', 'intervalDays', 'durationType', 'startDate',
+              'endDate', 'reminderTime', 'order', 'updatedAt'
+            ]) ||
+            // Action 2: Archive or unarchive habit
+            incoming().diff(existing()).affectedKeys().hasOnly(['archived', 'updatedAt'])
+          );
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(habitId);
+      }
+
+      // Collection 3: Habit Completion, Freeze & Daily Note Logs
+      match /logs/{logId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(logId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && isValidHabitLog(incoming(), userId, logId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId)/habits/$(incoming().habitId));
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && isValidHabitLog(incoming(), userId, logId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().habitId == existing().habitId
+          && incoming().dateKey == existing().dateKey
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'excused', 'note', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(logId);
+      }
+
+      // Collection 4: Daily Journal Notes
+      match /dayNotes/{dateKey} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidDateKey(dateKey);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidDateKey(dateKey)
+          && isValidDayNote(incoming(), userId, dateKey)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidDateKey(dateKey)
+          && isValidDayNote(incoming(), userId, dateKey)
+          && incoming().ownerId == existing().ownerId
+          && incoming().dateKey == existing().dateKey
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt']);
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidDateKey(dateKey);
+      }
+
+      // Collection 5: SMLE Spaced Retrieval Lectures
+      match /smleLectures/{lectureId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(lectureId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(lectureId)
+          && isValidSmleLecture(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && isValidId(lectureId)
+          && isValidSmleLecture(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().createdAtKey == existing().createdAtKey
+          && incoming().updatedAt == request.time
+          && (
+            // Action 1: Edit lecture metadata and reference notes
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'specialty', 'highYieldNotes', 'resourceLink', 'updatedAt'
+            ]) ||
+            // Action 2: Record FSRS active retrieval review
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fsrs', 'reviewHistory', 'updatedAt'
+            ]) ||
+            // Action 3: Reset FSRS schedule
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fsrs', 'updatedAt'
+            ])
+          );
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(lectureId);
+      }
+
+      // Collection 6: SMLE Spaced Retrieval Settings (Singleton 'config')
+      match /smleSettings/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && docId == 'config';
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && docId == 'config'
+          && isValidSmleSettings(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isVerifiedUser()
+          && isOwner(userId)
+          && isValidId(userId)
+          && docId == 'config'
+          && isValidSmleSettings(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'dailyLectureGoal', 'examDate', 'desiredRetention', 'maxInterval', 'linkedHabitId', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && docId == 'config';
+      }
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "إيقاع — متتبع العادات",
+  "description": "تطبيق ذكي لمتابعة العادات اليومية وغير اليومية وحساب نسبة الالتزام من الأسبوع المنقضي فقط مع عادات مؤقتة ومشاريع مستقبلية.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
