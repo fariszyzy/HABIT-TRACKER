@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { useAnkiStore } from '../hooks/useAnkiStore';
 import { DEFAULT_PROFILE_SETTINGS, type ProfileSettings } from '../lib/ankiDb';
 import { formatLastSyncedArabic } from '../lib/ankiCloze';
-import type { AnkiEase, AnkiReviewCard, LocalMedia, ReviewHorizon } from '../types/anki';
+import type { AnkiEase, AnkiReviewCard, LocalMedia, QueuedEvent, ReviewHorizon } from '../types/anki';
 import type { LectureTopic } from '../types/smle';
 import { AnkiDailyCard } from './AnkiDailyCard';
 import { AnkiRichCard } from './AnkiRichCard';
@@ -282,12 +282,130 @@ function BridgeSettings({ store, run }: { store: Store; run: Action }) {
       <div className="flex flex-wrap gap-2">
         <button type="button" className={button} disabled={syncing || !store.mediaUsage.files}
           onClick={() => run(store.clearLibraryMedia)}>إخلاء وسائط مكتبة الحاسوب</button>
-        <button type="button" className={button} disabled={syncing || !listing || !store.profileId}
-          onClick={() => run(store.stagePcMedia)}>إرسال الصور المرفقة إلى الحاسوب</button>
+        {listing?.syncWriteEnabled && <button type="button" className={primary} data-testid="anki-sync-changes"
+          disabled={syncing || listing.profileId !== store.profileId || listing.collectionId !== store.collectionId}
+          onClick={() => run(store.syncChanges)}>مزامنة التغييرات مع الحاسوب</button>}
       </div>
-      <p className="text-sm">تعديلات البطاقات والمراجعات تبقى في قائمة الانتظار حتى تتاح المزامنة مع أنكي.</p>
+      {listing && !listing.syncWriteEnabled && <p className="text-sm">اتصال الحاسوب للقراءة فقط. يمكنك نسخ التغييرات إلى Drive أو تصديرها.</p>}
     </section>
   );
+}
+
+const conflictLabels: Record<string, string> = {
+  overlapping_fields: 'تعديلان على الحقل نفسه',
+  intervening_review_or_schedule: 'تغيّر موعد البطاقة أو تمت مراجعتها على جهاز آخر',
+  intervening_note_edit: 'تغيّر نص البطاقة على جهاز آخر',
+  note_deleted: 'حُذفت الملاحظة على الحاسوب',
+  card_deleted_or_moved: 'حُذفت البطاقة أو نُقلت',
+  previous_review_unresolved: 'المراجعة السابقة تحتاج إلى حل',
+};
+
+function ConflictResolver({ row, store, close }: { row: QueuedEvent; store: Store; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const fields = row.conflict?.details?.fields;
+  const [chosen, setChosen] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+
+  async function resolve(useOffline?: string[]) {
+    setSaving(true);
+    setError('');
+    try {
+      await store.resolveConflict(row, useOffline);
+      close();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : 'تعذّر حفظ الحل.');
+    } finally { setSaving(false); }
+  }
+
+  const nonInterleaved = row.event.kind === 'note-edit' && fields ? Object.keys(row.event.fields)
+    .filter(name => !(name in fields) && row.event.kind === 'note-edit' && row.event.fields[name] !== row.event.baseFields?.[name]) : [];
+  return <dialog ref={dialog} onCancel={event => { event.preventDefault(); if (!saving) close(); }}
+    aria-labelledby="anki-conflict-title" data-testid="anki-conflict-resolver"
+    className="m-auto max-h-[85vh] w-[calc(100%-2rem)] max-w-xl overflow-auto rounded-2xl bg-[#FAF8F4] p-4 text-[#1C1917] backdrop:bg-black/50">
+    <div className="space-y-4">
+      <h3 id="anki-conflict-title" className="font-display text-lg font-bold">
+        {conflictLabels[row.conflict?.reason ?? ''] ?? 'تغيير يحتاج إلى مراجعة'}
+      </h3>
+      {fields ? Object.entries(fields).map(([name, values]) => <fieldset className="grid min-w-0 gap-2 rounded-xl border p-3" key={name}>
+        <legend className="px-1 font-semibold" dir="auto">{name}</legend>
+        <dl className="space-y-2 break-words text-sm">
+          <dt>نسخة الحاسوب</dt><dd className="whitespace-pre-wrap rounded bg-white p-2 [overflow-wrap:anywhere]" dir="auto">{values.pc}</dd>
+          <dt>التعديل المحلي</dt><dd className="whitespace-pre-wrap rounded bg-white p-2 [overflow-wrap:anywhere]" dir="auto">{values.offline}</dd>
+        </dl>
+        <label className="flex gap-2 text-sm"><input type="checkbox" disabled={saving} checked={chosen.includes(name)}
+          onChange={event => setChosen(items => event.target.checked ? [...items, name] : items.filter(item => item !== name))} />
+          اختيار التعديل المحلي لهذا الحقل</label>
+      </fieldset>) : <p className="text-sm">احتفظ بنسخة الحاسوب. يتوفر التغيير المحلي في ملف التصدير.</p>}
+      {error && <p role="alert" className="text-sm">{error}</p>}
+      <div className="flex flex-wrap gap-2">
+        {fields && <button className={primary} disabled={saving || !chosen.length && !nonInterleaved.length}
+          data-testid="anki-conflict-apply" onClick={() => void resolve([...chosen, ...nonInterleaved])}>حفظ الاختيارات للمزامنة</button>}
+        <button className={button} disabled={saving} data-testid="anki-conflict-keep-pc" onClick={() => void resolve()}>الاحتفاظ بنسخة الحاسوب</button>
+        <button className={button} disabled={saving} onClick={close}>إغلاق</button>
+      </div>
+    </div>
+  </dialog>;
+}
+
+function ConflictQueue({ store }: { store: Store }) {
+  const [active, setActive] = useState<string>();
+  const opener = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const pending = store.profileQueue.filter(row => row.status === 'conflict');
+  const next = pending.find(row => row.event.id === active);
+  return <section className={panel} data-testid="anki-conflict-queue">
+    <h2 tabIndex={-1} ref={heading} className="font-display text-lg font-semibold">تعارضات المزامنة ({pending.length})</h2>
+    {pending.length === 0 && <p className="text-sm">لا توجد تعارضات تنتظر الحل.</p>}
+    {pending.map(row => <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2" key={row.event.id}>
+      <p className="text-sm">{conflictLabels[row.conflict?.reason ?? ''] ?? 'تغيير يحتاج إلى مراجعة'}</p>
+      <button className={button} onClick={event => { opener.current = event.currentTarget; setActive(row.event.id); }}>عرض التعارض</button>
+    </div>)}
+    {next && <ConflictResolver row={next} store={store} close={() => {
+      setActive(undefined);
+      requestAnimationFrame(() => { (opener.current?.isConnected ? opener.current : heading.current)?.focus(); });
+    }} />}
+  </section>;
+}
+
+function NewNote({ store, run }: { store: Store; run: Action }) {
+  const [modelId, setModelId] = useState(() => store.newNoteModels[0]?.id);
+  const [deckId, setDeckId] = useState(() => store.noteDecks[0]?.id);
+  const [saved, setSaved] = useState(false);
+  const model = store.newNoteModels.find(available => available.id === modelId);
+  return <details className={panel}>
+    <summary className="cursor-pointer font-display text-lg font-semibold">إضافة ملاحظة</summary>
+    <form className="grid gap-3" data-testid="anki-new-note" onSubmit={event => {
+      event.preventDefault();
+      if (!model || !deckId) return;
+      const form = event.currentTarget;
+      const data = new FormData(form);
+      setSaved(false);
+      run(async () => {
+        await store.createNote(model.id, deckId, Object.fromEntries(model.fields.map(name => [name, String(data.get(name) ?? '')])));
+        form.reset();
+        setSaved(true);
+      });
+    }}>
+      <Field label="المجموعة"><select className={input} value={deckId} onChange={event => setDeckId(Number(event.target.value))}>
+        {store.noteDecks.map(deck => <option key={deck.id} value={deck.id}>{deck.name}</option>)}
+      </select></Field>
+      <Field label="القالب"><select className={input} value={modelId} onChange={event => setModelId(Number(event.target.value))}>
+        {store.newNoteModels.map(type => <option key={type.id} value={type.id}>{type.name}</option>)}
+      </select></Field>
+      {model?.fields.map((name, index) => <Field label={name} key={model.id + name}>
+        <textarea name={name} dir="auto" className={input} rows={3} required={index === 0} />
+      </Field>)}
+      {model?.name === 'Cloze' && <p className="text-sm">استخدم <bdi dir="ltr">{'{{c1::النص المخفي}}'}</bdi> لإخفاء جزء من النص.</p>}
+      <button className={primary + ' justify-self-start'}>إضافة إلى قائمة المزامنة</button>
+      {saved && <p role="status" className="text-sm">تم حفظ الملاحظة محلياً. تظهر بطاقاتها بعد المزامنة.</p>}
+    </form>
+  </details>;
 }
 
 export function AnkiView({ initialSubTab, store, lectures, theme, onToggleTheme, onJumpToSmle }: Props) {
@@ -307,6 +425,8 @@ export function AnkiView({ initialSubTab, store, lectures, theme, onToggleTheme,
   };
   const active = store.reviewCards.find(card => !skipped.has(card.cardId));
   const deck = store.snapshot.decks.find(item => item.deckName === specialtyDeck);
+  const latestReview = store.profileQueue.filter(row => row.event.kind === 'review').at(-1);
+  const canUndo = latestReview?.status === 'pending' && !latestReview.submitted && !latestReview.drive;
 
   return (
     <div className="mx-auto max-w-5xl text-[#1C1917] space-y-4" dir="rtl">
@@ -336,6 +456,7 @@ export function AnkiView({ initialSubTab, store, lectures, theme, onToggleTheme,
             <Selection decks={store.snapshot.decks.map(item => item.deckName)} value={store.settings}
               change={changes => run(() => store.updateSettings(changes))} prefix="anki" />
             <p className="text-sm text-[#78716C]">البطاقات المتبقية {store.reviewCards.length - skipped.size > 0 ? store.reviewCards.length - skipped.size : 0}</p>
+            {canUndo && <button className={button} data-testid="anki-undo-review" onClick={() => run(store.undoReview)}>التراجع عن آخر تقييم</button>}
           </section>}
           {active ? <ReviewStage key={[store.profileId, active.cardId, active.previousReviewId, active.baseRevision.card, active.baseRevision.note].join('/')}
             card={active} store={store} lectures={lectures} run={run} dark={theme === 'dark'}
@@ -348,10 +469,12 @@ export function AnkiView({ initialSubTab, store, lectures, theme, onToggleTheme,
           <AnkiDailyCard config={store.config} snapshot={store.snapshot} hideReviewCta
             onStartReview={() => setSubTab('review')} onOpenBridgeSettings={() => setSubTab('settings')}
             onSyncNow={() => store.listing ? run(() => store.syncWithAnkiDesktop()) : setSubTab('settings')} />
+          {store.collectionId && store.newNoteModels.length > 0 && <NewNote key={store.profileId} store={store} run={run} />}
         </>
       ) : (
         <div className="grid items-start gap-4 lg:grid-cols-2">
           <BridgeSettings store={store} run={run} />
+          {store.profileId && <ConflictQueue key={store.profileId} store={store} />}
           <section className={panel}>
             <h2 className="font-display text-lg font-semibold">نسخ المراجعات إلى Drive</h2>
             <p className="text-sm text-[#78716C]">في انتظار النسخ {store.queue.pending} · محفوظة بانتظار الدمج {store.queue.backedUp}</p>

@@ -226,17 +226,26 @@ export function eventManifest(
   media: { ref: MediaRef; sha256: string }[],
   fileIds: Record<string, string> = {},
 ) {
-  const shared = { event_id: event.id, note_id: event.noteId, base_revision: event.baseRevision };
+  const shared = { event_id: event.id, note_id: event.noteId };
   return {
     schema_version: 1,
     batch_id: event.id,
     created_at: event.createdAt,
     device_id: device,
     profile_id: event.profileId,
+    ...(event.collectionId ? { collection_id: event.collectionId } : {}),
     review_events: event.kind === 'review' ? [{
       ...shared, card_id: event.cardId, reviewed_at: event.createdAt, duration_ms: event.durationMs, rating: event.rating,
+      base_revision: event.baseRevision,
+      ...(event.previousReviewId ? { previous_review_id: event.previousReviewId } : {}),
     }] : [],
-    note_operations: event.kind === 'note-edit' ? [{ ...shared, edited_at: event.createdAt, fields: event.fields }] : [],
+    note_operations: event.kind === 'review' ? [] : [{
+      ...shared, edited_at: event.createdAt, fields: event.fields,
+      ...(event.kind === 'note-edit' ? {
+        base_revision: event.baseRevision,
+        ...(event.baseFields ? { base_fields: event.baseFields } : {}),
+      } : { kind: event.kind, model_id: event.modelId, deck_id: event.deckId, temporary_cards: event.temporaryCards }),
+    }],
     media_refs: media.map(({ ref, sha256: checksum }) => ({
       media_id: ref.id, filename: ref.name, sha256: checksum, size_bytes: ref.size, mime_type: ref.mime,
       ...(fileIds[ref.id] ? { drive_file_id: fileIds[ref.id] } : {}),

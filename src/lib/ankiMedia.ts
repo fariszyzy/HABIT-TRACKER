@@ -71,13 +71,14 @@ export function mediaNames(markup: string) {
   return names;
 }
 
-interface BridgeMediaSession { url: string; token: string; profileId: string }
+export interface BridgeMediaSession { url: string; token: string; profileId: string; collectionId?: string }
 
 function mediaRequest(session: BridgeMediaSession, path: string, options: RequestInit = {}) {
   const base = validateAnkiBridgeUrl(session.url);
   if (!base.valid || !/^[0-9a-f]{64}$/.test(session.profileId)) throw new Error('اتصال الجسر غير صالح.');
   const url = new URL(path, base.normalized);
   url.searchParams.set('profile', session.profileId);
+  if (path === '/media' && session.collectionId) url.searchParams.set('collection', session.collectionId);
   return fetch(url, {
     ...options,
     headers: { ...options.headers, Authorization: 'Bearer ' + session.token },
@@ -142,7 +143,7 @@ export function mediaRef(file: LocalMedia): MediaRef {
 
 export async function requiredMedia(db: AnkiDb, event: PendingEvent) {
   const items: { ref: MediaRef; file: LocalMedia; sha256: string }[] = [];
-  if (event.kind === 'note-edit') {
+  if (event.kind !== 'review') {
     const refs = new Set(event.media_refs.map(ref => ref.name));
     for (const content of Object.values(event.fields)) {
       for (const match of content.matchAll(/\bsrc\s*=\s*["'](ht_[0-9a-f]{64}\.(?:png|jpg|webp|gif))["']/gi)) {
@@ -167,8 +168,16 @@ export async function requiredMedia(db: AnkiDb, event: PendingEvent) {
 }
 
 export async function stagePcMedia(db: AnkiDb, session: BridgeMediaSession) {
+  return stageEventMedia(db, session, (await db.queue(session.profileId))
+    .filter(row => row.status !== 'resolved' && row.status !== 'conflict').map(row => row.event));
+}
+
+export async function stageEventMedia(db: AnkiDb, session: BridgeMediaSession, events: PendingEvent[]) {
   const staged = new Set<string>();
-  for (const { event } of await db.queue(session.profileId)) {
+  for (const event of events) {
+    if (event.profileId !== session.profileId || session.collectionId && event.collectionId !== session.collectionId) {
+      throw new Error('اربط نفس مجموعة أنكي على الحاسوب.');
+    }
     for (const { file, ref } of await requiredMedia(db, event)) {
       if (!ownMediaName(ref.name) || staged.has(ref.id)) continue;
       const path = '/media/' + encodeURIComponent(ref.name);
@@ -177,8 +186,8 @@ export async function stagePcMedia(db: AnkiDb, session: BridgeMediaSession) {
         Number(response.headers.get('Content-Length')) === ref.size &&
         response.headers.get('Content-Type') === ref.mime;
       const old = await mediaRequest(session, path, { method: 'HEAD' });
-      if (!verified(old)) {
-        if (old.status !== 404) throw new Error('تعذّر التحقق من نسخة الوسائط على الحاسوب.');
+      if (!verified(old) || session.collectionId) {
+        if (old.status !== 404 && !verified(old)) throw new Error('تعذّر التحقق من نسخة الوسائط على الحاسوب.');
         const response = await mediaRequest(session, '/media', {
           method: 'POST', body: file.blob,
           headers: { 'Content-Type': ref.mime, 'X-Media-SHA256': ref.sha256, 'X-Media-Filename': ref.name },

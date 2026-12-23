@@ -1,8 +1,9 @@
 import {
   DEFAULT_ANKI_CONFIG, type AnkiBridgeConfig, type CollectionSnapshot, type DriveReservation,
-  type LocalMedia, type NoteEditEvent, type PendingEvent, type QueuedEvent, type ReviewEvent,
-  type ReviewHorizon,
+  type LocalMedia, type NoteCreateEvent, type NoteEditEvent, type PendingEvent, type QueuedEvent, type ReviewEvent,
+  type ReviewHorizon, type SyncReceipt, type SyncDelta, type ProvisionalSchedule,
 } from '../types/anki';
+import { toLocalDateKey } from '../utils/habitEngine';
 
 export interface ProfileSettings {
   deck: string;
@@ -15,10 +16,11 @@ export const DEFAULT_PROFILE_SETTINGS: ProfileSettings = { deck: '', horizon: 't
 export type CollectionMeta = Omit<CollectionSnapshot, 'cards' | 'notes' | 'decks' | 'models'> & {
   lastSyncTimestamp: string;
   cursor: string;
+  deltaCursor?: number;
 };
 
 type CardPreference = { flagged?: boolean; lectureId?: string | null };
-type Progress = { id: string; rating: ReviewEvent['rating']; createdAt: string };
+type Progress = { id: string; rating: ReviewEvent['rating']; createdAt: string; provisional?: ProvisionalSchedule };
 type Entry<T> = { key: IDBValidKey; value: T };
 type LibraryMedia = { hash: string; mime: string; size: number };
 type StoredMedia = Omit<LocalMedia, 'blob'> & { blob: Blob | ArrayBuffer };
@@ -121,10 +123,17 @@ export class AnkiDb {
   }) {
     const { cards, notes, decks, models, ...meta } = snapshot;
     const profile = meta.profileId;
-    await this.run([...entityStores, 'collections', 'settings', 'cardPreferences', 'specialties'], 'readwrite', async tx => {
+    await this.run([...entityStores, 'collections', 'settings', 'cardPreferences', 'specialties', 'progress', 'noteEdits',
+      'libraryMedia'], 'readwrite', async tx => {
       const current = await this.get<CollectionMeta>(tx, 'collections', profile);
       if (current && Date.parse(current.capturedAt) > Date.parse(meta.capturedAt)) return;
-      if (!meta.selection.deck && meta.selection.horizon === 'whole') {
+      const changedCollection = current && current.collectionId !== meta.collectionId;
+      if (changedCollection) {
+        for (const store of ['progress', 'noteEdits', 'cardPreferences', 'specialties', 'libraryMedia'] as const) {
+          tx.objectStore(store).delete(range(profile));
+        }
+      }
+      if (changedCollection || !meta.selection.deck && meta.selection.horizon === 'whole') {
         for (const store of entityStores) tx.objectStore(store).delete(range(profile));
       } else {
         tx.objectStore('decks').delete(range(profile));
@@ -213,13 +222,17 @@ export class AnkiDb {
       const progress = await this.get<Progress>(tx, 'progress', key);
       const card = await this.get<CollectionSnapshot['cards'][number]>(tx, 'cards', key);
       const note = await this.get<CollectionSnapshot['notes'][number]>(tx, 'notes', [event.profileId, event.noteId]);
-      if ((progress?.id ?? null) !== previousReviewId || (progress && progress.rating !== 1) ||
+      if ((progress?.id ?? null) !== previousReviewId || (progress?.provisional
+        ? Date.parse(progress.provisional.dueAt) > Date.parse(event.createdAt) : progress && progress.rating !== 1) ||
           card?.note !== event.noteId || card.mod !== event.baseRevision.card || note?.mod !== event.baseRevision.note) {
         throw new Error('تغيّرت البطاقة في نافذة أخرى. أعد عرضها قبل التقييم.');
       }
       tx.objectStore('reviews').add({ key: eventKey, value: event });
       this.enqueue(tx, event);
-      this.put(tx, 'progress', key, { id: event.id, rating: event.rating, createdAt: event.createdAt });
+      this.put(tx, 'progress', key, {
+        id: event.id, rating: event.rating, createdAt: event.createdAt,
+        ...(event.provisional ? { provisional: event.provisional } : {}),
+      });
       const dateKey = [event.profileId, date];
       this.put(tx, 'daily', dateKey, 1 + (await this.get<number>(tx, 'daily', dateKey) ?? 0));
     });
@@ -281,6 +294,119 @@ export class AnkiDb {
         .sort((a, b) => a.event.createdAt.localeCompare(b.event.createdAt)));
   }
 
+  async recordNewNote(event: NoteCreateEvent) {
+    await this.run(['collections', 'queue'], 'readwrite', async tx => {
+      const meta = await this.get<CollectionMeta>(tx, 'collections', event.profileId);
+      if (!meta?.collectionId || meta.collectionId !== event.collectionId) throw new Error('تغيّر ملف أنكي المحفوظ.');
+      this.enqueue(tx, event);
+    });
+  }
+
+  async submit(event: PendingEvent) {
+    return this.run(['queue', 'collections'], 'readwrite', async tx => {
+      const key = [event.profileId, event.id];
+      const meta = await this.get<CollectionMeta>(tx, 'collections', event.profileId);
+      const row = await this.get<QueuedEvent>(tx, 'queue', key);
+      if (!row || row.status === 'conflict' || row.status === 'resolved' || !event.collectionId ||
+          event.collectionId !== meta?.collectionId) return false;
+      this.put(tx, 'queue', key, { ...row, submitted: true });
+      return true;
+    });
+  }
+
+  async undoReview(profile: string) {
+    await this.run(['queue', 'reviews', 'progress', 'daily'], 'readwrite', async tx => {
+      const entries = await this.entries<QueuedEvent>(tx, 'queue', profile);
+      const latest = entries.filter(({ value }) => value.event.kind === 'review')
+        .sort((a, b) => b.value.event.createdAt.localeCompare(a.value.event.createdAt))[0]?.value;
+      if (latest?.event.kind !== 'review' || latest.status !== 'pending' || latest.drive || latest.submitted) {
+        throw new Error('يمكن التراجع عن آخر تقييم محلي قبل إرساله أو نسخه.');
+      }
+      const event = latest.event;
+      await this.removePreview(tx, event);
+      const previous = event.previousReviewId
+        ? await this.get<QueuedEvent>(tx, 'queue', [profile, event.previousReviewId]) : undefined;
+      if (previous?.event.kind === 'review' && previous.status !== 'resolved' && previous.status !== 'conflict') {
+        const prior = previous.event;
+        this.put(tx, 'progress', [profile, event.cardId], { id: prior.id, rating: prior.rating,
+          createdAt: prior.createdAt, provisional: prior.provisional } satisfies Progress);
+      }
+      const date = [profile, toLocalDateKey(new Date(event.createdAt))];
+      const count = await this.get<number>(tx, 'daily', date) ?? 0;
+      if (count <= 1) tx.objectStore('daily').delete(date);
+      else this.put(tx, 'daily', date, count - 1);
+      tx.objectStore('reviews').delete([profile, event.id]);
+      tx.objectStore('queue').delete([profile, event.id]);
+    });
+  }
+
+  private async removePreview(tx: IDBTransaction, event: PendingEvent) {
+    if (event.kind === 'review') {
+      const key = [event.profileId, event.cardId];
+      if ((await this.get<Progress>(tx, 'progress', key))?.id === event.id) tx.objectStore('progress').delete(key);
+    } else if (event.kind === 'note-edit') {
+      const key = [event.profileId, event.noteId];
+      if ((await this.get<NoteEditEvent>(tx, 'noteEdits', key))?.id === event.id) tx.objectStore('noteEdits').delete(key);
+    }
+  }
+
+  async applySync(profile: string, collection: string, baseCursor: number, pages: SyncDelta[], receipts: SyncReceipt[]) {
+    await this.run(['collections', 'cards', 'notes', 'queue', 'progress', 'noteEdits', 'settings'], 'readwrite', async tx => {
+      const meta = await this.get<CollectionMeta>(tx, 'collections', profile);
+      if (meta?.collectionId !== collection || (meta.deltaCursor ?? 0) !== baseCursor) {
+        throw new Error('تغيّر الملف المحفوظ أثناء المزامنة. أعد المحاولة.');
+      }
+      const observedAt = new Date().toISOString();
+      for (const page of pages) {
+        if (page.profileId !== profile || page.collectionId !== collection) throw new Error('تغيّر ملف أنكي النشط.');
+        for (const delta of page.changes) {
+          const key = [profile, delta.id];
+          if (delta.record === null) tx.objectStore(delta.kind).delete(key);
+          else this.put(tx, delta.kind, key, delta.kind === 'cards' ? { ...delta.record, observedAt } : delta.record);
+        }
+      }
+      for (const receipt of receipts) {
+        const key = [profile, receipt.eventId];
+        const row = await this.get<QueuedEvent>(tx, 'queue', key);
+        if (!row || row.status === 'resolved' || row.event.collectionId !== collection) continue;
+        if (receipt.status === 'applied') {
+          const result = receipt.result;
+          if (row.event.kind === 'note-create' && result && 'temporaryId' in result && result.cards) {
+            const cards = Object.fromEntries(Object.entries(row.event.temporaryCards).flatMap(([ordinal, id]) => {
+              const cardId = result.cards?.[ordinal];
+              return cardId ? [[id, cardId]] : [];
+            }));
+            this.put(tx, 'settings', [profile, 'note-mapping', row.event.noteId], { noteId: result.noteId, cards });
+          }
+          await this.removePreview(tx, row.event);
+          tx.objectStore('queue').delete(key);
+        } else if (receipt.status === 'conflict' && receipt.result && 'reason' in receipt.result) {
+          await this.removePreview(tx, row.event);
+          this.put(tx, 'queue', key, { ...row, status: 'conflict', conflict: receipt.result } satisfies QueuedEvent);
+        }
+      }
+      const last = pages.at(-1);
+      if (last) this.put(tx, 'collections', profile, { ...meta, deltaCursor: last.cursor,
+        reviewedToday: last.reviewedToday, capturedAt: observedAt, scheduler: last.scheduler,
+        lastSyncTimestamp: observedAt } satisfies CollectionMeta);
+    });
+  }
+
+  async resolveConflict(row: QueuedEvent, replacement?: NoteEditEvent) {
+    await this.run(['queue', 'notes', 'noteEdits'], 'readwrite', async tx => {
+      const key = [row.event.profileId, row.event.id];
+      const current = await this.get<QueuedEvent>(tx, 'queue', key);
+      if (current?.status !== 'conflict') return;
+      if (replacement) {
+        const note = await this.get<CollectionSnapshot['notes'][number]>(tx, 'notes', [replacement.profileId, replacement.noteId]);
+        if (note?.mod !== replacement.baseRevision.note) throw new Error('تغيّرت الملاحظة على الحاسوب. حدّثها وأعد المحاولة.');
+        this.enqueue(tx, replacement);
+        this.put(tx, 'noteEdits', [replacement.profileId, replacement.noteId], replacement);
+      }
+      this.put(tx, 'queue', key, { ...current, status: 'resolved' } satisfies QueuedEvent);
+    });
+  }
+
   async reserveDrive(event: PendingEvent, reservation: DriveReservation) {
     return this.run(['queue'], 'readwrite', async tx => {
       const key = [event.profileId, event.id];
@@ -296,7 +422,8 @@ export class AnkiDb {
     await this.run(['queue'], 'readwrite', async tx => {
       const key = [event.profileId, event.id];
       const row = await this.get<QueuedEvent>(tx, 'queue', key);
-      if (!row || row.drive?.batchFileId !== batchFileId) throw new Error('تعذّر التحقق من نسخة Drive.');
+      if (!row || row.status === 'resolved' || row.status === 'conflict') return;
+      if (row.drive?.batchFileId !== batchFileId) throw new Error('تعذّر التحقق من نسخة Drive.');
       this.put(tx, 'queue', key, { ...row, status: 'backed-up-awaiting-merge', drive: { ...row.drive, mediaFileIds } });
     });
   }
@@ -396,8 +523,8 @@ export function inSelection(
       !(settings.subdecks && card.deckName.startsWith(settings.deck + '::'))) return false;
   if (settings.horizon === 'whole') return true;
   if (card.queue < 0 || card.queue === 4) return false;
-  if (card.queue === 0) return false;
-  if (card.dueOffset === 0) return true;
+  if (card.queue === 0) return 'lastReview' in card;
+  if (card.dueOffset === 0 && (card.queue !== 1 || !('lastReview' in card))) return true;
   if (card.queue === 1 || (card.queue === 3 && card.due > 1_000_000_000)) {
     return card.due * 1000 <= Date.parse(at) + (settings.horizon === 'next7' ? 7 * 86_400_000 : 0);
   }

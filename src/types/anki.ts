@@ -71,6 +71,8 @@ export interface PcCard {
 
 export interface CollectionSnapshot {
   profileId: string;
+  collectionId?: string;
+  scheduler?: SchedulerClock;
   profileName: string;
   snapshotId: string;
   capturedAt: string;
@@ -80,6 +82,11 @@ export interface CollectionSnapshot {
   models: PcModel[];
   cards: PcCard[];
   notes: PcNote[];
+}
+
+export interface SchedulerClock {
+  today: number;
+  nextRollover: string;
 }
 
 export interface AnkiReviewCard {
@@ -96,7 +103,7 @@ export interface AnkiReviewCard {
   answer: string;
   rich?: RichAnkiCard;
   editFields?: { name: string; value: string; attachmentOnly?: boolean; attachments?: MediaRef[] }[];
-  baseRevision: { card: number; note: number };
+  baseRevision: { card: number; note: number; last_review?: number | null };
   previousReviewId: string | null;
 }
 
@@ -149,6 +156,7 @@ export interface LocalMedia extends MediaRef {
 interface EventBase {
   id: string;
   profileId: string;
+  collectionId?: string;
   createdAt: string;
   media_refs: MediaRef[];
 }
@@ -160,6 +168,19 @@ export interface ReviewEvent extends EventBase {
   rating: AnkiEase;
   durationMs: number;
   baseRevision: AnkiReviewCard['baseRevision'];
+  previousReviewId?: string | null;
+  provisional?: ProvisionalSchedule;
+}
+
+export interface ProvisionalSchedule {
+  dueAt: string;
+  state: number;
+  stability: number;
+  difficulty: number;
+  interval: number;
+  step: number;
+  reps: number;
+  lapses: number;
 }
 
 export interface NoteEditEvent extends EventBase {
@@ -167,9 +188,40 @@ export interface NoteEditEvent extends EventBase {
   noteId: number;
   baseRevision: { note: number };
   fields: Record<string, string>;
+  baseFields?: Record<string, string>;
 }
 
-export type PendingEvent = ReviewEvent | NoteEditEvent;
+export interface NoteCreateEvent extends EventBase {
+  kind: 'note-create';
+  noteId: string;
+  deckId: number;
+  modelId: number;
+  fields: Record<string, string>;
+  temporaryCards: Record<string, string>;
+}
+
+export type PendingEvent = ReviewEvent | NoteEditEvent | NoteCreateEvent;
+
+export interface SyncConflict {
+  reason: string;
+  details?: { note?: PcNote; fields?: Record<string, { base: string; pc: string; offline: string }> };
+}
+
+export interface SyncReceipt {
+  eventId: string;
+  status: 'unknown' | 'pending' | 'applied' | 'conflict';
+  result: SyncConflict | { noteId?: number; temporaryId?: string; cards?: Record<string, number> } | null;
+}
+
+export interface SyncDelta {
+  profileId: string;
+  collectionId: string;
+  cursor: number;
+  hasMore: boolean;
+  scheduler: SchedulerClock;
+  reviewedToday: number;
+  changes: ({ kind: 'cards'; id: number; record: PcCard | null } | { kind: 'notes'; id: number; record: PcNote | null })[];
+}
 
 export interface DriveReservation {
   rootId: string;
@@ -181,6 +233,8 @@ export interface DriveReservation {
 
 export interface QueuedEvent {
   event: PendingEvent;
-  status: 'pending' | 'backed-up-awaiting-merge';
+  status: 'pending' | 'backed-up-awaiting-merge' | 'conflict' | 'resolved';
+  submitted?: boolean;
+  conflict?: SyncConflict;
   drive?: DriveReservation;
 }

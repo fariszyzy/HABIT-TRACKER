@@ -32,14 +32,17 @@ async function bridgeGet<T>(url: string, token: string, route: string, query?: R
 export interface BridgeDecks {
   profileId: string;
   profileName: string;
+  collectionId?: string;
+  syncWriteEnabled?: boolean;
   decks: Pick<PcDeck, 'name' | 'id'>[];
 }
 
 export async function readBridgeDecks(url: string, token: string) {
-  const health = await bridgeGet<{ ready: boolean; profileId: string }>(url, token, '/v1/health', undefined, 2_700);
+  const health = await bridgeGet<{ ready: boolean; profileId: string; collectionId?: string }>(url, token, '/v1/health', undefined, 2_700);
   if (!health.ready) throw new Error('أنكي غير جاهز على الحاسوب.');
   const listing = await bridgeGet<BridgeDecks>(url, token, '/v1/decks', undefined, 8_000);
-  if (listing.profileId !== health.profileId || !Array.isArray(listing.decks)) throw new Error('تغيّر ملف أنكي النشط.');
+  if (listing.profileId !== health.profileId || listing.collectionId !== health.collectionId ||
+      !Array.isArray(listing.decks)) throw new Error('تغيّر ملف أنكي النشط.');
   return listing;
 }
 
@@ -66,7 +69,7 @@ export async function downloadAnkiSnapshot(
       snapshot = { ...page, cards: [], notes: [] };
     }
     if (
-      page.snapshotId !== snapshot.snapshotId || page.profileId !== snapshot.profileId ||
+      page.snapshotId !== snapshot.snapshotId || page.profileId !== snapshot.profileId || page.collectionId !== snapshot.collectionId ||
       page.offset !== snapshot.cards.length || expectedCount !== page.totalCards ||
       !Number.isSafeInteger(expectedCount) || expectedCount < 0 ||
       !Array.isArray(page.cards) || !Array.isArray(page.notes) ||
@@ -97,6 +100,7 @@ export async function downloadAnkiSnapshot(
   if (!snapshot || snapshot.cards.length !== expectedCount || snapshot.cards.some(card => !notes.has(card.note))) {
     throw new Error('تنزيل غير مكتمل. بقيت النسخة المحفوظة متاحة.');
   }
-  const { profileName, snapshotId, capturedAt, reviewedToday, decks, models, cards } = snapshot;
-  return { profileId, profileName, snapshotId, capturedAt, reviewedToday, decks, models, selection, cards, notes: [...notes.values()] };
+  const { profileName, snapshotId, capturedAt, reviewedToday, decks, models, cards, collectionId, scheduler } = snapshot;
+  return { profileId, profileName, snapshotId, capturedAt, reviewedToday, decks, models, selection, cards,
+    ...(collectionId ? { collectionId, scheduler } : {}), notes: [...notes.values()] };
 }

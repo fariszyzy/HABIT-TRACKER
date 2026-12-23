@@ -8,6 +8,7 @@ import { emergencyExport } from './ankiExport';
 import { openAnkiDb } from './ankiDb';
 import { cardContent, isSafeTextEdit } from './ankiRender';
 import { mediaRef, requiredMedia, stagePcMedia } from './ankiMedia';
+import { provisionalReview, schedulerOffset } from './ankiSchedule';
 
 const createdAt = '2026-01-01T08:00:00.000Z';
 const selection = { deck: 'Sample', subdecks: true, horizon: 'whole' } as const;
@@ -38,6 +39,53 @@ const connect = () => new AnkiDrive({ value: 'synthetic-token', expiresAt: Date.
 function response(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status });
 }
+
+test('uses the PC rollover for provisional learning and keeps undo local to an unsent answer', async () => {
+  const db = await openAnkiDb(crypto.randomUUID());
+  const collectionId = crypto.randomUUID();
+  const scheduler = { today: 300, nextRollover: '2026-01-02T01:00:00.000Z' };
+  const fresh = { ...card, queue: 0, type: 0, interval: 0, lastReview: null };
+  const preset = { new: { delays: [1, 10] }, lapse: { delays: [10] } };
+  const justBefore = new Date('2026-01-02T00:59:30.000Z');
+  const again = provisionalReview(fresh, undefined, preset, scheduler, justBefore, 1);
+  assert.equal(again.dueAt, scheduler.nextRollover);
+  assert.equal(schedulerOffset(scheduler, Date.parse(scheduler.nextRollover)), 1);
+  await db.installSnapshot({ ...collection(), collectionId, scheduler, cards: [fresh] });
+  const event = { ...review(1), collectionId, provisional: again, createdAt: justBefore.toISOString() };
+  await db.recordReview(event, null, '2026-01-02');
+  await assert.rejects(db.recordReview({ ...review(3), collectionId, createdAt: '2026-01-02T00:59:59.999Z' }, event.id, '2026-01-02'));
+  await db.undoReview('profile-a');
+  assert.equal((await db.readProfile('profile-a')).progress.size, 0);
+  assert.equal((await db.queue('profile-a')).length, 0);
+  await db.recordReview(event, null, '2026-01-02');
+  assert.equal(await db.submit(event), true);
+  await assert.rejects(db.undoReview('profile-a'), /قبل إرساله/);
+  db.close();
+});
+
+test('an ACK and authoritative delta settle together and a replacement collection keeps old edits sealed', async () => {
+  const db = await openAnkiDb(crypto.randomUUID());
+  const collectionId = crypto.randomUUID();
+  const scheduler = { today: 300, nextRollover: '2026-01-02T01:00:00Z' };
+  await db.installSnapshot({ ...collection(), collectionId, scheduler });
+  const event = { ...review(), collectionId };
+  await db.recordReview(event, null, '2026-01-01');
+  const delta = { profileId: 'profile-a', collectionId, scheduler, reviewedToday: 1, cursor: 1, hasMore: false,
+    changes: [{ kind: 'cards' as const, id: card.cardId, record: { ...card, due: 8 } }] };
+  await assert.rejects(db.applySync('profile-a', collectionId, 1, [delta], []));
+  await db.applySync('profile-a', collectionId, 0, [delta], [{ eventId: event.id, status: 'applied', result: null }]);
+  assert.equal((await db.queue('profile-a')).length, 0);
+  assert.equal((await db.readProfile('profile-a')).cards[0]?.due, 8);
+  const old = { ...review(), collectionId };
+  await db.recordReview(old, null, '2026-01-01');
+  await db.installSnapshot({ ...collection(), collectionId: crypto.randomUUID(), capturedAt: '2099-01-01T00:00:00Z',
+    cards: [], notes: [] });
+  assert.equal((await db.readProfile('profile-a')).cards.length, 0);
+  assert.equal((await db.readProfile('profile-a')).progress.size, 0);
+  assert.equal((await db.queue('profile-a'))[0].event.id, old.id);
+  assert.equal(await db.submit(old), false);
+  db.close();
+});
 
 test('reviews and progress survive reopen, deduplicate retries, and isolate profiles', async () => {
   const name = crypto.randomUUID();
