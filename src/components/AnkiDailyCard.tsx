@@ -34,7 +34,6 @@ export function AnkiDailyCard({
       {/* Top Row: Title on Right + Connection Status Pill on Left */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <p className="text-[11px] font-semibold text-[#A68460]">مزامنة أنكي التلقائية</p>
           <h2 className="font-display text-lg sm:text-xl font-bold text-[#1C1917] mt-0.5">
             بطاقات اليوم
           </h2>
@@ -68,7 +67,7 @@ export function AnkiDailyCard({
             type="button"
             onClick={onSyncNow}
             disabled={snapshot.status === 'syncing'}
-            aria-label="مزامنة أنكي الآن"
+            aria-label="تنزيل بطاقات أنكي"
             className="w-8 h-8 rounded-lg bg-[#FAF8F4] border border-[#1C1917]/10 text-[#57534E] hover:text-[#1C1917] inline-flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
           >
             <RefreshCw

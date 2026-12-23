@@ -35,8 +35,8 @@ export function stripAnkiHtml(raw: string): string {
   if (!raw) return '';
   let text = raw
     // Drop <style> and <script> blocks entirely
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
+    .replace(/<(style|script|noscript|template|title)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ')
     // Preserve logical line breaks
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
@@ -189,7 +189,9 @@ export function validateAnkiBridgeUrl(rawUrl: string): {
   }
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname);
+    if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash ||
+        (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback))) {
       return {
         valid: false,
         normalized: '',

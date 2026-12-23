@@ -1,13 +1,85 @@
 export type AnkiConnectionStatus = 'idle' | 'syncing' | 'connected' | 'error';
-
-export type AnkiEase = 1 | 2 | 3 | 4; // 1=Again, 2=Hard, 3=Good, 4=Easy
+export type AnkiEase = 1 | 2 | 3 | 4;
+export type ReviewHorizon = 'today' | 'next7' | 'whole';
+export interface DownloadSelection {
+  deck: string;
+  subdecks: boolean;
+  horizon: ReviewHorizon;
+}
 
 export interface AnkiDeckMapping {
   deckName: string;
   specialty: string;
-  tagPrefix: string;
   totalCards: number;
   dueCards: number;
+}
+
+export interface AnkiBridgeConfig {
+  url: string;
+  autoSyncOnOpen: boolean;
+  dailyCardGoal: number;
+}
+
+export const DEFAULT_ANKI_CONFIG: AnkiBridgeConfig = {
+  url: 'https://desktop-omrjqs4.tail0fc5bf.ts.net:9443',
+  autoSyncOnOpen: false,
+  dailyCardGoal: 100,
+};
+
+export interface PcDeck {
+  id: number;
+  name: string;
+  config: unknown;
+  stats: unknown;
+}
+
+export interface PcModel {
+  name: string;
+  id: number;
+  fields: string[];
+  templates: Record<string, { Front: string; Back: string }>;
+  css: string;
+}
+
+export interface PcNote {
+  noteId: number;
+  modelName: string;
+  tags: string[];
+  fields: Record<string, { value: string; order: number }>;
+  mod: number;
+}
+
+export interface PcCard {
+  cardId: number;
+  note: number;
+  deckName: string;
+  modelName: string;
+  ord: number;
+  mod: number;
+  queue: number;
+  due: number;
+  lapses: number;
+  interval: number;
+  flags?: number;
+  question: string;
+  answer: string;
+  /** Scheduler-day offset at capture. Null means outside the seven-day window. */
+  dueOffset: number | null;
+  observedAt?: string;
+  [key: string]: unknown;
+}
+
+export interface CollectionSnapshot {
+  profileId: string;
+  profileName: string;
+  snapshotId: string;
+  capturedAt: string;
+  reviewedToday: number;
+  selection: DownloadSelection;
+  decks: PcDeck[];
+  models: PcModel[];
+  cards: PcCard[];
+  notes: PcNote[];
 }
 
 export interface AnkiReviewCard {
@@ -16,40 +88,21 @@ export interface AnkiReviewCard {
   deckName: string;
   specialty: string;
   tags: string[];
-  /** Raw front/cloze text (Anki {{c1::answer::hint}} or plain text) */
-  frontRaw: string;
-  /** Optional back/extra high-yield notes */
-  extraRaw: string;
-  /** Which cloze ordinal is active for this card (1-based) */
-  clozeOrdinal: number;
-  /** Whether the card is flagged by the user */
   flagged: boolean;
-  /** Number of lapses (used to surface leeches/trouble cards on linked SMLE lectures) */
   lapses: number;
-  /** Current interval in days (from AnkiConnect if live) */
-  intervalDays: number;
-  /** Optional linked LectureTopic ID in SMLE module */
   linkedLectureId: string | null;
-  /** Source of card: live from PC AnkiConnect or local preview deck */
-  source: 'anki' | 'preview';
-}
-
-export interface AnkiBridgeConfig {
-  /** e.g. http://127.0.0.1:8765 or https://anki-bridge.local:8765 */
-  url: string;
-  /** Optional AnkiConnect API key — kept strictly in local device storage */
-  apiKey: string;
-  /** Auto-sync when opening the app */
-  autoSyncOnOpen: boolean;
-  /** Daily Anki card review goal */
-  dailyCardGoal: number;
+  kind: 'basic' | 'cloze' | 'image-occlusion' | 'unsupported';
+  prompt: string;
+  answer: string;
+  editFields?: { name: string; value: string }[];
+  baseRevision: { card: number; note: number };
+  previousReviewId: string | null;
 }
 
 export interface AnkiSyncSnapshot {
   status: AnkiConnectionStatus;
   lastSyncedAt: string | null;
   lastError: string | null;
-  ankiVersion: number | null;
   reviewedToday: number;
   streakDays: number;
   decks: AnkiDeckMapping[];
@@ -63,11 +116,54 @@ export interface LectureAnkiSummary {
   linkedCardCount: number;
 }
 
-export const ANKI_CONSTRAINTS = {
-  minDailyCardGoal: 10,
-  maxDailyCardGoal: 500,
-  maxBridgeUrlLength: 300,
-  maxApiKeyLength: 200,
-  defaultBridgeUrl: 'http://127.0.0.1:8765',
-  defaultDailyCardGoal: 100,
-} as const;
+export interface MediaRef {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  sha256: string;
+}
+
+export interface LocalMedia extends MediaRef {
+  status: 'local';
+  blob: Blob;
+}
+
+interface EventBase {
+  id: string;
+  profileId: string;
+  createdAt: string;
+  media_refs: MediaRef[];
+}
+
+export interface ReviewEvent extends EventBase {
+  kind: 'review';
+  cardId: number;
+  noteId: number;
+  rating: AnkiEase;
+  durationMs: number;
+  baseRevision: AnkiReviewCard['baseRevision'];
+}
+
+export interface NoteEditEvent extends EventBase {
+  kind: 'note-edit';
+  noteId: number;
+  baseRevision: { note: number };
+  fields: Record<string, string>;
+}
+
+export type PendingEvent = ReviewEvent | NoteEditEvent;
+
+export interface DriveReservation {
+  rootId: string;
+  pendingId: string;
+  mediaFolderId: string;
+  batchFileId: string;
+  mediaFileIds: Record<string, string>;
+}
+
+export interface QueuedEvent {
+  event: PendingEvent;
+  status: 'pending' | 'backed-up-awaiting-merge';
+  drive?: DriveReservation;
+}

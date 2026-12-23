@@ -35,7 +35,7 @@ type SortMode = 'order' | 'percentage' | 'cadence';
 export default function App() {
   const store = useHabitStore();
   const smle = useSmleStore(store.user, store.authReady, store.todayKey);
-  const anki = useAnkiStore(store.todayKey);
+  const anki = useAnkiStore();
   const { theme, toggleTheme } = useThemeMode();
   const [activeView, setActiveView] = useState<AppView>('habits');
   const [ankiSubTab, setAnkiSubTab] = useState<AnkiSubTab>('review');
@@ -566,7 +566,7 @@ export default function App() {
             lectureAnkiMap={lectureAnkiMap}
             onOpenAnkiReview={() => openAnkiView('review')}
             onOpenAnkiSettings={() => openAnkiView('settings')}
-            onSyncAnkiNow={() => void anki.syncWithAnkiDesktop()}
+            onSyncAnkiNow={() => anki.listing ? void anki.syncWithAnkiDesktop() : openAnkiView('settings')}
             onDismissNotice={() => setSmleNotice(null)}
             onAddLecture={smle.addLecture}
             onBulkAddLectures={smle.bulkAddLectures}
@@ -586,19 +586,10 @@ export default function App() {
         {activeView === 'anki' && (
           <AnkiView
             initialSubTab={ankiSubTab}
-            config={anki.config}
-            snapshot={anki.snapshot}
+            store={anki}
             lectures={smle.lectures}
             theme={theme}
             onToggleTheme={toggleTheme}
-            onUpdateConfig={anki.updateConfig}
-            onSyncNow={anki.syncWithAnkiDesktop}
-            onUpdateDeckSpecialty={anki.updateDeckSpecialty}
-            onLinkCardToLecture={anki.linkCardToLecture}
-            onToggleFlagCard={anki.toggleFlagCard}
-            onEditCard={anki.editCardContent}
-            onAnswerCard={anki.answerCard}
-            onResetPreviewDeck={anki.resetPreviewDeck}
             onJumpToSmle={() => setActiveView('smle')}
           />
         )}
