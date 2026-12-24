@@ -604,12 +604,12 @@ html[data-theme='dark'] .anki-lecture-popover {
 }
 
 .anki-primary-canvas {
-  background-color: #FBF9F5;
+  background-color: #FAF8F4;
   border: 1px solid rgba(28, 25, 23, 0.08);
 }
 
 html[data-theme='dark'] .anki-primary-canvas {
-  background-color: #24211D;
+  background-color: #221F1C;
   border-color: rgba(243, 239, 233, 0.09);
 }
 
@@ -624,13 +624,13 @@ html[data-theme='dark'] .anki-side-panel {
 }
 
 .anki-side-card {
-  background-color: #FFFFFF;
-  border: 1px solid rgba(28, 25, 23, 0.08);
+  background-color: #FAF7F2;
+  border: 1px solid rgba(166, 132, 96, 0.22);
 }
 
 html[data-theme='dark'] .anki-side-card {
-  background-color: #1B1916;
-  border-color: rgba(243, 239, 233, 0.09);
+  background-color: #292520;
+  border-color: rgba(201, 164, 123, 0.22);
 }
 
 .anki-side-answer-card {

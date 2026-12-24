@@ -58,23 +58,27 @@ body.night_mode .ht-card .ai-prompt {
   color: #F5EFE7;
 }
 .ht-card .extra,
+.ht-card #extra,
 .ht-card .ai-explanation,
 .ht-card .ai-extra {
   margin-top: 0;
   font-size: 15px;
   line-height: 1.68;
-  color: #44403C;
+  color: #1C1917;
+  text-align: start;
 }
 .ht-card .ai-explanation + .ai-extra {
   margin-top: 10px;
 }
 body.nightMode .ht-card .extra,
+body.nightMode .ht-card #extra,
 body.nightMode .ht-card .ai-explanation,
 body.nightMode .ht-card .ai-extra,
 body.night_mode .ht-card .extra,
+body.night_mode .ht-card #extra,
 body.night_mode .ht-card .ai-explanation,
 body.night_mode .ht-card .ai-extra {
-  color: #D6CFC7;
+  color: #F5EFE7;
 }
 .ht-card .word {
   font-size: 22px;
@@ -105,10 +109,10 @@ body.night_mode .ht-card .phonetic {
 }
 .ht-card #text .cloze:not(.ht-covered),
 .ht-card .cloze:not(.ht-covered) {
-  color: #8C5A2B !important;
-  background: rgba(166, 132, 96, 0.14) !important;
-  border-radius: 6px;
-  padding: 0.06em 0.36em;
+  color: #1D4ED8 !important;
+  background: rgba(37, 99, 235, 0.10) !important;
+  border-radius: 6px !important;
+  padding: 2px 8px !important;
   font-weight: 600;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
@@ -117,8 +121,8 @@ body.nightMode .ht-card #text .cloze:not(.ht-covered),
 body.nightMode .ht-card .cloze:not(.ht-covered),
 body.night_mode .ht-card #text .cloze:not(.ht-covered),
 body.night_mode .ht-card .cloze:not(.ht-covered) {
-  color: #E5C299 !important;
-  background: rgba(201, 164, 123, 0.16) !important;
+  color: #93C5FD !important;
+  background: rgba(96, 165, 250, 0.16) !important;
 }
 body .ht-card .cloze.ht-covered,
 body .ht-card .ht-covered {
@@ -166,25 +170,25 @@ body.night_mode:has(.ht-resource-panel-content) {
   background: transparent !important;
 }
 .ht-card:has(.ht-resource-panel-content) {
-  padding: 14px 16px 16px;
+  padding: 14px 16px;
 }
 .ht-resource-panel-content {
-  font-size: 15.5px;
-  line-height: 1.7;
-  color: #292524;
+  font-size: 15px;
+  line-height: 1.68;
+  color: #1C1917;
   text-align: start;
 }
 .ht-resource-panel-content > :first-child { margin-top: 0; }
 .ht-resource-panel-content > :last-child { margin-bottom: 0; }
 .ht-resource-panel-content ul,
-.ht-resource-panel-content ol { margin: 0.45em 0; padding-inline-start: 1.35em; }
+.ht-resource-panel-content ol { margin: 0.45em 0; padding-inline-start: 1.25rem; }
 .ht-resource-panel-content li { margin: 0.25em 0; }
-.ht-resource-panel-content img { border-radius: 10px; margin-top: 8px; }
+.ht-resource-panel-content img { border-radius: 10px; margin: 10px auto; display: block; }
 .ht-resource-panel-content b,
 .ht-resource-panel-content strong { color: #1C1917; }
 .nightMode .ht-resource-panel-content,
 .night_mode .ht-resource-panel-content {
-  color: #E7E0D7;
+  color: #F5EFE7;
 }
 .nightMode .ht-resource-panel-content b,
 .nightMode .ht-resource-panel-content strong,
@@ -1197,10 +1201,12 @@ export function AnkiRichCard({ card, revealed, media, dark, onReady, onReveal, h
         >
           {content.sideHtml && (
             <div
-              className={`${content.sideTone === 'answer' ? 'anki-side-answer-card' : 'anki-side-card'} rounded-xl p-3.5 space-y-1.5`}
+              dir="auto"
+              data-testid="anki-extra-card"
+              className={`${content.sideTone === 'answer' ? 'anki-side-answer-card' : 'anki-side-card'} rounded-xl p-3.5 space-y-1.5 text-start`}
             >
               <div
-                className={`text-[11px] font-bold tracking-wider ${content.sideTone === 'answer' ? 'text-[#24684B]' : 'text-[#78716C]'}`}
+                className={`text-[11px] font-bold tracking-wider text-start ${content.sideTone === 'answer' ? 'text-[#24684B]' : 'text-[#78716C]'}`}
                 dir="ltr"
               >
                 {content.sideLabel}
