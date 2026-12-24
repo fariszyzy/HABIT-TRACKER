@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
+import { initPwaAutoUpdate } from './lib/pwaUpdate';
 
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>
@@ -19,3 +20,5 @@ function loadWebFonts() {
 
 if (navigator.onLine) loadWebFonts();
 else window.addEventListener('online', loadWebFonts, { once: true });
+
+initPwaAutoUpdate();

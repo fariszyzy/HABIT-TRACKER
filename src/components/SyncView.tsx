@@ -8,12 +8,14 @@ import {
   FileJson,
   HardDrive,
   LogOut,
+  RefreshCw,
   RotateCcw,
   Upload,
 } from 'lucide-react';
 import { User } from 'firebase/auth';
 import { formatHabitsCount, formatLocalHabitsCount } from '../utils/arabicGrammar';
 import { PWAInstallButton } from './PWAInstallButton';
+import { checkForPwaUpdate, forceRefreshPwaShell } from '../lib/pwaUpdate';
 
 interface SyncViewProps {
   user: User | null;
@@ -63,6 +65,35 @@ export function SyncView({
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState(false);
+  const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
+  const [updateNotice, setUpdateNotice] = useState<string | null>(null);
+
+  const handleCheckUpdate = async () => {
+    setUpdateNotice(null);
+    setIsCheckingUpdate(true);
+    try {
+      const result = await checkForPwaUpdate(true);
+      if (result === 'offline') {
+        setUpdateNotice('أنت حالياً بدون اتصال بالإنترنت. اتصل ثم حاول مرة أخرى.');
+      } else if (result === 'updated') {
+        setUpdateNotice('تم العثور على نسخة جديدة، جاري إعادة التحميل...');
+      } else {
+        setUpdateNotice('أنت على آخر نسخة متاحة. يمكنك استخدام «إعادة تحميل الواجهة» لو أردت فرض التحديث.');
+      }
+    } finally {
+      setIsCheckingUpdate(false);
+    }
+  };
+
+  const handleForceRefresh = async () => {
+    setUpdateNotice(null);
+    setIsCheckingUpdate(true);
+    const result = await forceRefreshPwaShell();
+    if (result === 'offline') {
+      setIsCheckingUpdate(false);
+      setUpdateNotice('أنت حالياً بدون اتصال بالإنترنت. لم يتم مسح الكاش للحفاظ على عمل التطبيق أوفلاين.');
+    }
+  };
 
   const handleDownloadBackup = () => {
     setBackupError(null);
@@ -302,6 +333,55 @@ export function SyncView({
 
       {/* PWA Install Card */}
       <PWAInstallButton variant="card" />
+
+      {/* PWA App Update Card */}
+      <div className="card-editorial rounded-2xl p-6 space-y-4">
+        <div className="flex items-start gap-3.5">
+          <div className="w-11 h-11 rounded-xl bg-[#F6F3EE] text-[#8A6D4F] flex items-center justify-center shrink-0">
+            <RefreshCw className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="font-display text-base font-bold text-[#1C1917]">
+              تحديث نسخة التطبيق
+            </h2>
+            <p className="text-xs text-[#78716C] mt-1 leading-relaxed">
+              يتحقق «إيقاع» تلقائياً من التحديثات عند فتحه. يمكنك هنا فحص التحديثات يدوياً أو
+              إعادة تحميل الواجهة فوراً دون المساس بعاداتك أو بطاقات أنكي المحفوظة أوفلاين.
+            </p>
+          </div>
+        </div>
+
+        {updateNotice && (
+          <div
+            role="status"
+            className="rounded-xl bg-[#F6F3EE] border border-[#1C1917]/10 px-3.5 py-2.5 text-xs text-[#57534E]"
+          >
+            {updateNotice}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+          <button
+            type="button"
+            disabled={isCheckingUpdate}
+            onClick={() => void handleCheckUpdate()}
+            className="h-10 px-4 rounded-full bg-[#1C1917] text-white text-xs font-semibold inline-flex items-center gap-2 hover:bg-[#292524] transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
+            <span>{isCheckingUpdate ? 'جاري الفحص...' : 'فحص التحديثات'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isCheckingUpdate}
+            onClick={() => void handleForceRefresh()}
+            className="h-10 px-4 rounded-full border border-[#1C1917]/15 bg-white text-[#1C1917] text-xs font-medium inline-flex items-center gap-2 hover:bg-[#F6F3EE] transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>إعادة تحميل الواجهة</span>
+          </button>
+        </div>
+      </div>
 
       {/* JSON Backup Export & Import Card */}
       <div className="card-editorial rounded-2xl p-6 space-y-4">
