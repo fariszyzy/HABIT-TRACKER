@@ -40,6 +40,7 @@ export default function App() {
   const { theme, toggleTheme } = useThemeMode();
   const [activeView, setActiveView] = useState<AppView>('habits');
   const [ankiSubTab, setAnkiSubTab] = useState<AnkiSubTab>('review');
+  const [focusMode, setFocusMode] = useState(false);
   const [weekOffset, setWeekOffset] = useState<number>(0);
   const [filterTab, setFilterTab] = useState<HabitFilterTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -306,6 +307,8 @@ export default function App() {
         ankiDueCount={anki.snapshot.dueCards.length}
         theme={theme}
         onToggleTheme={toggleTheme}
+        focusMode={focusMode}
+        onToggleFocusMode={() => setFocusMode((v) => !v)}
       />
 
       <main className="flex-1 max-w-[1160px] w-full mx-auto px-5 sm:px-8 pb-16">

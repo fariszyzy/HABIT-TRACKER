@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { AnkiAddNoteModal } from '../components/AnkiAddNoteModal.tsx';
+import { AnkiDeckPicker } from '../components/AnkiDeckPicker.tsx';
 import { AnkiImageLightbox } from '../components/AnkiImageLightbox.tsx';
+import { isEditableTarget as isIoEditableTarget } from '../components/AnkiIoViewer.tsx';
 import {
   AnkiRichCard,
   applySpeechVoice,
@@ -10,8 +13,10 @@ import {
   pickSpeechVoice,
   type WordAudioElementLike,
 } from '../components/AnkiRichCard.tsx';
-import { AnkiView, nextBridgeDraftAfterConnect, resetBridgeDraft } from '../components/AnkiView.tsx';
-import { DEFAULT_ANKI_CONFIG, type AnkiReviewCard, type RichAnkiCard } from '../types/anki.ts';
+import { maskBridgeUrl } from '../components/AnkiSettingsView.tsx';
+import { AnkiRatingButtons, AnkiView, nextBridgeDraftAfterConnect, resetBridgeDraft } from '../components/AnkiView.tsx';
+import { TopBar } from '../components/TopBar.tsx';
+import { DEFAULT_ANKI_CONFIG, type AnkiReviewCard, type QueuedEvent, type RichAnkiCard } from '../types/anki.ts';
 import type { useAnkiStore } from '../hooks/useAnkiStore.ts';
 import { createPreviewState } from './ankiPreview.ts';
 
@@ -66,10 +71,10 @@ function makeMockStore(overrides: Partial<ReturnType<typeof useAnkiStore>> = {})
       reviewedToday: 5,
       streakDays: 3,
       decks: [
-        { deckName: 'AnKing Step Deck', specialty: 'Medicine', totalDue: 1, totalCards: 10 },
-        { deckName: 'Game English', specialty: 'Language', totalDue: 1, totalCards: 4 },
+        { deckName: 'AnKing Step Deck', specialty: 'Medicine', dueCards: 1, totalCards: 10 },
+        { deckName: 'Game English', specialty: 'Language', dueCards: 1, totalCards: 4 },
       ],
-      dueCards: [],
+      dueCards: [sampleCard],
     },
     profiles: preview.profiles,
     profileId: preview.profiles[0].profileId,
@@ -189,10 +194,262 @@ describe('Phase 2 Anki UI components', () => {
     assert.match(html, /max-w-\[95vw\]/);
   });
 
-  it('renders compact 1-row review bar with filter button and content-hugging stage', () => {
+  it('renders Phase 2 progress strip, deck picker trigger, below-card bar, skip in header, and content-hugging stage', () => {
     const html = renderToStaticMarkup(
       <AnkiView
         initialSubTab="review"
+        store={makeMockStore({
+          newNoteModels: [{ id: 1, name: 'Basic', fields: ['Front', 'Back'], templates: {}, css: '' }],
+          noteDecks: [{ id: 10, name: 'Medicine::Cardiology', config: {}, stats: {} }],
+        })}
+        lectures={[]}
+        theme="light"
+        onToggleTheme={() => {}}
+        onJumpToSmle={() => {}}
+      />,
+    );
+    assert.match(html, /data-testid="anki-progress-strip"/);
+    assert.match(html, /5 من 100 اليوم/);
+    assert.match(html, /data-testid="anki-remaining-count"[^>]*>المتبقي 1</);
+    assert.match(html, /لم تتم المزامنة بعد/);
+    // DailyCard is no longer rendered inside AnkiView Review tab
+    assert.doesNotMatch(html, /data-testid="anki-daily-card"/);
+    assert.match(html, /data-testid="anki-review-bar"/);
+    assert.match(html, /data-testid="anki-deck-picker-trigger"[^>]*aria-haspopup="dialog"[^>]*aria-expanded="false"/);
+    assert.match(html, /data-testid="anki-deck-picker-due-pill"[^>]*>1 مستحقة</);
+    assert.match(html, /كل المجموعات/);
+    assert.doesNotMatch(html, /data-testid="anki-deck-select"/);
+    assert.match(html, /data-testid="anki-dry-run-toggle-btn"/);
+    assert.match(html, /data-testid="anki-filter-btn"[^>]*aria-expanded="false"/);
+    // Filter & deck popovers start closed
+    assert.doesNotMatch(html, /data-testid="anki-filter-popover"/);
+    assert.doesNotMatch(html, /data-testid="anki-deck-picker-popover"/);
+    // Below-card action bar with Add Note (kbd A), Undo (kbd Z, disabled), and AnkiMobile link
+    assert.match(html, /data-testid="anki-below-card-bar"/);
+    assert.match(html, /data-testid="anki-open-add-note-btn"/);
+    assert.match(html, /<kbd[^>]*>A<\/kbd>/);
+    assert.match(html, /data-testid="anki-undo-review"[^>]*disabled/);
+    assert.match(html, /<kbd[^>]*>Z<\/kbd>/);
+    assert.match(html, /href="anki:\/\/"[^>]*data-testid="anki-open-mobile-link"/);
+    // Skip button moved to card header (appears once total)
+    assert.equal((html.match(/data-testid="anki-skip-card"/g) ?? []).length, 1);
+    assert.match(html, /data-testid="anki-skip-card"[^>]*title="S"/);
+    // Show Answer has Space kbd hint
+    assert.match(html, /data-testid="anki-show-answer-btn"/);
+    assert.match(html, /Space/);
+    // Content-hugging stage (no fixed viewport height stretching)
+    assert.match(html, /min-h-\[260px\]/);
+    assert.doesNotMatch(html, /lg:h-\[calc\(100dvh-76px\)\]/);
+  });
+
+  it('renders AnkiDeckPicker trigger with selected deck leaf name and due pill styling', () => {
+    const dueHtml = renderToStaticMarkup(
+      <AnkiDeckPicker
+        value="AnKing::Medicine::Cardiology"
+        onChange={() => {}}
+        decks={[
+          { deckName: 'AnKing::Medicine::Cardiology', dueCount: 4 },
+          { deckName: 'AnKing::Surgery', dueCount: 0 },
+        ]}
+        totalDueCount={4}
+      />,
+    );
+    assert.match(dueHtml, /data-testid="anki-deck-picker-trigger"/);
+    assert.match(dueHtml, /Cardiology/);
+    assert.match(dueHtml, /anki-deck-due-pill-active[^>]*>4 مستحقة</);
+
+    const emptyHtml = renderToStaticMarkup(
+      <AnkiDeckPicker
+        value="AnKing::Surgery"
+        onChange={() => {}}
+        decks={[
+          { deckName: 'AnKing::Medicine::Cardiology', dueCount: 4 },
+          { deckName: 'AnKing::Surgery', dueCount: 0 },
+        ]}
+        totalDueCount={4}
+      />,
+    );
+    assert.match(emptyHtml, /Surgery/);
+    assert.match(emptyHtml, /anki-deck-due-pill-muted[^>]*>0 مستحقة</);
+  });
+
+  it('renders AnkiAddNoteModal with standard fields and Image Occlusion editor branch', () => {
+    assert.equal(
+      renderToStaticMarkup(
+        <AnkiAddNoteModal
+          open={false}
+          onClose={() => {}}
+          store={makeMockStore()}
+          run={() => {}}
+        />,
+      ),
+      '',
+    );
+
+    const basicHtml = renderToStaticMarkup(
+      <AnkiAddNoteModal
+        open
+        onClose={() => {}}
+        store={makeMockStore({
+          newNoteModels: [{ id: 1, name: 'Basic', fields: ['Front', 'Back'], templates: {}, css: '' }],
+          noteDecks: [{ id: 10, name: 'Medicine::Cardiology', config: {}, stats: {} }],
+        })}
+        run={() => {}}
+      />,
+    );
+    assert.match(basicHtml, /role="dialog"[^>]*aria-modal="true"[^>]*data-testid="anki-add-note-modal"/);
+    assert.match(basicHtml, /إضافة ملاحظة جديدة/);
+    assert.match(basicHtml, /data-testid="anki-new-note-deck"/);
+    assert.match(basicHtml, /data-testid="anki-new-note-model"/);
+    assert.match(basicHtml, /data-testid="anki-new-note"/);
+    assert.match(basicHtml, /name="Front"/);
+    assert.match(basicHtml, /name="Back"/);
+    assert.match(basicHtml, /data-testid="anki-add-note-cancel-btn"/);
+    assert.match(basicHtml, /data-testid="anki-add-note-submit-btn"/);
+
+    const ioHtml = renderToStaticMarkup(
+      <AnkiAddNoteModal
+        open
+        onClose={() => {}}
+        store={makeMockStore({
+          newNoteModels: [{ id: 2, name: 'Image Occlusion', fields: ['Occlusion', 'Image', 'Header'], templates: {}, css: '' }],
+          noteDecks: [{ id: 10, name: 'Anatomy', config: {}, stats: {} }],
+        })}
+        run={() => {}}
+      />,
+    );
+    assert.match(ioHtml, /data-testid="anki-add-note-modal"/);
+    assert.match(ioHtml, /data-testid="anki-new-io-note"/);
+  });
+
+  it('renders semantic 4-column rating buttons with intervals and <kbd> 1-4 hints', () => {
+    const html = renderToStaticMarkup(
+      <AnkiRatingButtons
+        intervals={{ 1: '<10 د', 2: '<15 د', 3: '1 ي', 4: '4 ي' }}
+        onRate={() => {}}
+      />,
+    );
+    assert.match(html, /grid-cols-2 sm:grid-cols-4/);
+    for (const ease of [1, 2, 3, 4] as const) {
+      assert.match(html, new RegExp(`data-testid="anki-rate-${ease}"`));
+      assert.match(html, new RegExp(`anki-rate-btn-${ease}`));
+      assert.match(html, new RegExp(`data-testid="anki-rate-interval-${ease}"`));
+      assert.match(html, new RegExp(`<kbd[^>]*>${ease}</kbd>`));
+    }
+  });
+
+  it('renders Airy Settings shell with sidebar section switching, masked endpoint, saved-token pill, and conflicts', () => {
+    const mockListing = {
+      profileId: 'p1',
+      profileName: 'User 1',
+      collectionId: 'c1',
+      syncWriteEnabled: true,
+      summary: { activeCards: 502, suspendedCards: 35057, totalCards: 35559 },
+      drivePoller: {
+        enabled: true,
+        running: true,
+        intervalSeconds: 120,
+        lastIngestAt: null,
+        lastSuccessAt: null,
+        lastError: null,
+        archivedBatches: 4,
+        heldBatches: 1,
+      },
+      decks: [{ id: 1, name: 'AnKing Step Deck', activeCount: 502, suspendedCount: 35057, totalCount: 35559 }],
+    };
+
+    // Default 'pc' section
+    const pcHtml = renderToStaticMarkup(
+      <AnkiView
+        initialSubTab="settings"
+        store={makeMockStore({ hasSavedToken: true, listing: mockListing })}
+        lectures={[]}
+        theme="light"
+        onToggleTheme={() => {}}
+        onJumpToSmle={() => {}}
+      />,
+    );
+    assert.match(pcHtml, /data-testid="anki-connection-pill"[^>]*anki-status-pill-ok/);
+    assert.match(pcHtml, /متصل بالحاسوب/);
+    assert.match(pcHtml, /data-testid="anki-settings-shell"/);
+    assert.match(pcHtml, /data-testid="anki-settings-nav"/);
+    assert.match(pcHtml, /data-testid="anki-settings-section-pc"/);
+    assert.doesNotMatch(pcHtml, /data-testid="anki-settings-section-drive"/);
+    assert.doesNotMatch(pcHtml, /data-testid="anki-settings-section-prefs"/);
+    assert.doesNotMatch(pcHtml, /data-testid="anki-settings-section-dev"/);
+    assert.match(pcHtml, /data-testid="anki-saved-token-indicator"/);
+    assert.match(pcHtml, /متصل • الرمز محفوظ/);
+    assert.match(pcHtml, /data-testid="anki-endpoint-reveal-btn"[^>]*aria-pressed="false"/);
+    assert.match(pcHtml, /data-testid="anki-endpoint-copy-btn"/);
+    // Endpoint is masked by default (does not expose full hostname)
+    assert.doesNotMatch(pcHtml, /desktop-omrjqs4\.tail0fc5bf\.ts\.net/);
+    assert.match(pcHtml, /des••••s4\.tail0fc5bf\.ts\.net:9443/);
+    assert.match(pcHtml, /data-testid="anki-change-token-btn"/);
+    assert.match(pcHtml, /data-testid="anki-forget-token-btn"/);
+    // Password field collapsed until user chooses "تغيير الرمز"
+    assert.doesNotMatch(pcHtml, /data-testid="anki-bridge-key-input"/);
+    // Live active/suspended/total stat tiles
+    assert.match(pcHtml, /502/);
+    assert.match(pcHtml, /35,057/);
+    assert.match(pcHtml, /35,559/);
+
+    // Drive section with empty conflicts
+    const driveHtml = renderToStaticMarkup(
+      <AnkiView
+        initialSubTab="settings"
+        initialSettingsSection="drive"
+        store={makeMockStore({ hasSavedToken: true, listing: mockListing })}
+        lectures={[]}
+        theme="light"
+        onToggleTheme={() => {}}
+        onJumpToSmle={() => {}}
+      />,
+    );
+    assert.match(driveHtml, /data-testid="anki-settings-section-drive"/);
+    assert.doesNotMatch(driveHtml, /data-testid="anki-settings-section-pc"/);
+    assert.match(driveHtml, /data-testid="anki-drive-poller-status"/);
+    assert.match(driveHtml, /الدمج التلقائي: نشط/);
+    assert.match(driveHtml, /تعارضات المزامنة \(0\)/);
+    assert.match(driveHtml, /لا توجد تعارضات/);
+
+    // Drive section with active conflict row
+    const conflictRow: QueuedEvent = {
+      event: {
+        id: 'evt-conflict-1',
+        profileId: 'p1',
+        kind: 'note-edit',
+        noteId: 123,
+        baseRevision: { note: 1 },
+        fields: { Front: 'local' },
+        createdAt: new Date().toISOString(),
+        media_refs: [],
+      },
+      status: 'conflict',
+      conflict: {
+        reason: 'overlapping_fields',
+        details: { fields: { Front: { base: 'orig', pc: 'pc-val', offline: 'local' } } },
+      },
+    };
+    const conflictHtml = renderToStaticMarkup(
+      <AnkiView
+        initialSubTab="settings"
+        initialSettingsSection="drive"
+        store={makeMockStore({ profileQueue: [conflictRow] })}
+        lectures={[]}
+        theme="light"
+        onToggleTheme={() => {}}
+        onJumpToSmle={() => {}}
+      />,
+    );
+    assert.match(conflictHtml, /تعارضات المزامنة \(1\)/);
+    assert.match(conflictHtml, /تعديلان على الحقل نفسه/);
+    assert.match(conflictHtml, /عرض التعارض/);
+
+    // Prefs section
+    const prefsHtml = renderToStaticMarkup(
+      <AnkiView
+        initialSubTab="settings"
+        initialSettingsSection="prefs"
         store={makeMockStore()}
         lectures={[]}
         theme="light"
@@ -200,45 +457,152 @@ describe('Phase 2 Anki UI components', () => {
         onJumpToSmle={() => {}}
       />,
     );
-    assert.match(html, /data-testid="anki-review-bar"/);
-    assert.match(html, /data-testid="anki-deck-select"/);
-    assert.match(html, /data-testid="anki-remaining-count"[^>]*>المتبقي 1</);
-    assert.match(html, /data-testid="anki-dry-run-toggle-btn"/);
-    assert.match(html, /data-testid="anki-filter-btn"[^>]*aria-expanded="false"/);
-    // Filter popover starts closed
-    assert.doesNotMatch(html, /data-testid="anki-filter-popover"/);
-    // Undo hidden when no pending undoable review
-    assert.doesNotMatch(html, /data-testid="anki-undo-review"/);
-    // Content-hugging stage (no fixed viewport height stretching)
-    assert.match(html, /min-h-\[260px\]/);
-    assert.doesNotMatch(html, /lg:h-\[calc\(100dvh-76px\)\]/);
-  });
+    assert.match(prefsHtml, /data-testid="anki-settings-section-prefs"/);
+    assert.match(prefsHtml, /data-testid="anki-show-rating-intervals-toggle"/);
+    assert.match(prefsHtml, /الانتقال إلى المحاضرات/);
 
-  it('renders balanced 2-column Settings layout with compact saved-token pill and conflict row', () => {
-    const html = renderToStaticMarkup(
+    // Dev section
+    const devHtml = renderToStaticMarkup(
       <AnkiView
         initialSubTab="settings"
-        store={makeMockStore({ hasSavedToken: true })}
+        initialSettingsSection="dev"
+        store={makeMockStore()}
         lectures={[]}
         theme="light"
         onToggleTheme={() => {}}
         onJumpToSmle={() => {}}
       />,
     );
-    assert.match(html, /data-testid="anki-settings-grid"/);
-    assert.match(html, /data-testid="anki-settings-col-1"/);
-    assert.match(html, /data-testid="anki-settings-col-2"/);
-    assert.match(html, /data-testid="anki-saved-token-indicator"/);
-    assert.match(html, /data-testid="anki-change-token-btn"/);
-    assert.match(html, /data-testid="anki-forget-token-btn"/);
-    // Password field collapsed until user chooses "تغيير الرمز"
-    assert.doesNotMatch(html, /data-testid="anki-bridge-key-input"/);
-    // Compact zero-conflict card
-    assert.match(html, /تعارضات المزامنة \(0\)/);
-    assert.match(html, /لا توجد تعارضات/);
-    // Preview mode card sits inside Column 2 after the other cards
-    assert.ok(html.indexOf('data-testid="anki-settings-col-2"') < html.indexOf('data-testid="anki-preview-settings-card"'));
-    assert.ok(html.indexOf('تفضيلات المراجعة') < html.indexOf('data-testid="anki-preview-settings-card"'));
+    assert.match(devHtml, /data-testid="anki-settings-section-dev"/);
+    assert.match(devHtml, /data-testid="anki-preview-settings-card"/);
+    assert.match(devHtml, /data-testid="anki-preview-enable-btn"/);
+
+    // All sections stacked
+    const allHtml = renderToStaticMarkup(
+      <AnkiView
+        initialSubTab="settings"
+        initialSettingsSection="all"
+        store={makeMockStore({ hasSavedToken: false, previewMode: true })}
+        lectures={[]}
+        theme="light"
+        onToggleTheme={() => {}}
+        onJumpToSmle={() => {}}
+      />,
+    );
+    assert.match(allHtml, /data-testid="anki-settings-section-pc"/);
+    assert.match(allHtml, /data-testid="anki-settings-section-drive"/);
+    assert.match(allHtml, /data-testid="anki-settings-section-prefs"/);
+    assert.match(allHtml, /data-testid="anki-settings-section-dev"/);
+    assert.match(allHtml, /data-testid="anki-preview-settings-exit-btn"/);
+  });
+
+  it('TopBar Focus Mode hides nav links and new-habit button while keeping controls visible', () => {
+    const normalHtml = renderToStaticMarkup(
+      <TopBar
+        activeView="anki"
+        onSelectView={() => {}}
+        onOpenNewHabit={() => {}}
+        ankiDueCount={12}
+        theme="light"
+        onToggleTheme={() => {}}
+        focusMode={false}
+        onToggleFocusMode={() => {}}
+      />,
+    );
+    assert.match(normalHtml, /aria-label="التنقل الرئيسي"/);
+    assert.match(normalHtml, /aria-label="التنقل للجوال"/);
+    assert.match(normalHtml, /aria-label="إضافة عادة جديدة"/);
+    assert.match(normalHtml, /data-testid="topbar-anki-due-badge"[^>]*>12</);
+    assert.match(normalHtml, /data-testid="topbar-focus-toggle"[^>]*aria-pressed="false"/);
+    assert.match(normalHtml, /data-testid="topbar-theme-toggle"/);
+
+    const focusedHtml = renderToStaticMarkup(
+      <TopBar
+        activeView="anki"
+        onSelectView={() => {}}
+        onOpenNewHabit={() => {}}
+        ankiDueCount={12}
+        theme="dark"
+        onToggleTheme={() => {}}
+        focusMode
+        onToggleFocusMode={() => {}}
+      />,
+    );
+    assert.doesNotMatch(focusedHtml, /aria-label="التنقل الرئيسي"/);
+    assert.doesNotMatch(focusedHtml, /aria-label="التنقل للجوال"/);
+    assert.doesNotMatch(focusedHtml, /aria-label="إضافة عادة جديدة"/);
+    assert.match(focusedHtml, /إيقاع/);
+    assert.match(focusedHtml, /data-testid="topbar-focus-toggle"[^>]*aria-pressed="true"/);
+    assert.match(focusedHtml, /data-testid="topbar-theme-toggle"/);
+  });
+
+  it('maskBridgeUrl masks hostnames safely across tailnet, IP, and invalid inputs', () => {
+    assert.equal(
+      maskBridgeUrl('https://desktop-abc.tailnet.ts.net:9443'),
+      'https://des••••bc.tailnet.ts.net:9443',
+    );
+    assert.equal(maskBridgeUrl('http://127.0.0.1:18766'), 'http://127.•••.•••.1:18766');
+    assert.equal(maskBridgeUrl(''), '');
+    assert.equal(maskBridgeUrl('   '), '');
+    assert.equal(maskBridgeUrl('not a url'), 'no••••rl');
+    assert.equal(maskBridgeUrl('abc'), '••••');
+    assert.equal(
+      maskBridgeUrl('https://user:secret@desktop-abc.tailnet.ts.net:9443/v1'),
+      'https://des••••bc.tailnet.ts.net:9443/v1',
+    );
+    const schemeless = maskBridgeUrl('user:pass@bad-host:9443');
+    assert.doesNotMatch(schemeless, /pass/);
+    assert.doesNotMatch(schemeless, /bad-host/);
+    assert.equal(schemeless, '••••');
+    const jsScheme = maskBridgeUrl('javascript:alert(1)');
+    assert.doesNotMatch(jsScheme, /alert/);
+    assert.equal(jsScheme, '••••');
+  });
+
+  it('B2: AnkiAddNoteModal sets tabIndex=-1, dir="auto" on deck select, and disables submit in dry-run mode', () => {
+    const html = renderToStaticMarkup(
+      <AnkiAddNoteModal
+        open
+        onClose={() => {}}
+        store={makeMockStore({
+          dryRunMode: true,
+          newNoteModels: [{ id: 1, name: 'Basic', fields: ['Front', 'Back'], templates: {}, css: '' }],
+          noteDecks: [{ id: 10, name: 'Medicine::Cardiology', config: {}, stats: {} }],
+        })}
+        run={() => {}}
+      />,
+    );
+    assert.match(html, /tabindex="-1"[^>]*role="dialog"/);
+    assert.match(html, /dir="auto"[^>]*data-testid="anki-new-note-deck"/);
+    assert.match(html, /data-testid="anki-add-note-dry-run-notice"/);
+    assert.match(html, /disabled=""[^>]*data-testid="anki-add-note-submit-btn"/);
+  });
+
+  it('B3: AnkiIoViewer keyboard guard suppresses shortcuts when any [role="dialog"] is open', () => {
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    let lastSelector = '';
+    try {
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: {
+          querySelector: (selector: string) => {
+            lastSelector = selector;
+            return selector.includes('[role="dialog"]') ? ({} as Element) : null;
+          },
+        },
+      });
+      assert.equal(isIoEditableTarget(null), true);
+      assert.match(lastSelector, /\[role="dialog"\]/);
+
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: { querySelector: () => null },
+      });
+      assert.equal(isIoEditableTarget(null), false);
+    } finally {
+      if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument);
+      else Reflect.deleteProperty(globalThis, 'document');
+    }
   });
 
   it('B3: omits fields.Audio and [sound:...] from revealed Word card sideHtml', () => {
@@ -421,5 +785,32 @@ describe('Phase 2 Anki UI components', () => {
     );
     assert.match(settingsHtml, /data-testid="anki-dry-run-notice"/);
     assert.match(settingsHtml, /data-testid="anki-dry-run-notice-dismiss-btn"/);
+  });
+
+  it('Phase 3: deck picker shows 0 due cards when active profile has empty dueCards despite stale deck counts', () => {
+    const baseStore = makeMockStore();
+    const html = renderToStaticMarkup(
+      <AnkiView
+        initialSubTab="review"
+        store={{
+          ...baseStore,
+          settings: { deck: '', subdecks: true, horizon: 'whole' },
+          snapshot: {
+            ...baseStore.snapshot,
+            decks: [
+              { deckName: 'AnKing Step Deck', specialty: 'Medicine', dueCards: 7, totalCards: 10 },
+              { deckName: 'Surgery', specialty: 'Surgery', dueCards: 3, totalCards: 5 },
+            ],
+            dueCards: [],
+          },
+        }}
+        lectures={[]}
+        theme="light"
+        onToggleTheme={() => {}}
+        onJumpToSmle={() => {}}
+      />,
+    );
+    assert.match(html, /data-testid="anki-deck-picker-due-pill"[^>]*anki-deck-due-pill-muted[^>]*>0 مستحقة</);
+    assert.doesNotMatch(html, /data-testid="anki-deck-picker-due-pill"[^>]*>1 مستحقة</);
   });
 });

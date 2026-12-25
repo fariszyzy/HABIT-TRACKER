@@ -1,4 +1,4 @@
-import { Moon, Plus, Sun } from 'lucide-react';
+import { Focus, Moon, Plus, Sun } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ThemeMode } from '../hooks/useThemeMode';
 
@@ -11,6 +11,8 @@ interface TopBarProps {
   ankiDueCount?: number;
   theme: ThemeMode;
   onToggleTheme: () => void;
+  focusMode?: boolean;
+  onToggleFocusMode?: () => void;
 }
 
 const NAV_ITEMS: { id: AppView; label: string }[] = [
@@ -28,6 +30,8 @@ export function TopBar({
   ankiDueCount = 0,
   theme,
   onToggleTheme,
+  focusMode = false,
+  onToggleFocusMode,
 }: TopBarProps) {
   return (
     <header className="sticky top-0 z-30 bg-[#F6F3EE]/90 backdrop-blur-md border-b border-[#1C1917]/[0.06]">
@@ -56,43 +60,65 @@ export function TopBar({
         </button>
 
         {/* Zone 2: Clean single-line navigation links */}
-        <nav
-          aria-label="التنقل الرئيسي"
-          className="hidden md:flex items-center gap-6 lg:gap-7 text-sm font-medium"
-        >
-          {NAV_ITEMS.map((item) => {
-            const isActive = activeView === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onSelectView(item.id)}
-                aria-current={isActive ? 'page' : undefined}
-                className={`relative py-2 whitespace-nowrap shrink-0 inline-flex items-baseline gap-1.5 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1C1917] ${
-                  isActive
-                    ? 'text-[#1C1917] font-semibold'
-                    : 'text-[#78716C] hover:text-[#1C1917]'
-                }`}
-              >
-                <span>{item.label}</span>
-                {item.id === 'anki' && ankiDueCount > 0 && (
-                  <span className="font-mono text-[11px] text-[#A68460] tabular-nums">
-                    {ankiDueCount}
-                  </span>
-                )}
-                {isActive && (
-                  <span
-                    className="absolute bottom-0 inset-x-0 h-[2px] bg-[#1C1917]"
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
-            );
-          })}
-        </nav>
+        {!focusMode && (
+          <nav
+            aria-label="التنقل الرئيسي"
+            className="hidden md:flex items-center gap-6 lg:gap-7 text-sm font-medium"
+          >
+            {NAV_ITEMS.map((item) => {
+              const isActive = activeView === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onSelectView(item.id)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`relative py-2 whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1C1917] ${
+                    isActive
+                      ? 'text-[#1C1917] font-semibold'
+                      : 'text-[#78716C] hover:text-[#1C1917]'
+                  }`}
+                >
+                  <span>{item.label}</span>
+                  {item.id === 'anki' && ankiDueCount > 0 && (
+                    <span
+                      data-testid="topbar-anki-due-badge"
+                      className="rounded-full bg-[var(--anki-surface,#FFFFFF)] border border-[var(--anki-border,#E7E1D6)] px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-[var(--anki-text-muted,#6E6A61)] tabular-nums"
+                    >
+                      {ankiDueCount}
+                    </span>
+                  )}
+                  {isActive && (
+                    <span
+                      className="absolute bottom-0 inset-x-0 h-[2px] bg-[#1C1917]"
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        )}
 
-        {/* Zone 3: Theme Toggle + Install Prompt + Primary Action */}
+        {/* Zone 3: Focus Mode Toggle + Theme Toggle + Install Prompt + Primary Action */}
         <div className="flex items-center gap-2 shrink-0">
+          {onToggleFocusMode && (
+            <button
+              type="button"
+              onClick={onToggleFocusMode}
+              data-testid="topbar-focus-toggle"
+              aria-pressed={focusMode}
+              className={`h-9 px-3 rounded-full border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors shrink-0 cursor-pointer ${
+                focusMode
+                  ? 'bg-[var(--anki-primary,#1F1E1B)] border-[var(--anki-primary,#1F1E1B)] text-[var(--anki-primary-text,#FFFFFF)]'
+                  : 'bg-[var(--anki-surface,#FFFFFF)] border-[var(--anki-border,#E7E1D6)] text-[var(--anki-text-muted,#6E6A61)] hover:text-[var(--anki-text,#1C1B18)]'
+              }`}
+            >
+              <Focus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>وضع التركيز</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onToggleTheme}
@@ -107,52 +133,56 @@ export function TopBar({
             )}
           </button>
 
-          <PWAInstallButton variant="compact" />
-          <button
-            type="button"
-            onClick={onOpenNewHabit}
-            aria-label="إضافة عادة جديدة"
-            className="h-10 px-4 sm:px-4.5 rounded-full bg-[#1C1917] text-[#F6F3EE] text-sm font-medium inline-flex items-center gap-2 hover:bg-[#292524] active:scale-[0.97] transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1C1917]"
-          >
-            <Plus className="w-4 h-4" strokeWidth={2.2} aria-hidden="true" />
-            <span className="hidden sm:inline">عادة جديدة</span>
-          </button>
+          {!focusMode && <PWAInstallButton variant="compact" />}
+          {!focusMode && (
+            <button
+              type="button"
+              onClick={onOpenNewHabit}
+              aria-label="إضافة عادة جديدة"
+              className="h-10 px-4 sm:px-4.5 rounded-full bg-[#1C1917] text-[#F6F3EE] text-sm font-medium inline-flex items-center gap-2 hover:bg-[#292524] active:scale-[0.97] transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1C1917]"
+            >
+              <Plus className="w-4 h-4" strokeWidth={2.2} aria-hidden="true" />
+              <span className="hidden sm:inline">عادة جديدة</span>
+            </button>
+          )}
         </div>
       </div>
 
       {/* Mobile Navigation Row (compact, within 15% mobile sticky cap) */}
-      <nav
-        aria-label="التنقل للجوال"
-        className="md:hidden border-t border-[#1C1917]/[0.05] px-3 flex items-center justify-around h-11 overflow-x-auto no-scrollbar"
-      >
-        {NAV_ITEMS.map((item) => {
-          const isActive = activeView === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onSelectView(item.id)}
-              aria-current={isActive ? 'page' : undefined}
-              className={`relative h-full px-2.5 text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors ${
-                isActive ? 'text-[#1C1917] font-semibold' : 'text-[#78716C]'
-              }`}
-            >
-              <span>{item.label}</span>
-              {item.id === 'anki' && ankiDueCount > 0 && (
-                <span className="font-mono text-[10px] text-[#A68460] tabular-nums">
-                  {ankiDueCount}
-                </span>
-              )}
-              {isActive && (
-                <span
-                  className="absolute bottom-0 inset-x-1 h-[2px] bg-[#1C1917]"
-                  aria-hidden="true"
-                />
-              )}
-            </button>
-          );
-        })}
-      </nav>
+      {!focusMode && (
+        <nav
+          aria-label="التنقل للجوال"
+          className="md:hidden border-t border-[#1C1917]/[0.05] px-3 flex items-center justify-around h-11 overflow-x-auto no-scrollbar"
+        >
+          {NAV_ITEMS.map((item) => {
+            const isActive = activeView === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelectView(item.id)}
+                aria-current={isActive ? 'page' : undefined}
+                className={`relative h-full px-2.5 text-xs font-medium whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-colors ${
+                  isActive ? 'text-[#1C1917] font-semibold' : 'text-[#78716C]'
+                }`}
+              >
+                <span>{item.label}</span>
+                {item.id === 'anki' && ankiDueCount > 0 && (
+                  <span className="rounded-full bg-[var(--anki-surface,#FFFFFF)] border border-[var(--anki-border,#E7E1D6)] px-1.5 py-0.5 font-mono text-[9px] leading-none font-semibold text-[var(--anki-text-muted,#6E6A61)] tabular-nums">
+                    {ankiDueCount}
+                  </span>
+                )}
+                {isActive && (
+                  <span
+                    className="absolute bottom-0 inset-x-1 h-[2px] bg-[#1C1917]"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      )}
     </header>
   );
 }

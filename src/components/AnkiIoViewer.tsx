@@ -21,10 +21,10 @@ type ResourceTabsComponent = React.ComponentType<{
 const floatingIconBtn = 'inline-flex h-7 w-7 items-center justify-center rounded-full text-current hover:bg-[#1C1917]/8 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-default';
 const floatingActionPill = 'anki-floating-pill inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-semibold cursor-pointer transition-opacity hover:opacity-95 disabled:opacity-45 disabled:cursor-default whitespace-nowrap';
 
-const isEditableTarget = (target: EventTarget | null) => {
-  if (typeof document !== 'undefined' && document.querySelector('dialog[open]')) return true;
-  if (!(target instanceof Element)) return false;
-  if (target.closest('dialog')) return true;
+export const isEditableTarget = (target: EventTarget | null) => {
+  if (typeof document !== 'undefined' && document.querySelector('dialog[open], [role="dialog"]')) return true;
+  if (typeof Element === 'undefined' || !(target instanceof Element)) return false;
+  if (target.closest('dialog, [role="dialog"]')) return true;
   const tag = target.tagName.toLowerCase();
   return tag === 'input' || tag === 'textarea' || tag === 'select' || (target as HTMLElement).isContentEditable;
 };
