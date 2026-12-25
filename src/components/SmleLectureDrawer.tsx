@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
-import { Layers, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { RotateCcw, Trash2, X } from 'lucide-react';
 import {
   LectureFormInput,
   LectureTopic,
@@ -10,6 +10,7 @@ import {
   formatArabicStability,
   formatNextReviewRelativeArabic,
   getLectureRetrievabilityPct,
+  isSafeResourceLink,
 } from '../lib/fsrs';
 import { formatReviewCount } from '../utils/arabicGrammar';
 import { formatArabicShortDate } from '../utils/habitEngine';
@@ -20,11 +21,66 @@ interface SmleLectureDrawerProps {
   editingLecture: LectureTopic | null;
   todayKey: string;
   existingSpecialties: string[];
+  existingTitles?: string[];
   onClose: () => void;
   onSaveSingle: (input: LectureFormInput, editingId?: string) => Promise<void>;
   onBulkAdd: (rawLines: string, specialty: string) => Promise<number>;
   onResetSchedule: (lectureId: string) => Promise<void>;
   onDelete: (lectureId: string) => Promise<void>;
+}
+
+export const SMLE_BULK_CAP = 100;
+
+export interface BulkLectureAnalysis {
+  titles: string[];
+  parsedCount: number;
+  duplicateCount: number;
+  uniqueNewCount: number;
+  isOverCap: boolean;
+}
+
+export function parseBulkLectureLines(rawText: string): string[] {
+  return rawText
+    .split(/\r?\n/)
+    .map((line) => line.trimStart().replace(/^(?:[-•*]\s+|\d+[.)]\s+)/, '').trim())
+    .filter((line) => line.length > 0);
+}
+
+export function analyzeBulkLectureLines(
+  rawText: string,
+  existingTitles: readonly string[] = [],
+  cap = SMLE_BULK_CAP
+): BulkLectureAnalysis {
+  const parsed = parseBulkLectureLines(rawText).map((line) =>
+    line.slice(0, SMLE_CONSTRAINTS.titleMaxLength)
+  );
+  const seen = new Set(existingTitles.map((t) => t.trim().toLowerCase()).filter(Boolean));
+  const unique: string[] = [];
+  let duplicateCount = 0;
+
+  for (const line of parsed) {
+    const key = line.toLowerCase();
+    if (seen.has(key)) {
+      duplicateCount += 1;
+      continue;
+    }
+    seen.add(key);
+    unique.push(line);
+  }
+
+  return {
+    titles: unique.slice(0, cap),
+    parsedCount: parsed.length,
+    duplicateCount,
+    uniqueNewCount: unique.length,
+    isOverCap: unique.length > cap,
+  };
+}
+
+export function SmleLectureDrawer(props: SmleLectureDrawerProps) {
+  if (!props.open) return null;
+  const drawerKey = props.editingLecture ? `edit-${props.editingLecture.id}` : `add-${props.initialTab ?? 'single'}`;
+  return <SmleLectureDrawerInner key={drawerKey} {...props} />;
 }
 
 const RATING_LABELS: Record<number, string> = {
@@ -34,31 +90,18 @@ const RATING_LABELS: Record<number, string> = {
   4: 'Easy',
 };
 
-export function SmleLectureDrawer({
-  open,
+function SmleLectureDrawerInner({
   initialTab = 'single',
   editingLecture,
   todayKey,
   existingSpecialties,
+  existingTitles = [],
   onClose,
   onSaveSingle,
   onBulkAdd,
   onResetSchedule,
   onDelete,
 }: SmleLectureDrawerProps) {
-  const [tab, setTab] = useState<'single' | 'bulk'>('single');
-  const [title, setTitle] = useState('');
-  const [specialty, setSpecialty] = useState<string>(SMLE_SPECIALTIES[0]);
-  const [useCustomSpecialty, setUseCustomSpecialty] = useState(false);
-  const [customSpecialty, setCustomSpecialty] = useState('');
-  const [highYieldNotes, setHighYieldNotes] = useState('');
-  const [resourceLink, setResourceLink] = useState('');
-  const [bulkText, setBulkText] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [confirmReset, setConfirmReset] = useState(false);
-
   const allSpecialtyChoices = useMemo(() => {
     const set = new Set<string>(SMLE_SPECIALTIES);
     for (const s of existingSpecialties) {
@@ -67,56 +110,38 @@ export function SmleLectureDrawer({
     return Array.from(set);
   }, [existingSpecialties]);
 
-  useEffect(() => {
-    if (!open) return;
-    setErrorMsg(null);
-    setConfirmDelete(false);
-    setConfirmReset(false);
-    setSaving(false);
+  const initialInList = editingLecture ? allSpecialtyChoices.includes(editingLecture.specialty) : true;
 
-    if (editingLecture) {
-      setTab('single');
-      setTitle(editingLecture.title);
-      if (allSpecialtyChoices.includes(editingLecture.specialty)) {
-        setSpecialty(editingLecture.specialty);
-        setUseCustomSpecialty(false);
-        setCustomSpecialty('');
-      } else {
-        setUseCustomSpecialty(true);
-        setCustomSpecialty(editingLecture.specialty);
-      }
-      setHighYieldNotes(editingLecture.highYieldNotes);
-      setResourceLink(editingLecture.resourceLink);
-      setBulkText('');
-    } else {
-      setTab(initialTab);
-      setTitle('');
-      setSpecialty(SMLE_SPECIALTIES[0]);
-      setUseCustomSpecialty(false);
-      setCustomSpecialty('');
-      setHighYieldNotes('');
-      setResourceLink('');
-      setBulkText('');
-    }
-  }, [open, editingLecture, initialTab, allSpecialtyChoices]);
+  const [tab, setTab] = useState<'single' | 'bulk'>(editingLecture ? 'single' : initialTab);
+  const [title, setTitle] = useState(editingLecture?.title ?? '');
+  const [specialty, setSpecialty] = useState<string>(
+    editingLecture && initialInList ? editingLecture.specialty : SMLE_SPECIALTIES[0]
+  );
+  const [useCustomSpecialty, setUseCustomSpecialty] = useState(Boolean(editingLecture && !initialInList));
+  const [customSpecialty, setCustomSpecialty] = useState(
+    editingLecture && !initialInList ? editingLecture.specialty : ''
+  );
+  const [highYieldNotes, setHighYieldNotes] = useState(editingLecture?.highYieldNotes ?? '');
+  const [resourceLink, setResourceLink] = useState(editingLecture?.resourceLink ?? '');
+  const [bulkText, setBulkText] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
 
   useEffect(() => {
-    if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !saving) onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, saving, onClose]);
+  }, [saving, onClose]);
 
-  const bulkLineCount = useMemo(() => {
-    return bulkText
-      .split(/\r?\n/)
-      .map((l) => l.replace(/^[-•*\d.)\s]+/, '').trim())
-      .filter((l) => l.length > 0).length;
-  }, [bulkText]);
-
-  if (!open) return null;
+  const bulkAnalysis = useMemo(
+    () => analyzeBulkLectureLines(bulkText, existingTitles, SMLE_BULK_CAP),
+    [bulkText, existingTitles]
+  );
+  const bulkLineCount = bulkAnalysis.titles.length;
 
   const resolvedSpecialty = (useCustomSpecialty ? customSpecialty : specialty).trim() || 'Other';
 
@@ -126,8 +151,12 @@ export function SmleLectureDrawer({
     setErrorMsg(null);
 
     if (tab === 'bulk' && !editingLecture) {
-      if (bulkLineCount === 0) {
+      if (bulkAnalysis.parsedCount === 0) {
         setErrorMsg('ألصق عنوان محاضرة واحدة على الأقل (كل محاضرة في سطر منفصل).');
+        return;
+      }
+      if (bulkLineCount === 0) {
+        setErrorMsg('جميع العناوين الملصقة مكررة وموجودة مسبقاً.');
         return;
       }
       setSaving(true);
@@ -147,6 +176,12 @@ export function SmleLectureDrawer({
       return;
     }
 
+    const trimmedLink = resourceLink.trim();
+    if (trimmedLink && !isSafeResourceLink(trimmedLink)) {
+      setErrorMsg('الرابط يجب أن يبدأ بـ https:// أو http:// أو obsidian:// أو notion://');
+      return;
+    }
+
     setSaving(true);
     try {
       await onSaveSingle(
@@ -154,7 +189,7 @@ export function SmleLectureDrawer({
           title: title.trim(),
           specialty: resolvedSpecialty,
           highYieldNotes: highYieldNotes.trim(),
-          resourceLink: resourceLink.trim(),
+          resourceLink: trimmedLink,
         },
         editingLecture?.id
       );
@@ -204,21 +239,19 @@ export function SmleLectureDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#1C1917]/35 backdrop-blur-[2px] flex justify-end"
+      className="smle-drawer-backdrop"
       role="dialog"
       aria-modal="true"
       aria-labelledby="smle-lecture-drawer-title"
+      data-testid="smle-lecture-drawer"
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
-      <div className="bg-[#FAF8F4] w-full max-w-lg h-full flex flex-col shadow-2xl border-r border-[#1C1917]/10">
-        {/* Drawer Header */}
-        <div className="px-6 py-4 bg-white border-b border-[#1C1917]/[0.07] flex items-center justify-between gap-3">
-          <h2
-            id="smle-lecture-drawer-title"
-            className="font-display text-lg font-bold text-[#1C1917]"
-          >
+      <aside className="smle-drawer">
+        {/* Fixed Header */}
+        <div className="smle-drawer-head">
+          <h2 id="smle-lecture-drawer-title">
             {editingLecture
               ? 'تعديل المحاضرة'
               : tab === 'bulk'
@@ -230,65 +263,61 @@ export function SmleLectureDrawer({
             onClick={onClose}
             disabled={saving}
             aria-label="إغلاق"
-            className="w-9 h-9 rounded-full text-[#78716C] hover:text-[#1C1917] hover:bg-[#F6F3EE] inline-flex items-center justify-center cursor-pointer"
+            className="smle-btn-sec"
+            style={{ height: 32, padding: '0 10px' }}
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0">
-          <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5">
+          {/* Scrollable Body */}
+          <div className="smle-drawer-body">
             {errorMsg && (
-              <div
-                role="alert"
-                className="rounded-xl bg-[#FDF0EE] border border-[#C83E2B]/25 px-3.5 py-2.5 text-xs text-[#A82A18]"
-              >
+              <div role="alert" className="smle-d-alert">
                 {errorMsg}
               </div>
             )}
 
-            {/* Single vs Bulk Toggle (Add mode only) */}
+            {/* Single vs Bulk Segmented Toggle (Add mode only) */}
             {!editingLecture && (
-              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#EFEAE2]/80">
+              <div className="smle-seg-mode" role="tablist" aria-label="وضع الإضافة">
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={tab === 'single'}
+                  data-testid="smle-drawer-mode-single"
                   onClick={() => setTab('single')}
-                  className={`h-9 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                    tab === 'single'
-                      ? 'bg-white text-[#1C1917] font-semibold shadow-xs'
-                      : 'text-[#78716C] hover:text-[#1C1917]'
-                  }`}
+                  className={tab === 'single' ? 'active' : ''}
                 >
-                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>محاضرة واحدة</span>
+                  + محاضرة واحدة
                 </button>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={tab === 'bulk'}
+                  data-testid="smle-drawer-mode-bulk"
                   onClick={() => setTab('bulk')}
-                  className={`h-9 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                    tab === 'bulk'
-                      ? 'bg-white text-[#1C1917] font-semibold shadow-xs'
-                      : 'text-[#78716C] hover:text-[#1C1917]'
-                  }`}
+                  className={tab === 'bulk' ? 'active' : ''}
                 >
-                  <Layers className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>إضافة مجمّعة (قائمة)</span>
+                  إضافة مجمّعة (قائمة)
                 </button>
               </div>
             )}
 
-            {/* Specialty Picker (Shared by Single and Bulk) */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-semibold text-[#1C1917]">التخصص الطبي</label>
+            {/* Specialty Selector (Shared by Single and Bulk) */}
+            <div className="smle-d-field">
+              <label>
+                <span>التخصص الطبي</span>
                 <button
                   type="button"
                   onClick={() => setUseCustomSpecialty((v) => !v)}
-                  className="text-xs font-medium text-[#A68460] hover:text-[#1C1917] transition-colors cursor-pointer"
+                  className="text-[11.5px] font-semibold cursor-pointer"
+                  style={{ color: 'var(--smle-text-muted)' }}
                 >
                   {useCustomSpecialty ? 'اختيار من القائمة' : '+ وسم تخصص مخصص'}
                 </button>
-              </div>
+              </label>
 
               {useCustomSpecialty ? (
                 <input
@@ -298,22 +327,18 @@ export function SmleLectureDrawer({
                   value={customSpecialty}
                   onChange={(e) => setCustomSpecialty(e.target.value)}
                   placeholder="مثال: Dermatology, Orthopedics, Emergency..."
-                  className="w-full h-11 rounded-xl bg-white border border-[#1C1917]/12 px-3.5 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:outline-none focus:border-[#1C1917]"
                 />
               ) : (
-                <div className="flex flex-wrap gap-1.5">
+                <div className="smle-pill-choices" data-testid="smle-drawer-specialties">
                   {allSpecialtyChoices.map((spec) => {
                     const active = specialty === spec;
                     return (
                       <button
                         key={spec}
                         type="button"
+                        aria-pressed={active}
                         onClick={() => setSpecialty(spec)}
-                        className={`h-8 px-3 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                          active
-                            ? 'bg-[#1C1917] text-white'
-                            : 'bg-white border border-[#1C1917]/10 text-[#57534E] hover:border-[#1C1917]/30'
-                        }`}
+                        className={`smle-p-choice${active ? ' active' : ''}`}
                       >
                         {spec}
                       </button>
@@ -324,63 +349,89 @@ export function SmleLectureDrawer({
             </div>
 
             {tab === 'bulk' && !editingLecture ? (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label htmlFor="smle-bulk-input" className="text-xs font-semibold text-[#1C1917]">
-                    عناوين المحاضرات (عنوان واحد في كل سطر)
+              <div className="flex flex-col gap-2.5" data-testid="smle-bulk-fields">
+                <div className="smle-d-field">
+                  <label htmlFor="smle-bulk-input">
+                    <span>عناوين المحاضرات (عنوان واحد في كل سطر)</span>
+                    <span
+                      data-testid="smle-bulk-count"
+                      className="tabular-nums"
+                      style={{ color: 'var(--smle-green)', fontWeight: 700 }}
+                    >
+                      {bulkLineCount} محاضرة
+                    </span>
                   </label>
-                  <span className="font-mono text-xs text-[#A68460] tabular-nums">
-                    {bulkLineCount} محاضرة
-                  </span>
+                  <textarea
+                    id="smle-bulk-input"
+                    data-testid="smle-bulk-input"
+                    dir="ltr"
+                    style={{ minHeight: 170 }}
+                    value={bulkText}
+                    onChange={(e) => setBulkText(e.target.value)}
+                    placeholder={`Acute Coronary Syndrome (STEMI/NSTEMI)\nAtrial Fibrillation & Anticoagulation\nCommunity-Acquired Pneumonia\nChronic Kidney Disease & Electrolytes`}
+                  />
                 </div>
-                <textarea
-                  id="smle-bulk-input"
-                  dir="auto"
-                  rows={10}
-                  value={bulkText}
-                  onChange={(e) => setBulkText(e.target.value)}
-                  placeholder={`Acute Coronary Syndrome (STEMI/NSTEMI)\nAtrial Fibrillation & Anticoagulation\nCommunity-Acquired Pneumonia\nChronic Kidney Disease & Electrolytes`}
-                  className="w-full rounded-2xl bg-white border border-[#1C1917]/12 px-4 py-3 text-sm text-[#1C1917] placeholder:text-[#A8A29E] leading-relaxed focus:outline-none focus:border-[#1C1917] resize-y"
-                />
-                <p className="text-xs text-[#78716C]">
+                {bulkAnalysis.duplicateCount > 0 && (
+                  <p
+                    data-testid="smle-bulk-duplicate-notice"
+                    className="smle-d-hint"
+                    style={{ marginBottom: 0, color: 'var(--smle-amber)' }}
+                  >
+                    سيتم تخطي {bulkAnalysis.duplicateCount} {bulkAnalysis.duplicateCount === 1 ? 'عنوان مكرر' : 'عناوين مكررة'} (موجودة مسبقاً أو مكررة داخل القائمة).
+                  </p>
+                )}
+                {bulkAnalysis.isOverCap && (
+                  <p
+                    role="status"
+                    data-testid="smle-bulk-cap-notice"
+                    className="smle-d-hint"
+                    style={{ marginBottom: 0, color: 'var(--smle-red)', fontWeight: 700 }}
+                  >
+                    الحد الأقصى 100 محاضرة في الدفعة الواحدة — ستُضاف أول 100 محاضرة
+                  </p>
+                )}
+                <p className="smle-d-hint" style={{ marginBottom: 0 }}>
                   تُضاف جميع العناوين بحالة «جديدة · New» تحت تخصص{' '}
-                  <strong className="text-[#1C1917]" dir="auto">
+                  <strong style={{ color: 'var(--smle-text)' }} dir="auto">
                     {resolvedSpecialty}
                   </strong>{' '}
                   لتدخل مباشرة في طابور الاسترجاع الأول.
                 </p>
               </div>
             ) : (
-              <>
+              <div className="flex flex-col gap-3.5" data-testid="smle-single-fields">
                 {/* Title */}
-                <div className="space-y-1.5">
-                  <label htmlFor="smle-title-input" className="text-xs font-semibold text-[#1C1917]">
-                    عنوان المحاضرة / الموضوع الطبي
+                <div className="smle-d-field">
+                  <label htmlFor="smle-title-input">
+                    <span>عنوان المحاضرة / الموضوع الطبي</span>
                   </label>
                   <input
                     id="smle-title-input"
+                    data-testid="smle-title-input"
                     type="text"
                     dir="auto"
                     required
                     maxLength={SMLE_CONSTRAINTS.titleMaxLength}
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
-                    placeholder="مثال: Heart Failure Management (HFrEF & HFpEF)"
-                    className="w-full h-11 rounded-xl bg-white border border-[#1C1917]/12 px-3.5 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:outline-none focus:border-[#1C1917]"
+                    placeholder="Heart Failure Management (HFrEF & HFpEF)"
                   />
                 </div>
 
                 {/* High-Yield Notes */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label
-                      htmlFor="smle-notes-input"
-                      className="text-xs font-semibold text-[#1C1917]"
+                <div className="smle-d-field">
+                  <label htmlFor="smle-notes-input">
+                    <span>ملاحظات مرجعية عالية الأهمية (اختياري)</span>
+                    <span
+                      style={{
+                        fontWeight: 500,
+                        fontSize: '0.7rem',
+                        color: 'var(--smle-text-faint)',
+                      }}
                     >
-                      ملاحظات مرجعية عالية الأهمية (اختياري)
-                    </label>
-                    <span className="text-[11px] text-[#78716C]">تُخفى تلقائياً أثناء التسميع</span>
-                  </div>
+                      تُخفى تلقائياً أثناء التسميع
+                    </span>
+                  </label>
                   <textarea
                     id="smle-notes-input"
                     dir="auto"
@@ -389,17 +440,13 @@ export function SmleLectureDrawer({
                     value={highYieldNotes}
                     onChange={(e) => setHighYieldNotes(e.target.value)}
                     placeholder="• First-line management&#10;• Diagnostic criteria & gold standard&#10;• Classic SMLE exam pearls..."
-                    className="w-full rounded-xl bg-white border border-[#1C1917]/12 px-3.5 py-2.5 text-sm text-[#1C1917] placeholder:text-[#A8A29E] leading-relaxed focus:outline-none focus:border-[#1C1917] resize-y"
                   />
                 </div>
 
                 {/* Resource Link */}
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="smle-link-input"
-                    className="text-xs font-semibold text-[#1C1917]"
-                  >
-                    رابط الشرائح أو الملاحظات — Obsidian / Notion / Drive (اختياري)
+                <div className="smle-d-field">
+                  <label htmlFor="smle-link-input">
+                    <span>رابط الشرائح أو الملاحظات — Obsidian / Notion / Drive</span>
                   </label>
                   <input
                     id="smle-link-input"
@@ -408,47 +455,81 @@ export function SmleLectureDrawer({
                     maxLength={SMLE_CONSTRAINTS.resourceLinkMaxLength}
                     value={resourceLink}
                     onChange={(e) => setResourceLink(e.target.value)}
-                    placeholder="https://... أو obsidian://open?vault=SMLE&file=..."
-                    className="w-full h-10 rounded-xl bg-white border border-[#1C1917]/12 px-3.5 text-xs font-mono text-[#1C1917] placeholder:text-[#A8A29E] focus:outline-none focus:border-[#1C1917]"
+                    placeholder="https://... or obsidian://open?vault=SMLE&file=..."
                   />
                 </div>
 
                 {/* Edit-Only: FSRS Memory Summary, Review History & Reset/Delete Controls */}
                 {editingLecture && (
-                  <div className="space-y-4 pt-3 border-t border-[#1C1917]/[0.08]">
-                    <div className="rounded-2xl bg-white border border-[#1C1917]/[0.08] p-4 space-y-2.5">
-                      <h3 className="text-xs font-semibold text-[#1C1917]">
-                        ملخص حالة الذاكرة (FSRS)
-                      </h3>
-                      <div className="grid grid-cols-2 gap-3 text-xs">
-                        <div className="rounded-xl bg-[#FAF8F4] px-3 py-2">
-                          <div className="text-[11px] text-[#78716C]">تقدير التذكّر الآن</div>
-                          <div className="font-mono text-sm font-bold text-[#1C1917] tabular-nums mt-0.5">
+                  <div
+                    className="flex flex-col gap-4 pt-3"
+                    style={{ borderTop: '1px solid var(--smle-border)' }}
+                  >
+                    <div className="smle-d-card">
+                      <div className="smle-d-label" style={{ marginBottom: 10 }}>
+                        <span>ملخص حالة الذاكرة (FSRS)</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2.5 text-xs">
+                        <div
+                          className="rounded-xl px-3 py-2"
+                          style={{
+                            backgroundColor: 'var(--smle-surface)',
+                            border: '1px solid var(--smle-border)',
+                          }}
+                        >
+                          <div style={{ color: 'var(--smle-text-muted)', fontSize: '0.7rem' }}>
+                            تقدير التذكّر الآن
+                          </div>
+                          <div className="font-mono text-sm font-bold tabular-nums mt-0.5">
                             {(() => {
                               const p = getLectureRetrievabilityPct(editingLecture, todayKey);
                               return p === null ? 'جديدة (New)' : `${p}%`;
                             })()}
                           </div>
                         </div>
-                        <div className="rounded-xl bg-[#FAF8F4] px-3 py-2">
-                          <div className="text-[11px] text-[#78716C]">قوة ثبات الذاكرة</div>
-                          <div className="text-sm font-semibold text-[#1C1917] tabular-nums mt-0.5">
+                        <div
+                          className="rounded-xl px-3 py-2"
+                          style={{
+                            backgroundColor: 'var(--smle-surface)',
+                            border: '1px solid var(--smle-border)',
+                          }}
+                        >
+                          <div style={{ color: 'var(--smle-text-muted)', fontSize: '0.7rem' }}>
+                            قوة ثبات الذاكرة
+                          </div>
+                          <div className="text-sm font-semibold tabular-nums mt-0.5">
                             {editingLecture.fsrs.stability > 0
                               ? formatArabicStability(editingLecture.fsrs.stability)
                               : '—'}
                           </div>
                         </div>
-                        <div className="rounded-xl bg-[#FAF8F4] px-3 py-2">
-                          <div className="text-[11px] text-[#78716C]">المراجعة القادمة</div>
-                          <div className="text-xs font-semibold text-[#1C1917] mt-0.5">
+                        <div
+                          className="rounded-xl px-3 py-2"
+                          style={{
+                            backgroundColor: 'var(--smle-surface)',
+                            border: '1px solid var(--smle-border)',
+                          }}
+                        >
+                          <div style={{ color: 'var(--smle-text-muted)', fontSize: '0.7rem' }}>
+                            المراجعة القادمة
+                          </div>
+                          <div className="text-xs font-semibold mt-0.5">
                             {editingLecture.fsrs.stability > 0
                               ? formatNextReviewRelativeArabic(editingLecture.fsrs.due, todayKey)
                               : 'جاهزة للاسترجاع الأول'}
                           </div>
                         </div>
-                        <div className="rounded-xl bg-[#FAF8F4] px-3 py-2">
-                          <div className="text-[11px] text-[#78716C]">إجمالي المراجعات</div>
-                          <div className="text-xs font-semibold text-[#1C1917] tabular-nums mt-0.5">
+                        <div
+                          className="rounded-xl px-3 py-2"
+                          style={{
+                            backgroundColor: 'var(--smle-surface)',
+                            border: '1px solid var(--smle-border)',
+                          }}
+                        >
+                          <div style={{ color: 'var(--smle-text-muted)', fontSize: '0.7rem' }}>
+                            إجمالي المراجعات
+                          </div>
+                          <div className="text-xs font-semibold tabular-nums mt-0.5">
                             {formatReviewCount(editingLecture.fsrs.reps)}
                           </div>
                         </div>
@@ -456,19 +537,29 @@ export function SmleLectureDrawer({
                     </div>
 
                     {recentReviews.length > 0 && (
-                      <div className="space-y-2">
-                        <h3 className="text-xs font-semibold text-[#1C1917]">
+                      <div className="flex flex-col gap-2">
+                        <h3 className="text-xs font-bold" style={{ color: 'var(--smle-text)' }}>
                           آخر جلسات الاسترجاع ({editingLecture.reviewHistory.length})
                         </h3>
-                        <div className="space-y-2">
+                        <div className="flex flex-col gap-2">
                           {recentReviews.map((rev, idx) => (
                             <div
                               key={`${rev.date}-${idx}`}
-                              className="rounded-xl bg-white border border-[#1C1917]/[0.07] p-3 text-xs space-y-1"
+                              className="rounded-xl p-3 text-xs flex flex-col gap-1"
+                              style={{
+                                backgroundColor: 'var(--smle-surface-subtle)',
+                                border: '1px solid var(--smle-border)',
+                              }}
                             >
-                              <div className="flex items-center justify-between gap-2 text-[#78716C]">
+                              <div
+                                className="flex items-center justify-between gap-2"
+                                style={{ color: 'var(--smle-text-muted)' }}
+                              >
                                 <span>{formatArabicShortDate(rev.date)}</span>
-                                <span className="font-mono text-[#1C1917] font-medium">
+                                <span
+                                  className="font-mono font-semibold"
+                                  style={{ color: 'var(--smle-text)' }}
+                                >
                                   {RATING_LABELS[rev.rating] ?? 'Good'} ·{' '}
                                   {rev.mode === 'qbank'
                                     ? `QBank ${rev.qbankScore ?? 0}%`
@@ -476,7 +567,11 @@ export function SmleLectureDrawer({
                                 </span>
                               </div>
                               {rev.blurtText && (
-                                <p dir="auto" className="text-[#57534E] line-clamp-2 leading-relaxed">
+                                <p
+                                  dir="auto"
+                                  className="line-clamp-2 leading-relaxed"
+                                  style={{ color: 'var(--smle-text-muted)' }}
+                                >
                                   {rev.blurtText}
                                 </p>
                               )}
@@ -486,16 +581,23 @@ export function SmleLectureDrawer({
                       </div>
                     )}
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <button
                         type="button"
                         disabled={saving}
                         onClick={() => void handleReset()}
-                        className={`h-9 px-3.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        className="smle-btn-sec"
+                        style={
                           confirmReset
-                            ? 'bg-[#FEF6EA] border-[#C67A1E] text-[#9A5B0E] font-semibold'
-                            : 'bg-white border-[#1C1917]/12 text-[#57534E] hover:text-[#1C1917]'
-                        }`}
+                            ? {
+                                height: 36,
+                                fontSize: '0.75rem',
+                                backgroundColor: 'var(--smle-amber-bg)',
+                                borderColor: 'var(--smle-amber)',
+                                color: 'var(--smle-amber)',
+                              }
+                            : { height: 36, fontSize: '0.75rem' }
+                        }
                       >
                         <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>
@@ -506,12 +608,26 @@ export function SmleLectureDrawer({
                       <button
                         type="button"
                         disabled={saving}
+                        data-testid="smle-delete-lecture-btn"
                         onClick={() => void handleDelete()}
-                        className={`h-9 px-3.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        className="smle-btn-sec"
+                        style={
                           confirmDelete
-                            ? 'bg-[#FDF0EE] border-[#C83E2B] text-[#A82A18] font-semibold'
-                            : 'bg-white border-[#C83E2B]/25 text-[#C83E2B] hover:bg-[#FDF0EE]'
-                        }`}
+                            ? {
+                                height: 36,
+                                fontSize: '0.75rem',
+                                backgroundColor: 'var(--smle-red-bg)',
+                                borderColor: 'var(--smle-red)',
+                                color: 'var(--smle-red)',
+                                fontWeight: 700,
+                              }
+                            : {
+                                height: 36,
+                                fontSize: '0.75rem',
+                                borderColor: 'var(--smle-red-border)',
+                                color: 'var(--smle-red)',
+                              }
+                        }
                       >
                         <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>
@@ -521,37 +637,39 @@ export function SmleLectureDrawer({
                     </div>
                   </div>
                 )}
-              </>
+              </div>
             )}
           </div>
 
-          {/* Drawer Footer */}
-          <div className="px-6 py-4 bg-white border-t border-[#1C1917]/[0.07] flex items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={saving}
-              className="h-10 px-4 rounded-full text-xs sm:text-sm font-medium text-[#78716C] hover:text-[#1C1917] hover:bg-[#F6F3EE] transition-colors cursor-pointer"
-            >
-              إلغاء
-            </button>
+          {/* Sticky Footer */}
+          <div className="smle-drawer-foot">
             <button
               type="submit"
               disabled={saving}
               data-testid="smle-save-lecture-btn"
-              className="h-10 px-5 rounded-full bg-[#1C1917] text-[#F6F3EE] text-xs sm:text-sm font-semibold hover:bg-[#292524] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
+              className="smle-btn-primary"
             >
               {saving
                 ? 'جاري الحفظ...'
                 : editingLecture
                   ? 'حفظ التعديلات'
                   : tab === 'bulk'
-                    ? `إضافة ${bulkLineCount || ''} محاضرات`
+                    ? bulkLineCount > 0
+                      ? `إضافة ${bulkLineCount} محاضرات`
+                      : 'إضافة المحاضرات'
                     : 'إضافة المحاضرة'}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={saving}
+              className="smle-btn-sec"
+            >
+              إلغاء
             </button>
           </div>
         </form>
-      </div>
+      </aside>
     </div>
   );
 }

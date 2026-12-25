@@ -2,9 +2,10 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNod
 import { Check, ExternalLink, Flag, Link2, Plus, Search, Settings, SkipForward, SlidersHorizontal, SquarePen, Undo2, X } from 'lucide-react';
 import type { useAnkiStore } from '../hooks/useAnkiStore';
 import { formatLastSyncedArabic, stripAnkiHtml } from '../lib/ankiCloze';
-import type { AnkiEase, AnkiReviewCard, LocalMedia, ReviewHorizon } from '../types/anki';
+import { ANKI_FLAGS, getAnkiFlagMeta, type AnkiEase, type AnkiFlag, type AnkiReviewCard, type ReviewHorizon } from '../types/anki';
 import type { LectureTopic } from '../types/smle';
 import { AnkiAddNoteModal } from './AnkiAddNoteModal';
+import { AnkiCardEditor } from './AnkiCardEditor';
 import { AnkiDeckPicker } from './AnkiDeckPicker';
 import { AnkiRichCard } from './AnkiRichCard';
 import {
@@ -15,7 +16,6 @@ import {
   type AnkiSettingsSection,
   type BridgeDraftState,
 } from './AnkiSettingsView';
-import { prepareAttachment } from '../lib/ankiMedia';
 
 export { nextBridgeDraftAfterConnect, resetBridgeDraft, type BridgeDraftState };
 
@@ -56,9 +56,7 @@ interface Props {
 }
 
 const panel = 'card-editorial rounded-3xl p-4 sm:p-6 space-y-4 min-w-0';
-const input = 'block w-full min-w-0 rounded-xl border border-[#1C1917]/15 bg-[#FAF8F4] px-3 py-2 text-sm';
 const button = 'inline-flex min-h-10 items-center justify-center rounded-xl border border-[#1C1917]/15 bg-white px-3 py-2 text-sm font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-default';
-const primary = button + ' !bg-[#292524] !text-white';
 const horizonOptions: Record<ReviewHorizon, string> = {
   today: 'اليوم',
   next7: 'الأيام السبعة القادمة',
@@ -141,29 +139,50 @@ export function AnkiRatingButtons({
   );
 }
 
-function ReviewStage({ card, store, lectures, run, skip, dark, canUndo, shortcutsDisabled, onNotify, onEditingChange }: {
+const EMPTY_CLOZE_SET: ReadonlySet<number> = new Set();
+
+export type UndoActionKind = 'hide' | 'undo-review' | 'none';
+
+export function resolveUndoAction(hasCardReveal: boolean, canUndoReview: boolean): UndoActionKind {
+  if (hasCardReveal) return 'hide';
+  if (canUndoReview) return 'undo-review';
+  return 'none';
+}
+
+export function formatDryRunRatingToast(rating: AnkiEase): string {
+  const label = ratings.find(item => item.value === rating)?.label ?? '';
+  return `وضع التجربة: ${label} (لم يُحفظ)`;
+}
+
+function ReviewStage({
+  card, store, lectures, run, skip, dark, shortcutsDisabled, onNotify, onEditingChange,
+  revealed, revealedClozeIndices, onReveal, onRevealedClozeIndicesChange, onFlagPopoverOpenChange, onLecturePopoverOpenChange,
+}: {
   card: AnkiReviewCard;
   store: Store;
   lectures: LectureTopic[];
   run: Action;
   skip: () => void;
   dark: boolean;
-  canUndo: boolean;
   shortcutsDisabled?: boolean;
   onNotify?: (message: string) => void;
   onEditingChange?: (editing: boolean) => void;
+  revealed: boolean;
+  revealedClozeIndices: ReadonlySet<number>;
+  onReveal: () => void;
+  onRevealedClozeIndicesChange: (next: Set<number>) => void;
+  onFlagPopoverOpenChange?: (open: boolean) => void;
+  onLecturePopoverOpenChange?: (open: boolean) => void;
 }) {
-  const [revealed, setRevealed] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState<Record<string, string>>({});
-  const [attachments, setAttachments] = useState<Record<string, LocalMedia[]>>({});
-  const [removed, setRemoved] = useState<Record<string, string[]>>({});
-  const [original, setOriginal] = useState(false);
   const [richReady, setRichReady] = useState(false);
   const [saving, setSaving] = useState(false);
   const [lecturePopoverOpen, setLecturePopoverOpen] = useState(false);
+  const [flagPopoverOpen, setFlagPopoverOpen] = useState(false);
   const [lectureSearch, setLectureSearch] = useState('');
   const lecturePopoverRef = useRef<HTMLDivElement>(null);
+  const flagPopoverRef = useRef<HTMLDivElement>(null);
+  const flagBtnRef = useRef<HTMLButtonElement>(null);
   const start = useRef(performance.now());
   const inFlight = useRef(false);
   const available = card.rich ? richReady : card.kind === 'basic' || card.kind === 'cloze';
@@ -173,6 +192,8 @@ function ReviewStage({ card, store, lectures, run, skip, dark, canUndo, shortcut
   const cardTitle = plainIoHeader || card.deckName;
   const ratingIntervals = store.config.showRatingIntervals ? store.getRatingIntervals(card) : undefined;
   const linkedLecture = lectures.find(lecture => lecture.id === card.linkedLectureId);
+  const activeFlag = card.flag ?? (card.flagged ? 1 : 0);
+  const activeFlagMeta = getAnkiFlagMeta(activeFlag);
   const filteredLectures = lectureSearch.trim()
     ? lectures.filter(lecture => lecture.title.toLowerCase().includes(lectureSearch.trim().toLowerCase()))
     : lectures;
@@ -183,6 +204,20 @@ function ReviewStage({ card, store, lectures, run, skip, dark, canUndo, shortcut
       if (editing) onEditingChange?.(false);
     };
   }, [editing, onEditingChange]);
+
+  useEffect(() => {
+    onFlagPopoverOpenChange?.(flagPopoverOpen);
+    return () => {
+      if (flagPopoverOpen) onFlagPopoverOpenChange?.(false);
+    };
+  }, [flagPopoverOpen, onFlagPopoverOpenChange]);
+
+  useEffect(() => {
+    onLecturePopoverOpenChange?.(lecturePopoverOpen);
+    return () => {
+      if (lecturePopoverOpen) onLecturePopoverOpenChange?.(false);
+    };
+  }, [lecturePopoverOpen, onLecturePopoverOpenChange]);
 
   useEffect(() => {
     if (!lecturePopoverOpen) return;
@@ -202,21 +237,43 @@ function ReviewStage({ card, store, lectures, run, skip, dark, canUndo, shortcut
     };
   }, [lecturePopoverOpen]);
 
+  useEffect(() => {
+    if (!flagPopoverOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (flagPopoverRef.current && !flagPopoverRef.current.contains(event.target as Node)) {
+        setFlagPopoverOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setFlagPopoverOpen(false);
+        flagBtnRef.current?.focus();
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [flagPopoverOpen]);
+
   function reveal() {
-    if (card.rich) setRichReady(false);
-    setRevealed(true);
+    onReveal();
   }
 
   function startEdit() {
     setLecturePopoverOpen(false);
+    setFlagPopoverOpen(false);
     if (card.ioEdit) {
+      if (card.rich) setRichReady(false);
       setEditing(true);
       return;
     }
     if (!card.editFields) return;
-    setDraft(Object.fromEntries(card.editFields.map(field => [field.name, field.value])));
-    setAttachments({});
-    setRemoved({});
+    if (card.rich) setRichReady(false);
     setEditing(true);
   }
 
@@ -228,7 +285,7 @@ function ReviewStage({ card, store, lectures, run, skip, dark, canUndo, shortcut
     run(async () => {
       try {
         await store.answerCard(card, rating, Math.max(0, Math.round(performance.now() - start.current)));
-        onNotify?.(isDryRun ? 'تم التقييم (تجربة فقط — لم يُحفظ)' : 'تم تسجيل التقييم');
+        onNotify?.(isDryRun ? formatDryRunRatingToast(rating) : 'تم تسجيل التقييم');
       } finally {
         inFlight.current = false;
         setSaving(false);
@@ -236,18 +293,20 @@ function ReviewStage({ card, store, lectures, run, skip, dark, canUndo, shortcut
     });
   }
 
-  function toggleFlag() {
-    const nextFlagged = !card.flagged;
+  function selectFlag(nextFlag: AnkiFlag) {
+    setFlagPopoverOpen(false);
+    flagBtnRef.current?.focus();
+    const meta = getAnkiFlagMeta(nextFlag);
     run(async () => {
-      await store.toggleFlagCard(card.cardId, nextFlagged);
-      onNotify?.(nextFlagged ? 'تمت إضافة العلامة' : 'تمت إزالة العلامة');
+      await store.setCardFlag(card.cardId, nextFlag);
+      onNotify?.(nextFlag === 0 ? 'تمت إزالة العلامة' : `تم تعيين علامة ${meta.label}`);
     });
   }
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
-      if (editing || shortcutsDisabled) return;
+      if (editing || shortcutsDisabled || flagPopoverOpen || lecturePopoverOpen) return;
       const key = event.key.toLowerCase();
       if (event.key === ' ' && available && !revealed) {
         const tag = event.target instanceof Element ? event.target.tagName.toLowerCase() : '';
@@ -259,19 +318,14 @@ function ReviewStage({ card, store, lectures, run, skip, dark, canUndo, shortcut
         rate(Number(event.key) as AnkiEase);
       } else if (key === 'f') {
         event.preventDefault();
-        toggleFlag();
+        setLecturePopoverOpen(false);
+        setFlagPopoverOpen(true);
       } else if (key === 's') {
         event.preventDefault();
         skip();
       } else if (key === 'e' && revealed && canEdit) {
         event.preventDefault();
         startEdit();
-      } else if (key === 'z' && canUndo) {
-        event.preventDefault();
-        run(async () => {
-          await store.undoReview();
-          onNotify?.('تم التراجع عن آخر تقييم');
-        });
       }
     };
     window.addEventListener('keydown', onKey);
@@ -418,21 +472,95 @@ function ReviewStage({ card, store, lectures, run, skip, dark, canUndo, shortcut
             </button>
           )}
 
-          {/* Flag Button */}
-          <button
-            type="button"
-            className={`anki-header-action inline-flex h-8 items-center gap-1 rounded-xl px-2.5 text-xs font-semibold cursor-pointer whitespace-nowrap ${
-              card.flagged ? 'anki-header-action-flagged' : ''
-            }`}
-            aria-pressed={card.flagged}
-            aria-label={card.flagged ? 'إزالة العلامة' : 'وضع علامة'}
-            title={card.flagged ? 'إزالة العلامة (F)' : 'وضع علامة (F)'}
-            data-testid="anki-flag-btn"
-            onClick={toggleFlag}
-          >
-            <Flag className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            <span className="hidden sm:inline">{card.flagged ? 'إزالة العلامة' : 'علامة'}</span>
-          </button>
+          {/* 7-Color Anki Flag Picker */}
+          <div className="relative" ref={flagPopoverRef}>
+            <button
+              ref={flagBtnRef}
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={flagPopoverOpen}
+              aria-label={activeFlag > 0 ? `العلامة: ${activeFlagMeta.label}` : 'وضع علامة'}
+              title={activeFlag > 0 ? `العلامة: ${activeFlagMeta.label} (F)` : 'وضع علامة (F)'}
+              data-testid="anki-flag-btn"
+              data-anki-flag={activeFlag}
+              onClick={() => {
+                setLecturePopoverOpen(false);
+                setFlagPopoverOpen(open => !open);
+              }}
+              style={activeFlag > 0 ? {
+                borderColor: `${activeFlagMeta.color}55`,
+                backgroundColor: `${activeFlagMeta.color}18`,
+                color: activeFlagMeta.color,
+              } : undefined}
+              className="anki-header-action inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold cursor-pointer whitespace-nowrap"
+            >
+              {activeFlag > 0 && (
+                <span
+                  className="h-2.5 w-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: activeFlagMeta.color }}
+                  aria-hidden="true"
+                />
+              )}
+              <Flag
+                className="w-3.5 h-3.5 shrink-0"
+                fill={activeFlag > 0 ? 'currentColor' : 'none'}
+                aria-hidden="true"
+              />
+              <span className="hidden sm:inline">{activeFlag > 0 ? activeFlagMeta.label : 'علامة'}</span>
+            </button>
+
+            {flagPopoverOpen && (
+              <div
+                role="dialog"
+                aria-label="اختيار علامة البطاقة"
+                data-testid="anki-flag-popover"
+                className="anki-lecture-popover absolute left-0 top-full mt-1.5 z-40 w-48 max-w-[calc(100vw-2rem)] rounded-2xl p-1.5 space-y-0.5"
+              >
+                {ANKI_FLAGS.slice(1).map(item => {
+                  const selected = activeFlag === item.value;
+                  return (
+                    <button
+                      key={item.value}
+                      type="button"
+                      data-testid={`anki-flag-option-${item.value}`}
+                      aria-pressed={selected}
+                      onClick={() => selectFlag(item.value)}
+                      className={`w-full flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs font-semibold text-start transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-[var(--anki-surface-inset)] text-[var(--anki-text)]'
+                          : 'text-[var(--anki-text)] hover:bg-[var(--anki-surface-subtle)]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="h-3 w-3 rounded-full shrink-0"
+                          style={{ backgroundColor: item.color }}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {selected && <Check className="w-3.5 h-3.5 shrink-0 text-[#A68460]" aria-hidden="true" />}
+                    </button>
+                  );
+                })}
+                <div className="my-1 border-t border-[var(--anki-border)]" />
+                <button
+                  type="button"
+                  data-testid="anki-flag-option-0"
+                  aria-pressed={activeFlag === 0}
+                  onClick={() => selectFlag(0)}
+                  className={`w-full flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs font-semibold text-start transition-colors cursor-pointer ${
+                    activeFlag === 0
+                      ? 'bg-[var(--anki-surface-inset)] text-[var(--anki-text-muted)]'
+                      : 'text-[var(--anki-text-muted)] hover:bg-[var(--anki-surface-subtle)] hover:text-[var(--anki-text)]'
+                  }`}
+                >
+                  <span>إزالة العلامة</span>
+                  {activeFlag === 0 && <Check className="w-3.5 h-3.5 shrink-0 text-[#A68460]" aria-hidden="true" />}
+                </button>
+              </div>
+            )}
+          </div>
 
           {/* Skip Button */}
           <button
@@ -462,22 +590,15 @@ function ReviewStage({ card, store, lectures, run, skip, dark, canUndo, shortcut
                 onReady={setRichReady}
                 onReveal={() => { if (available && !revealed) reveal(); }}
                 headerShownInTopBar={Boolean(plainIoHeader)}
+                revealedClozeIndices={revealedClozeIndices}
+                onRevealedClozeIndicesChange={onRevealedClozeIndicesChange}
               />
             ) : (
               <div
-                className={
-                  revealed
-                    ? 'flex flex-col gap-3 flex-1 min-h-0 lg:grid lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:gap-3 lg:items-stretch'
-                    : 'flex flex-col gap-3 flex-1 min-h-0'
-                }
+                className="flex flex-col gap-3.5 sm:gap-4 flex-1 min-h-0 w-full max-w-4xl mx-auto lg:overflow-y-auto"
+                data-anki-layout="vertical"
               >
-                <div
-                  className={
-                    revealed
-                      ? 'anki-primary-canvas rounded-2xl p-4 sm:p-6 min-w-0 min-h-0 lg:overflow-y-auto flex flex-col'
-                      : 'anki-primary-canvas rounded-2xl p-4 sm:p-7 min-w-0 min-h-0 lg:overflow-y-auto flex flex-col flex-1 w-full max-w-3xl mx-auto'
-                  }
-                >
+                <div className="anki-primary-canvas rounded-2xl p-5 sm:p-7 min-w-0 w-full flex flex-col">
                   <p className="my-auto whitespace-pre-wrap break-words text-lg leading-relaxed" dir="auto">
                     {card.prompt}
                   </p>
@@ -486,9 +607,9 @@ function ReviewStage({ card, store, lectures, run, skip, dark, canUndo, shortcut
                   <aside
                     data-anki-side-scroll
                     aria-label="الإجابة والشرح"
-                    className="anki-side-panel rounded-2xl p-3 sm:p-4 min-w-0 min-h-0 lg:overflow-y-auto"
+                    className="anki-side-panel rounded-2xl p-4 sm:p-5 min-w-0 w-full"
                   >
-                    <div className="anki-side-answer-card rounded-xl p-3.5 space-y-1.5">
+                    <div className="anki-side-answer-card rounded-xl p-4 sm:p-5 space-y-2">
                       <div className="text-[11px] font-bold tracking-wider text-[#24684B]" dir="ltr">
                         ANSWER
                       </div>
@@ -561,9 +682,13 @@ function ReviewStage({ card, store, lectures, run, skip, dark, canUndo, shortcut
               initialImageName={card.ioEdit.imageName}
               initialOcclusion={card.ioEdit.occlusion}
               initialFields={card.ioEdit.fields}
-              onCancel={() => setEditing(false)}
+              onCancel={() => {
+                if (card.rich) setRichReady(false);
+                setEditing(false);
+              }}
               onSave={async payload => {
                 await store.editIoNote(card, payload.occlusion, payload.changedFields);
+                if (card.rich) setRichReady(false);
                 setEditing(false);
               }}
             />
@@ -571,66 +696,21 @@ function ReviewStage({ card, store, lectures, run, skip, dark, canUndo, shortcut
         </div>
       )}
       {editing && !card.ioEdit && (
-        <form className="grid gap-3 p-4 sm:p-5" onSubmit={event => {
-          event.preventDefault();
-          if (inFlight.current) return;
-          inFlight.current = true;
-          setSaving(true);
-          run(async () => {
-            try {
-              await store.editCard(card, draft, attachments, removed);
-              setEditing(false);
-            } finally {
-              inFlight.current = false;
-              setSaving(false);
-            }
-          });
-        }}>
-          <label className="flex items-center gap-2 text-sm">
-            <input data-testid="anki-original-image" type="checkbox" checked={original} disabled={saving}
-              onChange={event => setOriginal(event.target.checked)} />
-            الاحتفاظ بالجودة الأصلية للصورة
-          </label>
-          {card.editFields?.map(field => <div key={field.name} className="grid gap-2">
-            {field.attachmentOnly ? <p className="text-sm" dir="auto">{field.name} · إرفاق الصور متاح</p> : <Field label={field.name}>
-              <textarea className={input} dir="auto" rows={3} value={draft[field.name]} disabled={saving}
-                onChange={event => setDraft({ ...draft, [field.name]: event.target.value })} />
-            </Field>}
-            <Field label="إرفاق صورة">
-              <input type="file" accept="image/*" className={input} disabled={saving} data-testid={'anki-attach-' + field.name}
-                onChange={event => {
-                  const file = event.target.files?.[0];
-                  event.target.value = '';
-                  if (!file || inFlight.current) return;
-                  inFlight.current = true;
-                  setSaving(true);
-                  run(async () => {
-                    try {
-                      const item = await prepareAttachment(file, original);
-                      setAttachments(current => ({
-                        ...current, [field.name]: [...(current[field.name] ?? []).filter(old => old.id !== item.id), item],
-                      }));
-                    } finally { inFlight.current = false; setSaving(false); }
-                  });
-                }} />
-            </Field>
-            {[
-              ...(field.attachments ?? []).filter(item => !removed[field.name]?.includes(item.id) &&
-                !attachments[field.name]?.some(added => added.id === item.id)),
-              ...attachments[field.name] ?? [],
-            ].map(item => <div className="flex items-center justify-between gap-2 text-sm" key={item.id}>
-              <span>صورة مرفقة · {Math.ceil(item.size / 1024)} كيلوبايت</span>
-              <button type="button" className={button} disabled={saving} onClick={() => {
-                setAttachments(current => ({ ...current, [field.name]: (current[field.name] ?? []).filter(file => file.id !== item.id) }));
-                setRemoved(current => ({ ...current, [field.name]: [...current[field.name] ?? [], item.id] }));
-              }}>إزالة الصورة</button>
-            </div>)}
-          </div>)}
-          <div className="flex gap-2">
-            <button className={primary} disabled={saving}>حفظ التعديل</button>
-            <button type="button" className={button} disabled={saving} onClick={() => setEditing(false)}>إلغاء</button>
-          </div>
-        </form>
+        <AnkiCardEditor
+          card={card}
+          readCardMedia={store.readCardMedia}
+          saving={saving}
+          onCancel={() => {
+            if (card.rich) setRichReady(false);
+            setEditing(false);
+          }}
+          onSave={async (values, added, removedIds) => {
+            await store.editCard(card, values, added, removedIds);
+            if (card.rich) setRichReady(false);
+            setEditing(false);
+            onNotify?.('تم حفظ التعديل');
+          }}
+        />
       )}
     </section>
   );
@@ -648,7 +728,13 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
   const [deckPickerOpen, setDeckPickerOpen] = useState(false);
   const [addNoteOpen, setAddNoteOpen] = useState(false);
   const [stageEditing, setStageEditing] = useState(false);
-  const [dryRunBannerDismissed, setDryRunBannerDismissed] = useState(false);
+  const [flagPopoverOpen, setFlagPopoverOpen] = useState(false);
+  const [lecturePopoverOpen, setLecturePopoverOpen] = useState(false);
+  const [cardRevealState, setCardRevealState] = useState<{ key: string; revealed: boolean; clozeIndices: Set<number> }>({
+    key: '',
+    revealed: false,
+    clozeIndices: new Set(),
+  });
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const filterPopoverRef = useRef<HTMLDivElement>(null);
@@ -681,16 +767,13 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
     setSettingsSection(initialSettingsSection);
   }, [initialSettingsSection]);
   useEffect(() => {
-    if (!store.dryRunMode) setDryRunBannerDismissed(false);
-  }, [store.dryRunMode]);
-  useEffect(() => {
     if (!canAddNote) setAddNoteOpen(false);
   }, [canAddNote]);
   useEffect(() => {
     if (subTab !== 'review' || !canAddNote) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
-      if (filterOpen || deckPickerOpen || addNoteOpen || stageEditing) return;
+      if (filterOpen || deckPickerOpen || addNoteOpen || stageEditing || flagPopoverOpen || lecturePopoverOpen) return;
       if (event.key.toLowerCase() === 'a') {
         event.preventDefault();
         setAddNoteOpen(true);
@@ -698,7 +781,7 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [subTab, canAddNote, filterOpen, deckPickerOpen, addNoteOpen, stageEditing]);
+  }, [subTab, canAddNote, filterOpen, deckPickerOpen, addNoteOpen, stageEditing, flagPopoverOpen, lecturePopoverOpen]);
   useEffect(() => {
     if (!filterOpen) return;
     const onPointerDown = (event: MouseEvent) => {
@@ -722,8 +805,8 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
     };
   }, [filterOpen]);
   useEffect(() => {
-    if (subTab === 'settings' && store.online && !store.previewMode) void store.prepareDrive();
-  }, [subTab, store.prepareDrive, store.online, store.previewMode]);
+    if (subTab === 'settings' && store.online && !store.previewMode && !store.dryRunMode) void store.prepareDrive();
+  }, [subTab, store.prepareDrive, store.online, store.previewMode, store.dryRunMode]);
   useEffect(() => {
     setSkipped(new Set());
     setPreviewCardId(undefined);
@@ -759,8 +842,49 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
     ? store.reviewCards.find(card => card.cardId === previewCardId)
     : undefined;
   const active = pinnedPreviewCard ?? store.reviewCards.find(card => !skipped.has(card.cardId));
+  const activeCardKey = active
+    ? [store.profileId, active.cardId, active.previousReviewId, active.baseRevision.card, active.baseRevision.note].join('/')
+    : '';
+  const isCardRevealed = Boolean(active && cardRevealState.key === activeCardKey && cardRevealState.revealed);
+  const partialClozeIndices = active && cardRevealState.key === activeCardKey ? cardRevealState.clozeIndices : EMPTY_CLOZE_SET;
+  const hasCardReveal = isCardRevealed || partialClozeIndices.size > 0;
   const latestReview = store.profileQueue.filter(row => row.event.kind === 'review').at(-1);
-  const canUndo = latestReview?.status === 'pending' && !latestReview.submitted && !latestReview.drive;
+  const canUndoReview = latestReview?.status === 'pending' && !latestReview.submitted && !latestReview.drive;
+  const undoAction = resolveUndoAction(hasCardReveal, canUndoReview);
+  const canUndo = undoAction !== 'none';
+
+  const clearCardReveal = useCallback(() => {
+    setCardRevealState({ key: '', revealed: false, clozeIndices: new Set() });
+  }, []);
+
+  const handleSmartUndo = useCallback(() => {
+    if (undoAction === 'hide') {
+      clearCardReveal();
+      showToast('تم إخفاء الإجابة');
+      return;
+    }
+    if (undoAction === 'undo-review') {
+      clearCardReveal();
+      run(async () => {
+        await store.undoReview();
+        showToast('تم التراجع عن آخر تقييم');
+      });
+    }
+  }, [undoAction, clearCardReveal, showToast, store.undoReview]);
+
+  useEffect(() => {
+    if (subTab !== 'review') return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
+      if (filterOpen || deckPickerOpen || addNoteOpen || stageEditing || flagPopoverOpen || lecturePopoverOpen) return;
+      if (event.key.toLowerCase() === 'z' && canUndo) {
+        event.preventDefault();
+        handleSmartUndo();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [subTab, filterOpen, deckPickerOpen, addNoteOpen, stageEditing, flagPopoverOpen, lecturePopoverOpen, canUndo, handleSmartUndo]);
   const previewConflictRow = store.previewMode && previewConflictId
     ? store.profileQueue.find(row => row.event.id === previewConflictId && row.status === 'conflict')
     : undefined;
@@ -780,10 +904,10 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
 
   const toggleDryRun = () => {
     setSkipped(new Set());
+    clearCardReveal();
     if (store.dryRunMode) {
       store.exitDryRunMode();
     } else {
-      setDryRunBannerDismissed(false);
       store.enterDryRunMode();
     }
   };
@@ -975,20 +1099,6 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2 ms-auto">
-                  {!store.previewMode && (
-                    <button
-                      type="button"
-                      aria-pressed={store.dryRunMode}
-                      data-testid="anki-dry-run-toggle-btn"
-                      onClick={toggleDryRun}
-                      className={`inline-flex h-9 shrink-0 items-center rounded-full px-3 text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
-                        store.dryRunMode ? 'anki-dry-run-pill anki-dry-run-pill-active' : 'anki-dry-run-pill'
-                      }`}
-                    >
-                      وضع التجربة
-                    </button>
-                  )}
-
                   <div className="relative shrink-0" ref={filterPopoverRef}>
                     <button
                       ref={filterBtnRef}
@@ -1051,6 +1161,25 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
                           />
                           عرض المجموعات الفرعية
                         </label>
+                        {!store.previewMode && (
+                          <div className="border-t border-[var(--anki-border)] pt-2.5 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <span className="block text-xs font-semibold text-[var(--anki-text)]">وضع التجربة</span>
+                              <span className="block text-[11px] text-[var(--anki-text-muted)]">تفعيل أزرار التقييم دون حفظ في أنكي</span>
+                            </div>
+                            <button
+                              type="button"
+                              aria-pressed={store.dryRunMode}
+                              data-testid="anki-dry-run-toggle-btn"
+                              onClick={toggleDryRun}
+                              className={`inline-flex h-8 shrink-0 items-center rounded-full px-3 text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                                store.dryRunMode ? 'anki-dry-run-pill anki-dry-run-pill-active' : 'anki-dry-run-pill'
+                              }`}
+                            >
+                              {store.dryRunMode ? 'نشط' : 'تفعيل'}
+                            </button>
+                          </div>
+                        )}
                         <div className="border-t border-[var(--anki-border)] pt-2.5 flex items-center justify-between gap-2">
                           <button
                             type="button"
@@ -1081,50 +1210,47 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
                 </div>
               </div>
 
-              {store.dryRunMode && !dryRunBannerDismissed && (
+              {store.dryRunMode && (
                 <aside
                   data-testid="anki-dry-run-banner"
                   role="region"
                   aria-label="وضع التجربة"
-                  className="anki-dry-run-banner rounded-2xl px-3.5 py-2 space-y-1"
+                  className="anki-dry-run-banner rounded-2xl px-3.5 py-2"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs sm:text-sm font-semibold">
-                      وضع التجربة — لا يحفظ: أنت تراجع بطاقاتك الحقيقية في الذاكرة فقط.
+                      وضع التجربة نشط — التقييمات لا تُحفظ في جدولة أنكي أو هدفك اليومي.
                     </p>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        className="anki-v3-btn anki-v3-btn-primary !min-h-8 !py-1 !px-2.5 !text-xs"
-                        data-testid="anki-dry-run-exit-btn"
-                        onClick={() => {
-                          setSkipped(new Set());
-                          store.exitDryRunMode();
-                        }}
-                      >
-                        الخروج
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="إخفاء الشريط"
-                        data-testid="anki-dry-run-dismiss-btn"
-                        onClick={() => setDryRunBannerDismissed(true)}
-                        className="anki-dry-run-dismiss-btn inline-flex h-8 w-8 items-center justify-center rounded-xl cursor-pointer"
-                      >
-                        <X className="h-4 w-4" aria-hidden="true" />
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      className="anki-v3-btn anki-v3-btn-primary !min-h-8 !py-1 !px-3 !text-xs shrink-0"
+                      data-testid="anki-dry-run-exit-btn"
+                      onClick={() => {
+                        setSkipped(new Set());
+                        clearCardReveal();
+                        store.exitDryRunMode();
+                      }}
+                    >
+                      خروج
+                    </button>
                   </div>
                 </aside>
               )}
             </div>
           )}
-          {active ? <ReviewStage key={[store.profileId, active.cardId, active.previousReviewId, active.baseRevision.card, active.baseRevision.note].join('/')}
-            card={active} store={store} lectures={lectures} run={run} dark={theme === 'dark'} canUndo={canUndo}
+          {active ? <ReviewStage key={activeCardKey}
+            card={active} store={store} lectures={lectures} run={run} dark={theme === 'dark'}
             shortcutsDisabled={filterOpen || deckPickerOpen || addNoteOpen}
             onNotify={showToast}
             onEditingChange={setStageEditing}
+            onFlagPopoverOpenChange={setFlagPopoverOpen}
+            onLecturePopoverOpenChange={setLecturePopoverOpen}
+            revealed={isCardRevealed}
+            revealedClozeIndices={partialClozeIndices}
+            onReveal={() => setCardRevealState({ key: activeCardKey, revealed: true, clozeIndices: new Set() })}
+            onRevealedClozeIndicesChange={next => setCardRevealState({ key: activeCardKey, revealed: false, clozeIndices: next })}
             skip={() => {
+              clearCardReveal();
               if (previewCardId === active.cardId) setPreviewCardId(undefined);
               setSkipped(current => new Set([...current, active.cardId]));
               showToast('تم تخطي البطاقة');
@@ -1168,10 +1294,7 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
                 type="button"
                 data-testid="anki-undo-review"
                 disabled={!canUndo}
-                onClick={() => run(async () => {
-                  await store.undoReview();
-                  showToast('تم التراجع عن آخر تقييم');
-                })}
+                onClick={handleSmartUndo}
                 className="anki-v3-btn !min-h-9 !px-3 gap-1.5"
               >
                 <Undo2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

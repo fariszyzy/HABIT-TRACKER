@@ -83,8 +83,11 @@ export function formatArabicWeekRange(weekStartKey: string): string {
   const weekEndKey = addDays(weekStartKey, 6);
   const startDt = parseDateKeyUTC(weekStartKey);
   const endDt = parseDateKeyUTC(weekEndKey);
-  if (startDt.getUTCMonth() === endDt.getUTCMonth()) {
+  if (startDt.getUTCMonth() === endDt.getUTCMonth() && startDt.getUTCFullYear() === endDt.getUTCFullYear()) {
     return `${startDt.getUTCDate()} – ${endDt.getUTCDate()} ${ARABIC_MONTHS[endDt.getUTCMonth()]} ${endDt.getUTCFullYear()}`;
+  }
+  if (startDt.getUTCFullYear() !== endDt.getUTCFullYear()) {
+    return `${startDt.getUTCDate()} ${ARABIC_MONTHS[startDt.getUTCMonth()]} ${startDt.getUTCFullYear()} – ${endDt.getUTCDate()} ${ARABIC_MONTHS[endDt.getUTCMonth()]} ${endDt.getUTCFullYear()}`;
   }
   return `${startDt.getUTCDate()} ${ARABIC_MONTHS[startDt.getUTCMonth()]} – ${endDt.getUTCDate()} ${ARABIC_MONTHS[endDt.getUTCMonth()]}`;
 }

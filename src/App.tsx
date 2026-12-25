@@ -1,8 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ArrowUpDown, CloudUpload, Eraser, Plus, Search, X } from 'lucide-react';
+import { AlertCircle, CloudUpload, Eraser, X } from 'lucide-react';
 import { AppView, TopBar } from './components/TopBar';
 import { WeeklyHeroSummary } from './components/WeeklyHeroSummary';
-import { HabitCard } from './components/HabitCard';
+import {
+  HabitMatrixBoard,
+  HabitMatrixFilter,
+  HabitMatrixSort,
+} from './components/HabitMatrixBoard';
 import { HabitDrawer } from './components/HabitDrawer';
 import { DayDetailDrawer } from './components/DayDetailDrawer';
 import { TimelineView } from './components/TimelineView';
@@ -22,16 +26,11 @@ import { formatLocalHabitsCount } from './utils/arabicGrammar';
 import {
   addDays,
   computeElapsedWeekStats,
-  getHabitLifecycleState,
   getWeekStartKey,
-  isHabitDueOnDate,
 } from './utils/habitEngine';
 
 const AnkiView = lazy(() => import('./components/AnkiView').then(module => ({ default: module.AnkiView })));
 const SMLE_HABIT_INIT_KEY = 'iqa_smle_habit_init_v1';
-
-type HabitFilterTab = 'all' | 'today' | 'build' | 'quit' | 'timed' | 'upcoming';
-type SortMode = 'order' | 'percentage' | 'cadence';
 
 export default function App() {
   const store = useHabitStore();
@@ -42,11 +41,35 @@ export default function App() {
   const [ankiSubTab, setAnkiSubTab] = useState<AnkiSubTab>('review');
   const [focusMode, setFocusMode] = useState(false);
   const [weekOffset, setWeekOffset] = useState<number>(0);
-  const [filterTab, setFilterTab] = useState<HabitFilterTab>('all');
+  const [filterTab, setFilterTab] = useState<HabitMatrixFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [sortMode, setSortMode] = useState<SortMode>('order');
+  const [sortMode, setSortMode] = useState<HabitMatrixSort>('priority');
   const [dismissedFreshTip, setDismissedFreshTip] = useState(false);
+  const [dismissedDriveAlertAtCount, setDismissedDriveAlertAtCount] = useState<number | null>(null);
   const [smleNotice, setSmleNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (anki.driveConnected && !anki.driveError) {
+      setDismissedDriveAlertAtCount(null);
+    } else if (dismissedDriveAlertAtCount !== null && anki.queue.pending > dismissedDriveAlertAtCount) {
+      setDismissedDriveAlertAtCount(null);
+    }
+  }, [anki.driveConnected, anki.driveError, anki.queue.pending, dismissedDriveAlertAtCount]);
+
+  const showSlimDriveAlert =
+    !anki.previewMode &&
+    anki.queue.pending > 0 &&
+    (!anki.driveConnected || Boolean(anki.driveError)) &&
+    (dismissedDriveAlertAtCount === null || anki.queue.pending > dismissedDriveAlertAtCount);
+
+  const canQuickSyncBridge = Boolean(
+    anki.listing?.syncWriteEnabled &&
+    anki.profileId &&
+    anki.collectionId &&
+    anki.listing.profileId === anki.profileId &&
+    anki.listing.collectionId === anki.collectionId &&
+    anki.snapshot.status !== 'syncing',
+  );
 
   const lectureAnkiMap = useMemo(
     () => computeLectureAnkiMap(smle.lectures, anki.snapshot.dueCards),
@@ -193,64 +216,6 @@ export default function App() {
     currentWeekStats.todayScheduled - currentWeekStats.todayCompleted
   );
 
-  // Filter tab counts (including "مجدولة اليوم" quick focus filter)
-  const counts = useMemo(() => {
-    let today = 0;
-    let build = 0;
-    let quit = 0;
-    let timed = 0;
-    let upcoming = 0;
-    for (const h of visibleHabits) {
-      const st = getHabitLifecycleState(h, store.todayKey);
-      if (isHabitDueOnDate(h, store.todayKey)) today += 1;
-      if (h.habitType === 'quit') quit += 1;
-      else build += 1;
-      if (st === 'upcoming') upcoming += 1;
-      if (h.endDate) timed += 1;
-    }
-    return { all: visibleHabits.length, today, build, quit, timed, upcoming };
-  }, [visibleHabits, store.todayKey]);
-
-  const filteredHabits = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const list = visibleHabits.filter((h) => {
-      if (q && !h.title.toLowerCase().includes(q) && !h.note.toLowerCase().includes(q)) {
-        return false;
-      }
-      const st = getHabitLifecycleState(h, store.todayKey);
-      if (filterTab === 'today') return isHabitDueOnDate(h, store.todayKey);
-      if (filterTab === 'build') return h.habitType !== 'quit';
-      if (filterTab === 'quit') return h.habitType === 'quit';
-      if (filterTab === 'timed') return Boolean(h.endDate);
-      if (filterTab === 'upcoming') return st === 'upcoming';
-      return true;
-    });
-
-    const sorted = [...list];
-    if (sortMode === 'percentage') {
-      sorted.sort((a, b) => {
-        const pa = weekStats.perHabit[a.id]?.elapsedPercentage ?? -1;
-        const pb = weekStats.perHabit[b.id]?.elapsedPercentage ?? -1;
-        return pb - pa;
-      });
-    } else if (sortMode === 'cadence') {
-      sorted.sort((a, b) => {
-        const fa = weekStats.perHabit[a.id]?.fullWeekScheduled ?? 0;
-        const fb = weekStats.perHabit[b.id]?.fullWeekScheduled ?? 0;
-        return fb - fa;
-      });
-    } else {
-      sorted.sort((a, b) => a.order - b.order);
-    }
-    return sorted;
-  }, [visibleHabits, searchQuery, filterTab, sortMode, store.todayKey, weekStats.perHabit]);
-
-  const canReorder =
-    sortMode === 'order' &&
-    filterTab === 'all' &&
-    !searchQuery.trim() &&
-    filteredHabits.length > 1;
-
   const handleOpenNew = () => {
     setEditingHabit(null);
     setDrawerOpen(true);
@@ -285,19 +250,6 @@ export default function App() {
     void store.toggleExcused(habitId, dateKey);
   };
 
-  const handleMoveOrder = (habitId: string, direction: 'up' | 'down') => {
-    void store.moveHabitOrder(habitId, direction);
-  };
-
-  const filterTabs: { id: HabitFilterTab; label: string; count: number }[] = [
-    { id: 'all', label: 'الكل', count: counts.all },
-    { id: 'today', label: 'مجدولة اليوم', count: counts.today },
-    { id: 'build', label: 'بناء عادة', count: counts.build },
-    { id: 'quit', label: 'قطع عادة', count: counts.quit },
-    { id: 'timed', label: 'بمدة محددة', count: counts.timed },
-    { id: 'upcoming', label: 'قادمة', count: counts.upcoming },
-  ];
-
   return (
     <div className="min-h-screen bg-[#F6F3EE] text-[#1C1917] flex flex-col">
       <TopBar
@@ -312,28 +264,54 @@ export default function App() {
       />
 
       <main className="flex-1 max-w-[1160px] w-full mx-auto px-5 sm:px-8 pb-16">
-        {!anki.previewMode && anki.queue.pending > 0 && (!anki.driveConnected || anki.driveError) && (
-          <section role="status" dir="rtl" data-testid="anki-drive-reconnect"
-            className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-[#a36647] bg-[#fff4e4] p-4 text-[#292524]">
-            <div>
-              <p className="font-semibold">نسخ أنكي إلى Drive متوقف</p>
-              <p className="text-sm">عمليات محفوظة على هذا الجهاز بانتظار النسخ ({anki.queue.pending})</p>
-              {!anki.online && <p className="text-sm">اتصل بالإنترنت لإعادة ربط Drive.</p>}
-              {anki.driveError && anki.online && <p className="text-sm">{anki.driveError}</p>}
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button type="button" data-testid="anki-drive-reconnect-button"
-                disabled={!anki.online || anki.driveLoading || anki.driveConnecting || anki.driveBusy ||
-                  !anki.driveReady && !anki.driveError}
-                className="min-h-10 rounded-xl bg-[#292524] px-4 py-2 font-semibold text-white disabled:opacity-60"
-                onClick={() => void (anki.driveConnected ? anki.backup() : anki.connectDrive())}>
-                {anki.driveConnected ? 'إعادة محاولة النسخ' :
-                  anki.driveConnecting || anki.driveLoading || anki.online && !anki.driveReady && !anki.driveError
-                    ? 'جارٍ تجهيز اتصال Drive…' :
-                    anki.driveError && !anki.driveReady ? 'إعادة تحميل اتصال Drive' : 'إعادة ربط Drive'}
+        {showSlimDriveAlert && (
+          <section
+            role="status"
+            dir="rtl"
+            data-testid="anki-drive-reconnect"
+            className="mt-3 mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--anki-amber-border)] bg-[var(--anki-amber-bg)] px-3.5 py-2 text-xs sm:text-sm text-[var(--anki-text)]"
+          >
+            <p className="min-w-0 font-medium">
+              <span>نسخ أنكي إلى Drive متوقف</span>
+              <span className="mx-1.5 opacity-60">·</span>
+              <span className="tabular-nums">{anki.queue.pending} معلّقة</span>
+              {!anki.online && <span className="ms-1.5 text-xs text-[var(--anki-text-muted)]">(غير متصل بالإنترنت)</span>}
+              {anki.driveError && anki.online && <span className="ms-1.5 text-xs text-[var(--anki-again)]">{anki.driveError}</span>}
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-testid="anki-drive-reconnect-button"
+                disabled={!anki.online || anki.dryRunMode || anki.driveLoading || anki.driveConnecting || anki.driveBusy}
+                title={anki.dryRunMode ? 'معطّل أثناء وضع التجربة' : undefined}
+                className="inline-flex min-h-8 items-center rounded-lg bg-[#292524] px-3 py-1 text-xs font-semibold text-white cursor-pointer disabled:opacity-50 disabled:cursor-default"
+                onClick={() => void (anki.driveConnected ? anki.backup() : anki.connectDrive())}
+              >
+                {anki.driveConnected ? 'إعادة المحاولة' :
+                  anki.driveLoading ? 'جارٍ تجهيز Drive…' :
+                  anki.driveConnecting ? 'جارٍ الاتصال…' :
+                  anki.driveError && !anki.driveReady ? 'إعادة تحميل Drive' : 'إعادة ربط Drive'}
               </button>
-              <button type="button" className="min-h-10 rounded-xl border border-[#a36647] px-3 py-2 text-sm"
-                onClick={() => openAnkiView('settings')}>خيارات الاسترداد</button>
+              {canQuickSyncBridge && (
+                <button
+                  type="button"
+                  data-testid="anki-drive-quick-sync-button"
+                  disabled={anki.dryRunMode}
+                  className="inline-flex min-h-8 items-center rounded-lg border border-[var(--anki-amber-border)] bg-[var(--anki-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--anki-text)] cursor-pointer hover:bg-[var(--anki-surface-inset)] disabled:opacity-50"
+                  onClick={() => void anki.syncChanges()}
+                >
+                  مزامنة مع الحاسوب
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="anki-drive-alert-dismiss"
+                aria-label="إخفاء تنبيه Drive"
+                onClick={() => setDismissedDriveAlertAtCount(anki.queue.pending)}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--anki-amber)] hover:bg-black/5 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
             </div>
           </section>
         )}
@@ -388,196 +366,63 @@ export default function App() {
               isCurrentWeek={weekOffset === 0}
               todayScheduledCount={currentWeekStats.todayScheduled}
               todayRemainingCount={todayRemainingCount}
-              dayNotes={store.dayNotes}
-              logNotes={store.logNotes}
               onPrevWeek={() => setWeekOffset((w) => w - 1)}
               onNextWeek={() => setWeekOffset((w) => w + 1)}
               onJumpToday={() => setWeekOffset(0)}
               onInspectDay={(dk) => setInspectedDateKey(dk)}
             />
 
-            {/* Editorial Underline Filter & Sort Bar */}
-            <section className="mt-2 mb-6">
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[#1C1917]/[0.09]">
-                {/* Underline Tabs */}
-                <div
-                  role="tablist"
-                  aria-label="تصفية العادات"
-                  className="flex items-center gap-5 sm:gap-6 overflow-x-auto no-scrollbar -mb-px"
-                >
-                  {filterTabs.map((tab) => {
-                    const active = filterTab === tab.id;
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => setFilterTab(tab.id)}
-                        className={`relative py-3 text-sm whitespace-nowrap shrink-0 inline-flex items-baseline gap-1.5 transition-colors cursor-pointer ${
-                          active
-                            ? 'text-[#1C1917] font-semibold'
-                            : 'text-[#78716C] hover:text-[#1C1917]'
-                        }`}
-                      >
-                        <span>{tab.label}</span>
-                        <span className="font-mono text-xs text-[#A8A29E] tabular-nums">
-                          {tab.count}
-                        </span>
-                        {active && (
-                          <span
-                            className="absolute bottom-0 inset-x-0 h-[2px] bg-[#1C1917]"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
+            <HabitMatrixBoard
+              habits={visibleHabits}
+              archivedCount={archivedHabits.length}
+              weekStats={weekStats}
+              currentWeekStats={currentWeekStats}
+              logs={store.logs}
+              excuses={store.excuses}
+              logNotes={store.logNotes}
+              dayNotes={store.dayNotes}
+              todayKey={store.todayKey}
+              linkedSmleHabitId={linkedSmleHabitId}
+              smleProgress={{ done: smle.retrievedToday, goal: smle.settings.dailyLectureGoal }}
+              filterTab={filterTab}
+              searchQuery={searchQuery}
+              sortMode={sortMode}
+              onFilterChange={setFilterTab}
+              onSearchChange={setSearchQuery}
+              onSortChange={setSortMode}
+              onToggleDay={handleToggleDay}
+              onInspectDay={(dk) => setInspectedDateKey(dk)}
+              onEditHabit={handleOpenEdit}
+              onOpenNewHabit={handleOpenNew}
+              onOpenSmle={() => setActiveView('smle')}
+              onOpenArchive={() => setActiveView('timeline')}
+            />
 
-                {/* Quiet Search & Sort Controls */}
-                <div className="flex items-center gap-3 pb-2.5 md:pb-2 shrink-0">
-                  <div className="relative flex-1 sm:flex-initial">
-                    <Search
-                      className="w-3.5 h-3.5 text-[#A8A29E] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                      aria-hidden="true"
-                    />
-                    <input
-                      type="search"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="ابحث عن عادة..."
-                      aria-label="ابحث عن عادة"
-                      className="w-full sm:w-44 h-9 pr-8 pl-7 rounded-xl bg-white/80 border border-[#1C1917]/[0.07] text-xs text-[#1C1917] placeholder:text-[#A8A29E] focus:outline-none focus:bg-white focus:border-[#1C1917]/25 transition-colors"
-                    />
-                    {searchQuery && (
-                      <button
-                        type="button"
-                        onClick={() => setSearchQuery('')}
-                        aria-label="مسح البحث"
-                        className="absolute left-2 top-1/2 -translate-y-1/2 text-[#A8A29E] hover:text-[#1C1917] cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="relative flex items-center">
-                    <ArrowUpDown
-                      className="w-3.5 h-3.5 text-[#78716C] pointer-events-none ml-1.5"
-                      aria-hidden="true"
-                    />
-                    <select
-                      aria-label="ترتيب العادات"
-                      value={sortMode}
-                      onChange={(e) => setSortMode(e.target.value as SortMode)}
-                      className="h-9 bg-transparent text-xs font-medium text-[#57534E] hover:text-[#1C1917] focus:outline-none cursor-pointer"
-                    >
-                      <option value="order">الترتيب الافتراضي</option>
-                      <option value="percentage">الأعلى التزاماً</option>
-                      <option value="cadence">الأكثر تكراراً</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            {/* 3-Column Editorial Habit Card Grid */}
-            {filteredHabits.length === 0 ? (
-              <div className="card-editorial rounded-2xl p-10 text-center space-y-3">
-                <h2 className="font-display text-lg font-bold text-[#1C1917]">
-                  {visibleHabits.length === 0
-                    ? 'ابدأ ببناء أول عادة لك'
-                    : 'لا توجد عادات مطابقة لهذا التصنيف'}
-                </h2>
-                <p className="text-sm text-[#78716C] max-w-md mx-auto">
-                  {visibleHabits.length === 0
-                    ? 'أضف عاداتك اليومية أو يوم عن يوم أو عادة تريد قطعها، وستُحسب نسبتك الأسبوعية تلقائياً.'
-                    : 'جرّب تغيير التصفية أو أضف عادة جديدة تناسب جدولك.'}
+            {/* Quiet Start-Fresh Strip shown only while user is still viewing untouched demo seeds */}
+            {store.isDemoSeedOnly && !dismissedFreshTip && (
+              <div className="mt-5 rounded-2xl border border-[#1C1917]/[0.07] bg-white/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-[#78716C]">
+                  هذه أمثلة تجريبية لاستعراض إيقاع — جاهز لإضافة عاداتك الخاصة؟
                 </p>
-                <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
-                  {visibleHabits.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFilterTab('all');
-                        setSearchQuery('');
-                      }}
-                      className="h-10 px-4 rounded-full border border-[#1C1917]/15 text-sm font-medium text-[#1C1917] hover:bg-white transition-colors cursor-pointer"
-                    >
-                      عرض كل العادات
-                    </button>
-                  )}
+                <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={handleOpenNew}
-                    className="h-10 px-5 rounded-full bg-[#1C1917] text-white text-sm font-medium inline-flex items-center gap-1.5 hover:bg-[#292524] transition-colors cursor-pointer"
+                    onClick={store.startFresh}
+                    className="h-8 px-3.5 rounded-full border border-[#1C1917]/15 bg-white text-xs font-medium text-[#1C1917] hover:bg-[#F6F3EE] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
-                    <Plus className="w-4 h-4" />
-                    <span>عادة جديدة</span>
+                    <Eraser className="w-3.5 h-3.5 text-[#A68460]" />
+                    <span>بدء صفحة بيضاء</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedFreshTip(true)}
+                    aria-label="إخفاء التنبيه"
+                    className="w-7 h-7 rounded-full text-[#A8A29E] hover:text-[#1C1917] inline-flex items-center justify-center transition-colors cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
-            ) : (
-              <>
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {filteredHabits.map((habit, idx) => {
-                    const breakdown = weekStats.perHabit[habit.id];
-                    if (!breakdown) return null;
-                    const isSmleHabit = habit.id === linkedSmleHabitId;
-                    return (
-                      <HabitCard
-                        key={habit.id}
-                        habit={habit}
-                        weekDates={weekStats.weekDates}
-                        breakdown={breakdown}
-                        logs={store.logs}
-                        excuses={store.excuses}
-                        logNotes={store.logNotes}
-                        todayKey={store.todayKey}
-                        canMoveUp={canReorder && idx > 0}
-                        canMoveDown={canReorder && idx < filteredHabits.length - 1}
-                        onMoveOrder={canReorder ? handleMoveOrder : undefined}
-                        onToggleDay={handleToggleDay}
-                        onEdit={handleOpenEdit}
-                        smleProgress={
-                          isSmleHabit
-                            ? { done: smle.retrievedToday, goal: smle.settings.dailyLectureGoal }
-                            : undefined
-                        }
-                        onOpenSmle={isSmleHabit ? () => setActiveView('smle') : undefined}
-                      />
-                    );
-                  })}
-                </div>
-
-                {/* Quiet Start-Fresh Strip shown only while user is still viewing untouched demo seeds */}
-                {store.isDemoSeedOnly && !dismissedFreshTip && (
-                  <div className="mt-6 rounded-2xl border border-[#1C1917]/[0.07] bg-white/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                    <p className="text-xs text-[#78716C]">
-                      هذه أمثلة تجريبية لاستعراض إيقاع — جاهز لإضافة عاداتك الخاصة؟
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={store.startFresh}
-                        className="h-8 px-3.5 rounded-full border border-[#1C1917]/15 bg-white text-xs font-medium text-[#1C1917] hover:bg-[#F6F3EE] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                      >
-                        <Eraser className="w-3.5 h-3.5 text-[#A68460]" />
-                        <span>بدء صفحة بيضاء</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDismissedFreshTip(true)}
-                        aria-label="إخفاء التنبيه"
-                        className="w-7 h-7 rounded-full text-[#A8A29E] hover:text-[#1C1917] inline-flex items-center justify-center transition-colors cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </>
             )}
           </>
         )}
@@ -590,12 +435,8 @@ export default function App() {
             retrievedToday={smle.retrievedToday}
             hasLinkedHabit={hasLinkedSmleHabit}
             smleNotice={smleNotice}
-            ankiConfig={anki.config}
-            ankiSnapshot={anki.snapshot}
             lectureAnkiMap={lectureAnkiMap}
             onOpenAnkiReview={() => openAnkiView('review')}
-            onOpenAnkiSettings={() => openAnkiView('settings')}
-            onSyncAnkiNow={() => anki.listing ? void anki.syncWithAnkiDesktop() : openAnkiView('settings')}
             onDismissNotice={() => setSmleNotice(null)}
             onAddLecture={smle.addLecture}
             onBulkAddLectures={smle.bulkAddLectures}
@@ -684,7 +525,6 @@ export default function App() {
         logNotes={store.logNotes}
         dayNotes={store.dayNotes}
         onClose={() => setInspectedDateKey(null)}
-        onSelectDate={(dk) => setInspectedDateKey(dk)}
         onToggleDay={handleToggleDay}
         onToggleExcused={handleToggleExcused}
         onSaveHabitLogNote={store.saveHabitLogNote}

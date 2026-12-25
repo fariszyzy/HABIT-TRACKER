@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { CollectionSnapshot, LocalMedia, NoteEditEvent, PcCard, PcNote, ReviewEvent } from '../types/anki';
 import { downloadAnkiSnapshot, BridgeError, type BridgeDecks } from './ankiConnect';
-import { AnkiDrive, backupPending, sha256 } from './ankiDrive';
+import { AnkiDrive, backupPending, requestDriveToken, sha256 } from './ankiDrive';
+import { BLOB_SRC_RE, formatEditedClozeFragment } from './ankiFieldHtml';
 import { emergencyExport } from './ankiExport';
 import { inSelection, openAnkiDb } from './ankiDb';
 import { cardContent, isSafeTextEdit } from './ankiRender';
-import { mediaRef, requiredMedia, stagePcMedia } from './ankiMedia';
+import { detectRasterMimeFromMagic, mediaRef, requiredMedia, stagePcMedia } from './ankiMedia';
 import { provisionalReview, schedulerOffset } from './ankiSchedule';
 import {
   applyDryRunAnswer,
@@ -693,8 +694,24 @@ test('CardContentCache avoids re-parsing all cards on flag/lecture preference ch
   };
   const built = buildReviewCards(withPref, createdAt, cache, spyParser);
   assert.equal(calls, 2);
+  assert.equal(built.reviewCards.find(c => c.cardId === 100)?.flag, 1);
   assert.equal(built.reviewCards.find(c => c.cardId === 100)?.flagged, true);
   assert.equal(built.reviewCards.find(c => c.cardId === 100)?.linkedLectureId, 'lec-1');
+
+  // Upgrade to 7-color flag 5 (Pink) -> persists both flag and derived flagged.
+  await db.updateCardPreference('profile-a', 100, { flag: 5 });
+  const reloaded = await db.readProfile('profile-a');
+  assert.equal(reloaded.preferences.get(100)?.flag, 5);
+  assert.equal(reloaded.preferences.get(100)?.flagged, true);
+  const builtPink = buildReviewCards(reloaded, createdAt, cache, spyParser);
+  assert.equal(builtPink.reviewCards.find(c => c.cardId === 100)?.flag, 5);
+  assert.equal(builtPink.reviewCards.find(c => c.cardId === 100)?.flagged, true);
+
+  // Clear flag -> sets flag 0 and flagged false.
+  await db.updateCardPreference('profile-a', 100, { flag: 0 });
+  const cleared = await db.readProfile('profile-a');
+  assert.equal(cleared.preferences.get(100)?.flag, 0);
+  assert.equal(cleared.preferences.get(100)?.flagged, false);
 
   // Bump mod on card 101 only -> exactly 1 re-parse.
   const withCardMod = {
@@ -757,6 +774,7 @@ test('dry-run state mutates only in memory and leaves IndexedDB untouched on exi
   dry = applyDryRunAnswer(dry, dryAnswer, '2026-01-01');
 
   const dryView = dryRunProfileView(beforeProfile, dry);
+  assert.equal(dryView.preferences.get(100)?.flag, 1);
   assert.equal(dryView.preferences.get(100)?.flagged, true);
   assert.equal(dryView.preferences.get(100)?.lectureId, 'dry-lec');
   assert.equal(dryView.daily.get('2026-01-01'), 2);
@@ -931,4 +949,70 @@ test('N4: dryRunProfileView returns untouched profile if profileId changes', asy
   assert.equal(result, profileB);
   assert.equal(result.preferences.get(100), undefined);
   db.close();
+});
+
+test('pre-go-live: requestDriveToken times out cleanly without hanging indefinitely', async () => {
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  try {
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        google: {
+          accounts: {
+            oauth2: {
+              initTokenClient: () => ({
+                requestAccessToken: () => {
+                  // Intentionally never invoke callback or error_callback (simulates iOS PWA stall)
+                },
+              }),
+              hasGrantedAllScopes: () => true,
+            },
+          },
+        },
+      },
+    });
+    await assert.rejects(
+      () => requestDriveToken(25),
+      /انتهت مهلة تفويض Google Drive/,
+    );
+  } finally {
+    if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
+});
+
+test('pre-go-live: BLOB_SRC_RE blocks leading whitespace, formatEditedClozeFragment sanitizes, and magic-byte checks are strict', () => {
+  assert.equal(BLOB_SRC_RE.test('<img src=" blob:https://example/1">'), true);
+  assert.equal(BLOB_SRC_RE.test("<img src='  blob:http://localhost/2'>"), true);
+  assert.equal(BLOB_SRC_RE.test('<img src="blob:https://example/3">'), true);
+  assert.equal(BLOB_SRC_RE.test('<img src="https://example.com/a.png">'), false);
+
+  const formatted = formatEditedClozeFragment('<b>Bold</b> <i>Italic</i> <script>alert(1)</script><img src="x.png" onerror="bad()">');
+  assert.match(formatted, /<b>Bold<\/b>/);
+  assert.match(formatted, /<i>Italic<\/i>/);
+  assert.doesNotMatch(formatted, /<script/i);
+  assert.doesNotMatch(formatted, /onerror=/i);
+
+  // Full 8-byte PNG header required
+  assert.equal(
+    detectRasterMimeFromMagic(new Uint8Array([0x89, 0x50, 0x4e, 0x47])),
+    undefined,
+  );
+  assert.equal(
+    detectRasterMimeFromMagic(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+    'image/png',
+  );
+  // Full 6-byte GIF87a/GIF89a header required
+  assert.equal(
+    detectRasterMimeFromMagic(new Uint8Array([0x47, 0x49, 0x46])),
+    undefined,
+  );
+  assert.equal(
+    detectRasterMimeFromMagic(new TextEncoder().encode('GIF89a')),
+    'image/gif',
+  );
+  assert.equal(
+    detectRasterMimeFromMagic(new TextEncoder().encode('GIF87a')),
+    'image/gif',
+  );
 });

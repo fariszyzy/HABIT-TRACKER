@@ -54,23 +54,46 @@ export function loadGoogleIdentity() {
 
 export interface DriveToken { value: string; expiresAt: number }
 
-export function requestDriveToken(): Promise<DriveToken> {
+export const DRIVE_TOKEN_TIMEOUT_MS = 45_000;
+
+export function requestDriveToken(timeoutMs = DRIVE_TOKEN_TIMEOUT_MS): Promise<DriveToken> {
   const oauth = gis();
   if (!oauth) return Promise.reject(new Error('حمّل تسجيل الدخول أولاً ثم اضغط مرة أخرى.'));
   return new Promise((resolve, reject) => {
-    const fail = () => reject(new Error('تعذّر تفويض Google Drive. أعد الاتصال.'));
-    oauth.initTokenClient({
-      client_id: clientId,
-      scope,
-      include_granted_scopes: false,
-      callback: reply => {
-        const expires = Number(reply.expires_in);
-        if (reply.error || !reply.access_token || !Number.isFinite(expires) || expires <= 0 ||
-            !oauth.hasGrantedAllScopes(reply, scope)) return fail();
-        resolve({ value: reply.access_token, expiresAt: Date.now() + expires * 1000 });
-      },
-      error_callback: fail,
-    }).requestAccessToken({ prompt: 'select_account' });
+    let settled = false;
+    const clear = () => globalThis.clearTimeout(timer);
+    const finishResolve = (token: DriveToken) => {
+      if (settled) return;
+      settled = true;
+      clear();
+      resolve(token);
+    };
+    const finishReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      clear();
+      reject(err);
+    };
+    const timer = globalThis.setTimeout(() => {
+      finishReject(new Error('انتهت مهلة تفويض Google Drive. حاول مرة أخرى أو افتح التطبيق من المتصفح.'));
+    }, timeoutMs);
+    const fail = () => finishReject(new Error('تعذّر تفويض Google Drive. أعد الاتصال.'));
+    try {
+      oauth.initTokenClient({
+        client_id: clientId,
+        scope,
+        include_granted_scopes: false,
+        callback: reply => {
+          const expires = Number(reply.expires_in);
+          if (reply.error || !reply.access_token || !Number.isFinite(expires) || expires <= 0 ||
+              !oauth.hasGrantedAllScopes(reply, scope)) return fail();
+          finishResolve({ value: reply.access_token, expiresAt: Date.now() + expires * 1000 });
+        },
+        error_callback: fail,
+      }).requestAccessToken({ prompt: 'select_account' });
+    } catch {
+      fail();
+    }
   });
 }
 

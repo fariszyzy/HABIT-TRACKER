@@ -1,14 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_ANKI_CONFIG, type AnkiBridgeConfig, type AnkiEase, type AnkiReviewCard, type AnkiSyncSnapshot, type LocalMedia,
+import { DEFAULT_ANKI_CONFIG, normalizeAnkiFlag, type AnkiBridgeConfig, type AnkiEase, type AnkiFlag, type AnkiReviewCard, type AnkiSyncSnapshot, type LocalMedia,
   type NoteEditEvent, type QueuedEvent } from '../types/anki';
 import { toLocalDateKey } from '../utils/habitEngine';
 import { inferSpecialtyFromDeck, validateAnkiBridgeUrl } from '../lib/ankiCloze';
 import { downloadAnkiSnapshot, triggerBridgeDriveIngest, type BridgeDecks } from '../lib/ankiConnect';
 import { DEFAULT_PROFILE_SETTINGS, openAnkiDb, type AnkiDb, type CollectionMeta, type LocalAnkiProfile, type ProfileSettings } from '../lib/ankiDb';
-import { attachmentTag, isSafeTextEdit } from '../lib/ankiRender';
+import {
+  BLOB_SRC_RE,
+  composeFieldHtml,
+  editorValueToFieldText,
+  fieldTextToEditorValue,
+  isSafeComposedFieldEdit,
+  splitFieldHtml,
+} from '../lib/ankiFieldHtml';
 import { AnkiDrive, backupPending, DriveError, loadGoogleIdentity, requestDriveToken, type DriveToken } from '../lib/ankiDrive';
 import { downloadExport, emergencyExport } from '../lib/ankiExport';
-import { cacheSnapshotMedia, mediaRef } from '../lib/ankiMedia';
+import { cacheSnapshotMedia, mediaRef, ownMediaName } from '../lib/ankiMedia';
 import { synchronize } from '../lib/ankiSync';
 import { maxDuration, previewRatingIntervals, provisionalReview } from '../lib/ankiSchedule';
 import {
@@ -594,23 +601,26 @@ export function useAnkiStore() {
     setDriveToken(undefined);
   }
 
-  const prepareDrive = useCallback(async () => {
-    if (previewMode || dryRunModeRef.current || !navigator.onLine || driveReady) return;
+  const prepareDrive = useCallback(async (): Promise<boolean> => {
+    if (previewMode || dryRunModeRef.current || !navigator.onLine) return false;
+    if (driveReady) return true;
     setDriveLoading(true);
     try {
       await loadGoogleIdentity();
       setDriveReady(true);
       setDriveError(undefined);
+      return true;
     } catch (failure) {
       setDriveError(message(failure));
+      return false;
     } finally {
       setDriveLoading(false);
     }
   }, [previewMode, driveReady]);
 
   useEffect(() => {
-    if (!previewMode && !dryRunMode && queue.pending && online && !driveToken) void prepareDrive();
-  }, [previewMode, dryRunMode, queue.pending, online, driveToken, prepareDrive]);
+    if (!previewMode && !dryRunMode && online && !driveToken && !driveReady) void prepareDrive();
+  }, [previewMode, dryRunMode, online, driveToken, driveReady, prepareDrive]);
 
   async function connectDrive() {
     if (previewMode) {
@@ -621,12 +631,13 @@ export function useAnkiStore() {
       notifyDryRunBlocked();
       return;
     }
+    if (driveConnecting || driveLoading) return;
     setDriveError(undefined);
-    if (!driveReady) {
-      await prepareDrive();
-      return;
+    const preparedBeforeClick = driveReady;
+    if (!preparedBeforeClick) {
+      const ok = await prepareDrive();
+      if (!ok) return;
     }
-    if (driveConnecting) return;
     setDriveConnecting(true);
     try {
       const token = await requestDriveToken();
@@ -637,7 +648,13 @@ export function useAnkiStore() {
       driveSession.current?.abort();
       driveSession.current = session;
       setDriveToken(token);
-    } catch (failure) { setDriveError(message(failure)); }
+    } catch (failure) {
+      if (!preparedBeforeClick) {
+        setDriveError('تم تجهيز Google Drive — اضغط مرة أخرى للمتابعة إذا حظر المتصفح النافذة المنبثقة.');
+      } else {
+        setDriveError(message(failure));
+      }
+    }
     finally { setDriveConnecting(false); }
   }
 
@@ -647,15 +664,16 @@ export function useAnkiStore() {
     [activeProfile, now],
   );
   const today = toLocalDateKey(now);
-  const countQueue = activeDryRunState ? [...profileQueue, ...activeDryRunState.queue] : activeProfileQueue;
+  const countProfile = activeDryRunState && profile ? profile : activeProfile;
+  const countQueue = activeDryRunState ? profileQueue : activeProfileQueue;
   const localToday = collectionId ? countQueue.filter(({ event, status }) => event.kind === 'review' &&
     event.collectionId === collectionId && status !== 'resolved' && status !== 'conflict' &&
-    toLocalDateKey(new Date(event.createdAt)) === today).length : activeProfile?.daily.get(today) ?? 0;
+    toLocalDateKey(new Date(event.createdAt)) === today).length : countProfile?.daily.get(today) ?? 0;
   let streakDays = 0;
-  if (activeProfile) {
+  if (countProfile) {
     const day = new Date(now);
-    if (!activeProfile.daily.has(today)) day.setDate(day.getDate() - 1);
-    while (activeProfile.daily.has(toLocalDateKey(day))) {
+    if (!countProfile.daily.has(today)) day.setDate(day.getDate() - 1);
+    while (countProfile.daily.has(toLocalDateKey(day))) {
       streakDays++;
       day.setDate(day.getDate() - 1);
     }
@@ -715,34 +733,78 @@ export function useAnkiStore() {
       notifyDryRunBlocked();
       return Promise.reject(new Error(DRY_RUN_WRITE_BLOCKED_NOTICE));
     }
-    const fields: Record<string, string> = Object.create(null);
     const note = activeProfile?.notes.get(card.noteId);
     if (!card.editFields || !note || !activeProfile) return Promise.reject(new Error('هذا النص غير قابل للتعديل الآمن.'));
-    const refs = new Map<string, ReturnType<typeof mediaRef>>();
-    const attachments: LocalMedia[] = [];
-    for (const field of card.editFields) {
-      const value = field.attachmentOnly ? field.value : values[field.name];
-      if (value === undefined || !field.attachmentOnly && value !== field.value && !isSafeTextEdit(note.fields[field.name].value, value)) {
-        return Promise.reject(new Error('أدخل نصاً صالحاً مع إبقاء أرقام الحذف كما هي.'));
-      }
-      const chosen = new Map((field.attachments ?? []).filter(ref => !removed[field.name]?.includes(ref.id))
-        .map(ref => [ref.id, ref]));
-      for (const file of added[field.name] ?? []) {
-        attachments.push(file);
-        chosen.set(file.id, mediaRef(file));
-      }
-      for (const ref of chosen.values()) refs.set(ref.id, ref);
-      fields[field.name] = value + [...chosen.values()].map(ref => attachmentTag(ref.name)).join('');
-    }
     const old = activeProfile.edits.get(card.noteId);
-    if (card.editFields.every(field => (old?.fields[field.name] ?? note.fields[field.name].value) === fields[field.name])) {
+    const changedFields: Record<string, string> = Object.create(null);
+    const newFilesById = new Map<string, LocalMedia>();
+    const allRefsById = new Map<string, ReturnType<typeof mediaRef>>();
+    for (const ref of old?.media_refs ?? []) allRefsById.set(ref.id, ref);
+
+    for (const field of card.editFields) {
+      const currentRaw = old?.fields[field.name] ?? note.fields[field.name]?.value ?? field.value;
+      const parts = splitFieldHtml(currentRaw);
+      const initialEditorText = fieldTextToEditorValue(parts);
+      const nextEditorText = values[field.name] !== undefined ? values[field.name] : initialEditorText;
+
+      if (nextEditorText !== initialEditorText) {
+        const nextFieldText = editorValueToFieldText(nextEditorText, parts);
+        if (!isSafeComposedFieldEdit(parts.text, nextFieldText)) {
+          return Promise.reject(new Error('أدخل نصاً صالحاً مع إبقاء أرقام الحذف كما هي ودون وسوم غير آمنة.'));
+        }
+      }
+
+      const removedTokens = new Set(removed[field.name] ?? []);
+      const removedIds = new Set<string>();
+      for (const img of parts.images) {
+        const stagedHash = ownMediaName(img.src);
+        if (removedTokens.has(img.id) || removedTokens.has(img.src) || (stagedHash && removedTokens.has(stagedHash))) {
+          removedIds.add(img.id);
+        }
+      }
+
+      const addedFiles = added[field.name] ?? [];
+      for (const file of addedFiles) {
+        newFilesById.set(file.id, file);
+        allRefsById.set(file.id, mediaRef(file));
+      }
+
+      const nextHtml = composeFieldHtml(parts, nextEditorText, removedIds, addedFiles.map(file => file.name));
+      if (BLOB_SRC_RE.test(nextHtml)) {
+        return Promise.reject(new Error('لا يمكن حفظ روابط مؤقتة للصور داخل البطاقة.'));
+      }
+      if (nextHtml !== currentRaw) {
+        changedFields[field.name] = nextHtml;
+      }
+    }
+
+    if (Object.keys(changedFields).length === 0) {
       return Promise.resolve();
     }
+
+    const fields: Record<string, string> = Object.create(null);
+    if (old) {
+      for (const [name, value] of Object.entries(old.fields)) {
+        if (Object.hasOwn(note.fields, name) && value !== note.fields[name].value) {
+          fields[name] = value;
+        }
+      }
+    }
+    for (const [name, value] of Object.entries(changedFields)) {
+      fields[name] = value;
+    }
+
+    const referencedRefs = [...allRefsById.values()].filter(ref =>
+      Object.values(fields).some(content => content.includes(ref.name)),
+    );
+    const referencedIds = new Set(referencedRefs.map(ref => ref.id));
+    const attachments = [...newFilesById.values()].filter(file => referencedIds.has(file.id));
+
     const event: NoteEditEvent = {
       id: operationId(), kind: 'note-edit', profileId: selected(), createdAt: new Date().toISOString(),
-      noteId: card.noteId, baseRevision: { note: card.baseRevision.note }, fields, media_refs: [...refs.values()],
+      noteId: card.noteId, baseRevision: { note: card.baseRevision.note }, fields, media_refs: referencedRefs,
       ...(collectionId ? { collectionId, baseFields: Object.fromEntries(Object.keys(fields)
-        .map(name => [name, old?.fields[name] ?? note.fields[name].value])) } : {}),
+        .map(name => [name, old?.fields[name] ?? note.fields[name]?.value ?? ''])) } : {}),
     };
     if (previewMode) {
       return updatePreviewProfile(state => {
@@ -914,7 +976,17 @@ export function useAnkiStore() {
   }, [previewState, db, profileId, mediaRevision]);
 
   const updateCardPreferenceOptimistic = useCallback(
-    async (id: number, changes: { flagged?: boolean; lectureId?: string | null }) => {
+    async (id: number, rawChanges: { flag?: AnkiFlag; flagged?: boolean; lectureId?: string | null }) => {
+      const changes: { flag?: AnkiFlag; flagged?: boolean; lectureId?: string | null } = { ...rawChanges };
+      if (changes.flag !== undefined) {
+        const normalizedFlag = normalizeAnkiFlag(changes.flag);
+        changes.flag = normalizedFlag;
+        changes.flagged = normalizedFlag > 0;
+      } else if (changes.flagged !== undefined) {
+        const normalizedFlag = normalizeAnkiFlag(undefined, changes.flagged);
+        changes.flag = normalizedFlag;
+        changes.flagged = normalizedFlag > 0;
+      }
       if (previewModeRef.current) {
         return updatePreviewProfile(state => {
           const preferences = new Map(state.profile.preferences);
@@ -929,7 +1001,7 @@ export function useAnkiStore() {
       if (!db || !profileRef.current?.meta?.profileId) throw new Error(unavailable);
       const targetProfileId = profileRef.current.meta.profileId;
       const previous = profileRef.current.preferences.get(id);
-      const fields = Object.keys(changes) as ('flagged' | 'lectureId')[];
+      const fields = Object.keys(changes) as ('flag' | 'flagged' | 'lectureId')[];
       const tokens = fields.map(field => {
         const key = `${id}:${field}`;
         const seq = (prefSeqRef.current.get(key) ?? 0) + 1;
@@ -954,7 +1026,8 @@ export function useAnkiStore() {
           const nextEntry = { ...preferences.get(id) };
           for (const { field } of activeTokens) {
             if (previous && field in previous) {
-              if (field === 'flagged') nextEntry.flagged = previous.flagged;
+              if (field === 'flag') nextEntry.flag = previous.flag;
+              else if (field === 'flagged') nextEntry.flagged = previous.flagged;
               else nextEntry.lectureId = previous.lectureId;
             } else {
               delete nextEntry[field];
@@ -1008,7 +1081,8 @@ export function useAnkiStore() {
         ? (notifyDryRunBlocked(), Promise.resolve())
         : update(local => local.setSpecialty(selected(), deck, specialty)),
     linkCardToLecture: (id: number, lectureId: string | null) => updateCardPreferenceOptimistic(id, { lectureId }),
-    toggleFlagCard: (id: number, flagged: boolean) => updateCardPreferenceOptimistic(id, { flagged }),
+    setCardFlag: (id: number, flag: AnkiFlag) => updateCardPreferenceOptimistic(id, { flag }),
+    toggleFlagCard: (id: number, flagged: boolean) => updateCardPreferenceOptimistic(id, { flag: flagged ? 1 : 0, flagged }),
     answerCard, editCard, readCardMedia, online, mediaUsage: activeMediaUsage, mediaMessage: activeMediaMessage,
     createNote, createIoNote, editIoNote, newNoteModels, noteDecks: activeProfile?.decks ?? [], profileQueue: activeProfileQueue, resolveConflict,
     triggerDriveIngest,

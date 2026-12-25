@@ -1,11 +1,98 @@
-import type { AnkiReviewCard, NoteEditEvent, PcCard, PcModel, PcNote, RichAnkiCard } from '../types/anki';
+import type { AnkiEditField, AnkiReviewCard, NoteEditEvent, PcCard, PcModel, PcNote, RichAnkiCard } from '../types/anki';
 import { parseAnkiCloze, stripAnkiHtml } from './ankiCloze';
+import { isImageFieldName, isFieldVisuallyEmpty, splitFieldHtml } from './ankiFieldHtml';
 import { extractIoImageName, parseClosetIoOneByOne, parseNativeIo } from './ankiIo';
 
 const media = /<(?:img|svg|canvas|picture|audio|video|object|embed|iframe|source|math)\b|\[sound:|\bon(?:error|load)\s*=|(?:background(?:-image)?\s*:[^;}]*|src\s*=\s*)url\s*\(/i;
 const occlusion = /image[\s_-]*occlusion|(?:anki|ank)\W*io\b|io[\s_-]*(?:enhanced|one[\s_-]*by[\s_-]*one)|\{\{(?:c\d+::)?(?:image-occlusion|occlusion):|id\s*=\s*['"](?:io-|image-occlusion)|\bio-(?:mask|overlay|wrapper|original)/i;
 const geometryField = /mask|occlusion|geometry|coordinates?|svg|image[ _-]*(?:id|file)|^(?:id|io id|one by one|image)$/i;
+const internalField = /^(?:ankihub_id|one by one|i0|occlusion)$/i;
 const rich = /[<>]|\[sound:|\[anki:|javascript:|data:/i;
+
+function coreFieldNames(mode: RichAnkiCard['mode'], textField?: string): Set<string> {
+  const names = new Set<string>();
+  const add = (...list: (string | undefined)[]) => {
+    for (const item of list) if (item) names.add(item);
+  };
+  switch (mode) {
+    case 'anking':
+    case 'cloze':
+      add(textField, 'Text', 'Extra', 'Back Extra', 'Lecture Notes', 'Personal Notes', 'Missed Questions');
+      break;
+    case 'basic':
+    case 'typed':
+      add('Front', 'Back', 'Extra', 'Back Extra', 'Lecture Notes', 'Personal Notes');
+      break;
+    case 'word':
+      add('Word', 'Meaning', 'Sentence', 'Phonetic', 'Picture', 'Image', 'Game', 'Extra', 'Back Extra');
+      break;
+    case 'mcq':
+      add('Question', 'Explanation', 'Extra', 'Back Extra', 'Lecture Notes', 'Missed Questions');
+      break;
+    case 'match':
+      add('Prompt', 'Explanation', 'Extra', 'Back Extra', 'Lecture Notes', 'Missed Questions');
+      break;
+    default:
+      break;
+  }
+  return names;
+}
+
+function isProtectedField(mode: RichAnkiCard['mode'], name: string): boolean {
+  if (internalField.test(name.trim())) return true;
+  if (geometryField.test(name.trim()) && !isImageFieldName(name)) return true;
+  if (mode === 'mcq' && /^(?:options|answer)$/i.test(name.trim())) return true;
+  if (mode === 'match' && /^pairs$/i.test(name.trim())) return true;
+  if (mode === 'word' && /^audio$/i.test(name.trim())) return true;
+  return false;
+}
+
+function collectOrderedFieldNames(note: PcNote, model?: PcModel): string[] {
+  const sorted = Object.entries(note.fields)
+    .sort((a, b) => a[1].order - b[1].order)
+    .map(([name]) => name);
+  const seen = new Set(sorted);
+  for (const name of model?.fields ?? []) {
+    if (!seen.has(name)) {
+      seen.add(name);
+      sorted.push(name);
+    }
+  }
+  return sorted;
+}
+
+function buildEditFields(
+  mode: RichAnkiCard['mode'],
+  note: PcNote,
+  model: PcModel | undefined,
+  fields: Record<string, string>,
+  edit: NoteEditEvent | undefined,
+  textField?: string,
+): AnkiEditField[] {
+  const ordered = collectOrderedFieldNames(note, model);
+  const core = coreFieldNames(mode, textField);
+  const out: AnkiEditField[] = [];
+
+  for (const name of ordered) {
+    if (isProtectedField(mode, name)) continue;
+    const rawValue = fields[name] ?? '';
+    const parts = splitFieldHtml(rawValue);
+    const pendingAttachments = edit?.media_refs.filter(ref => rawValue.includes(ref.name));
+    const isEmpty = isFieldVisuallyEmpty(rawValue, pendingAttachments?.length ?? 0);
+    const isDedicatedImage = isImageFieldName(name);
+    const primary = core.has(name) || isDedicatedImage || !isEmpty;
+
+    out.push({
+      name,
+      value: rawValue,
+      isImageField: isDedicatedImage,
+      primary,
+      hasRichHtml: parts.hasRichHtml,
+      attachments: pendingAttachments?.length ? pendingAttachments : undefined,
+    });
+  }
+  return out;
+}
 
 function textCardContent(card: PcCard, note: PcNote, model?: PcModel, edits?: Record<string, string>) {
   type Kind = 'basic' | 'cloze' | 'image-occlusion' | 'unsupported';
@@ -25,9 +112,24 @@ function textCardContent(card: PcCard, note: PcNote, model?: PcModel, edits?: Re
   if ([card.question, card.answer].some(value => media.test(withoutCss(value)))) return unavailable('unsupported');
 
   const protectedFields = fields.some(([name, field]) => geometryField.test(name) || media.test(field.value));
-  const editable = (names: string[]) => !protectedFields && names.every(name => !rich.test(note.fields[name].value))
-    ? names.map(name => ({ name, value: edits?.[name] ?? note.fields[name].value }))
-    : undefined;
+  const mergedValues = Object.fromEntries(fields.map(([name, field]) => [name, edits?.[name] ?? field.value]));
+  const editable = (mode: 'basic' | 'cloze', primaryNames: string[]) => {
+    if (protectedFields || !primaryNames.every(name => !rich.test(note.fields[name]?.value ?? ''))) return undefined;
+    const core = coreFieldNames(mode, primaryNames[0]);
+    for (const name of primaryNames) core.add(name);
+    return collectOrderedFieldNames(note, model)
+      .filter(name => !isProtectedField(mode, name))
+      .map(name => {
+        const rawValue = mergedValues[name] ?? '';
+        return {
+          name,
+          value: rawValue,
+          isImageField: isImageFieldName(name),
+          primary: core.has(name) || isImageFieldName(name) || !isFieldVisuallyEmpty(rawValue),
+          hasRichHtml: splitFieldHtml(rawValue).hasRichHtml,
+        } satisfies AnkiEditField;
+      });
+  };
   const clozeFields = fields.filter(([, field]) => /\{\{c\d+::/i.test(field.value));
   if (clozeFields.length) {
     if (clozeFields.length !== 1) return unavailable('unsupported');
@@ -42,7 +144,7 @@ function textCardContent(card: PcCard, note: PcNote, model?: PcModel, edits?: Re
     const prompt = segments.map(s => s.type === 'text' ? s.text : s.isTarget ? '[' + (s.hint ?? '…') + ']' : s.answer).join('');
     const text = segments.map(s => s.type === 'text' ? s.text : s.answer).join('');
     const extras = fields.find(([key]) => key !== name && /^(back extra|extra|back)$/i.test(key))?.[0];
-    const editFields = editable(extras ? [name, extras] : [name]);
+    const editFields = editable('cloze', extras ? [name, extras] : [name]);
     const answer = edits ? [text, extras ? stripAnkiHtml(edits[extras] ?? note.fields[extras].value) : ''].filter(Boolean).join('\n\n')
       : stripAnkiHtml(card.answer) || text;
     return { kind: 'cloze' as const, prompt, answer, editFields };
@@ -58,7 +160,7 @@ function textCardContent(card: PcCard, note: PcNote, model?: PcModel, edits?: Re
     const text = stripAnkiHtml(field.value);
     return name !== matchingFront && text && (answer === text || answer === prompt + '\n' + text);
   })?.[0];
-  const editFields = matchingFront && matchingBack ? editable([matchingFront, matchingBack]) : undefined;
+  const editFields = matchingFront && matchingBack ? editable('basic', [matchingFront, matchingBack]) : undefined;
   return {
     kind: 'basic' as const,
     prompt: edits && matchingFront && editFields ? edits[matchingFront] ?? prompt : prompt,
@@ -92,7 +194,6 @@ export function cardContent(
   const unavailable = (kind: 'image-occlusion' | 'unsupported' = 'unsupported') => ({ kind, prompt: '', answer: '' });
   const text = textCardContent(card, note, model, edit?.fields);
   let mode: RichAnkiCard['mode'];
-  let editNames: string[] = [];
   let choices: string[] | undefined;
   let correctIndex: number | undefined;
   let pairs: [string, string][] | undefined;
@@ -116,14 +217,11 @@ export function cardContent(
     }
   } else if (textField && owns(textField) && /^(?:Cloze(?:\s|\+|$)|AnKingOverhaul(?:\s|\+|$)|Getting Started Cloze\b)/i.test(modelName)) {
     mode = /^AnKingOverhaul/i.test(modelName) ? 'anking' : 'cloze';
-    editNames = [textField, ...['Back Extra', 'Extra'].filter(field => owns(field)).slice(0, 1)];
   } else if (/^Basic(?:\s*\(type in the answer\))?$/i.test(modelName) && owns('Front', 'Back') &&
       /\{\{Front\}\}/.test(template)) {
     mode = /\{\{type:Back\}\}/.test(template) ? 'typed' : 'basic';
-    editNames = ['Front', 'Back'];
   } else if (modelName === 'Word Catcher' && owns('Word', 'Meaning', 'Sentence', 'Picture', 'Audio', 'Phonetic')) {
     mode = 'word';
-    editNames = ['Meaning', 'Picture'];
   } else if (modelName === 'AI-MCQ' && owns('Question', 'Options', 'Answer')) {
     mode = 'mcq';
     const parsed = options(values.Options);
@@ -132,7 +230,6 @@ export function cardContent(
         !parsed.every(value => typeof value === 'string' && value.trim()) ||
         !/^\d+$/.test(values.Answer.trim()) || correctIndex < 0 || correctIndex >= parsed.length) return unavailable();
     choices = parsed;
-    editNames = ['Explanation', 'Extra'].filter(field => owns(field));
   } else if (modelName === 'AI-Match' && owns('Prompt', 'Pairs')) {
     mode = 'match';
     const parsed = options(values.Pairs);
@@ -140,25 +237,36 @@ export function cardContent(
         !parsed.every(pair => Array.isArray(pair) && pair.length === 2 &&
           pair.every(value => typeof value === 'string' && value.trim()))) return unavailable();
     pairs = parsed;
-    editNames = ['Explanation', 'Extra'].filter(field => owns(field));
   } else {
     return unavailable(text.kind === 'image-occlusion' ? 'image-occlusion' : 'unsupported');
   }
 
-  const editFields = editNames.map(name => {
-    const content = fields[name];
-    const attachments = edit?.media_refs.filter(ref => content.includes(attachmentTag(ref.name)));
-    return { name, value: attachments?.length ? withoutAttachments(content) : content,
-      attachmentOnly: rich.test(values[name]) || geometryField.test(name) ||
-        ((mode === 'cloze' || mode === 'anking') && name === textField && text.kind !== 'cloze'),
-      attachments };
-  });
+  const editFields = mode === 'io' || mode === 'io-one-by-one'
+    ? []
+    : buildEditFields(mode, note, model, fields, edit, textField);
   const kind = mode === 'io' || mode === 'io-one-by-one' ? 'image-occlusion' : mode === 'cloze' || mode === 'anking' ? 'cloze' : 'basic';
   const clozeChange = textField ? edit?.fields[textField] : undefined;
   const originalCloze = textField ? values[textField] : undefined;
-  const editedCloze = clozeChange !== undefined && originalCloze !== undefined && !rich.test(originalCloze) &&
-    withoutAttachments(clozeChange) !== originalCloze ? withoutAttachments(clozeChange) : undefined;
-  const clozeAttachments = clozeChange?.match(attachmentSuffix)?.[0];
+  let editedCloze: string | undefined;
+  let clozeAttachments: string | undefined;
+  if (clozeChange !== undefined && originalCloze !== undefined && clozeChange !== originalCloze) {
+    const parts = splitFieldHtml(clozeChange);
+    const origParts = splitFieldHtml(originalCloze);
+    const textChanged = parts.text !== origParts.text;
+    const imgs = parts.images.map(img => (img.leadingBreak || '<br>') + img.rawTag).join('');
+    const origImgs = origParts.images.map(img => (img.leadingBreak || '<br>') + img.rawTag).join('');
+    if (textChanged) {
+      editedCloze = parts.text;
+      clozeAttachments = imgs || undefined;
+    } else if (imgs !== origImgs) {
+      const origTags = new Set(origParts.images.map(img => img.rawTag));
+      const addedImgs = parts.images
+        .filter(img => !origTags.has(img.rawTag))
+        .map(img => (img.leadingBreak || '<br>') + img.rawTag)
+        .join('');
+      clozeAttachments = addedImgs || undefined;
+    }
+  }
   const editedExtra = edit?.fields['Back Extra'] ?? edit?.fields.Extra;
   return {
     kind, prompt: text.prompt, answer: text.answer, editFields: editFields.length ? editFields : undefined, ioEdit,

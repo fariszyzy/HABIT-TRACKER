@@ -9,6 +9,7 @@ import {
   computeHabitLongestStreak,
   computeHabitStreak,
   computeMonthlyAnalytics,
+  formatArabicWeekRange,
   getWeekStartKey,
   isHabitActiveOnDate,
   isHabitScheduledOnDate,
@@ -358,6 +359,11 @@ test('applyOptimisticLogOverrides keeps freeze and check mutually exclusive acro
   // Other habits remain intact
   assert.equal(Boolean(unfrozen.logs[kRead]), true);
   assert.equal(Boolean(unfrozen.logs[kSugar]), true);
+});
+
+test('formatArabicWeekRange includes both years on cross-year week ranges', () => {
+  assert.equal(formatArabicWeekRange('2026-12-27'), '27 ديسمبر 2026 – 2 يناير 2027');
+  assert.equal(formatArabicWeekRange('2026-12-20'), '20 – 26 ديسمبر 2026');
 });
 
 

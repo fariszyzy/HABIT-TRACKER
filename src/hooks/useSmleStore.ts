@@ -35,6 +35,10 @@ import {
 } from '../lib/smleFirestoreStore';
 import { createDeterministicSmleSeed } from '../utils/smleSeedData';
 import { ensureUserProfile } from '../lib/firestoreStore';
+import {
+  analyzeBulkLectureLines,
+  SMLE_BULK_CAP,
+} from '../components/SmleLectureDrawer';
 
 const LOCAL_SMLE_LECTURES_KEY = 'iqa_smle_lectures_v1';
 const LOCAL_SMLE_SETTINGS_KEY = 'iqa_smle_settings_v1';
@@ -270,12 +274,8 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
     async (rawLines: string, specialty: string): Promise<number> => {
       const cleanSpecialty =
         specialty.trim().slice(0, SMLE_CONSTRAINTS.specialtyMaxLength) || 'Other';
-      const lines = rawLines
-        .split(/\r?\n/)
-        .map((l) => l.replace(/^[-•*\d.)\s]+/, '').trim())
-        .map((l) => l.slice(0, SMLE_CONSTRAINTS.titleMaxLength))
-        .filter((l) => l.length > 0)
-        .slice(0, 100);
+      const existingTitles = lectures.map((l) => l.title);
+      const { titles: lines } = analyzeBulkLectureLines(rawLines, existingTitles, SMLE_BULK_CAP);
 
       if (lines.length === 0) return 0;
 
@@ -300,7 +300,7 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
       }
       return created.length;
     },
-    [todayKey, user]
+    [lectures, todayKey, user]
   );
 
   const updateLecture = useCallback(

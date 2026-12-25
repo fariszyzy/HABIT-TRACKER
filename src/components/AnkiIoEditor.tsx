@@ -85,7 +85,6 @@ export function AnkiIoEditor({
   );
 
   const [deckId, setDeckId] = useState<number | undefined>(() => defaultDeckId ?? decks?.[0]?.id);
-  const [originalQuality, setOriginalQuality] = useState(false);
   const [attachedImage, setAttachedImage] = useState<LocalMedia>();
   const [imgUrl, setImgUrl] = useState<string>();
   const [imgError, setImgError] = useState('');
@@ -213,7 +212,7 @@ export function AnkiIoEditor({
     setImgError('');
     setError('');
     try {
-      const prepared = await prepareAttachment(file, originalQuality);
+      const prepared = await prepareAttachment(file);
       setAttachedImage(prepared);
     } catch (failure) {
       setImgError(failure instanceof Error ? failure.message : 'تعذّر تجهيز الصورة.');
@@ -561,11 +560,6 @@ export function AnkiIoEditor({
                 event.target.value = '';
                 if (file) void attachFile(file);
               }} />
-          </label>
-          <label className="flex items-center gap-2 text-xs sm:col-span-2">
-            <input type="checkbox" checked={originalQuality} data-testid="anki-io-original-quality"
-              onChange={event => setOriginalQuality(event.target.checked)} />
-            الاحتفاظ بالجودة الأصلية للصورة
           </label>
         </div>
       )}

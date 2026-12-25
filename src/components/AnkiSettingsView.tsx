@@ -404,6 +404,12 @@ export function AnkiSettingsView({
   const showPrefs = section === 'prefs' || section === 'all';
   const showDev = section === 'dev' || section === 'all';
 
+  useEffect(() => {
+    if (showDrive && store.online && !store.previewMode && !store.dryRunMode && !store.driveConnected && !store.driveReady && !store.driveLoading && !store.driveError) {
+      void store.prepareDrive();
+    }
+  }, [showDrive, store.online, store.previewMode, store.dryRunMode, store.driveConnected, store.driveReady, store.driveLoading, store.driveError, store.prepareDrive]);
+
   const chosenDeck = selection.deck ? listing?.decks.find(deck => deck.name === selection.deck) : undefined;
   const activeCount = chosenDeck?.activeCount ?? listing?.summary?.activeCards;
   const suspendedCount = chosenDeck?.suspendedCount ?? listing?.summary?.suspendedCards;
@@ -847,20 +853,24 @@ export function AnkiSettingsView({
                       : 'نسخ التغييرات المحلية احتياطياً لتُدمج لاحقاً مع أنكي على الحاسوب.'}
                   </p>
                 </div>
-                {poller ? (
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span
-                    data-testid="anki-drive-poller-status"
-                    className={`anki-status-pill ${poller.running ? 'anki-status-pill-ok' : 'anki-status-pill-muted'}`}
+                    data-testid="anki-browser-drive-status"
+                    className={`anki-status-pill ${store.driveConnected ? 'anki-status-pill-ok' : 'anki-status-pill-warn'}`}
                   >
                     <span className="anki-status-dot" aria-hidden="true" />
-                    <span>{poller.running ? 'الدمج التلقائي: نشط' : 'الدمج التلقائي: متوقف'}</span>
+                    <span>{store.driveConnected ? 'رفع المتصفح: متصل' : 'رفع المتصفح: غير متصل'}</span>
                   </span>
-                ) : (
-                  <span className={`anki-status-pill ${store.driveConnected ? 'anki-status-pill-ok' : 'anki-status-pill-muted'}`}>
-                    <span className="anki-status-dot" aria-hidden="true" />
-                    <span>{store.driveConnected ? 'Drive متصل' : 'Drive غير متصل'}</span>
-                  </span>
-                )}
+                  {poller && (
+                    <span
+                      data-testid="anki-drive-poller-status"
+                      className={`anki-status-pill ${poller.running ? 'anki-status-pill-ok' : 'anki-status-pill-muted'}`}
+                    >
+                      <span className="anki-status-dot" aria-hidden="true" />
+                      <span>{poller.running ? 'دمج الحاسوب التلقائي: نشط' : 'دمج الحاسوب التلقائي: متوقف'}</span>
+                    </span>
+                  )}
+                </div>
               </div>
 
               <div className="anki-stat-grid">
@@ -924,17 +934,20 @@ export function AnkiSettingsView({
                   ) : (
                     <button
                       type="button"
+                      data-testid="anki-drive-connect-btn"
                       className="anki-v3-btn anki-v3-btn-primary"
-                      disabled={store.dryRunMode || (!store.previewMode && (!store.online || store.driveLoading || store.driveConnecting || (!store.driveReady && !store.driveError)))}
+                      disabled={store.dryRunMode || (!store.previewMode && (!store.online || store.driveLoading || store.driveConnecting))}
                       onClick={() => run(store.connectDrive)}
                     >
                       {store.previewMode
                         ? 'ربط Google Drive'
-                        : store.driveLoading || store.driveConnecting || (store.online && !store.driveReady && !store.driveError)
-                          ? 'جارٍ الاتصال بـ Drive…'
-                          : store.driveError && !store.driveReady
-                            ? 'إعادة تحميل تسجيل الدخول'
-                            : 'ربط Google Drive'}
+                        : store.driveLoading
+                          ? 'جارٍ تجهيز Drive…'
+                          : store.driveConnecting
+                            ? 'جارٍ الاتصال بـ Drive…'
+                            : store.driveError && !store.driveReady
+                              ? 'إعادة تحميل تسجيل الدخول'
+                              : 'ربط Google Drive'}
                     </button>
                   )}
                   {listing?.syncWriteEnabled && poller && (

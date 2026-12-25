@@ -1,5 +1,5 @@
 import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Download, Link2, Upload, X } from 'lucide-react';
+import { Check, Download, Upload, X } from 'lucide-react';
 import { SmleSettings, SMLE_CONSTRAINTS } from '../types/smle';
 import { addDays } from '../utils/habitEngine';
 import { DatePickerField } from './DatePickerField';
@@ -16,8 +16,41 @@ interface SmleSettingsDrawerProps {
   onImportBackup: (rawJson: string) => Promise<string>;
 }
 
-export function SmleSettingsDrawer({
-  open,
+const MAX_INTERVAL_PRESETS: { days: number; label: string }[] = [
+  { days: 90, label: '90 يوماً' },
+  { days: 120, label: '120 يوماً' },
+  { days: 180, label: '180 يوماً' },
+  { days: 270, label: '270 يوماً' },
+  { days: 365, label: 'سنة' },
+];
+
+export function formatMaxIntervalLabel(days: number): string {
+  if (days === 365) return 'سنة';
+  if (days === 1) return 'يوم واحد';
+  if (days === 2) return 'يومان';
+  if (days >= 3 && days <= 10) return `${days} أيام`;
+  return `${days} يوماً`;
+}
+
+function formatArabicLecturesGoal(count: number): string {
+  if (count <= 1) return 'محاضرة واحدة';
+  if (count === 2) return 'محاضرتين';
+  const mod100 = count % 100;
+  if (mod100 >= 3 && mod100 <= 10) return `${count} محاضرات`;
+  return `${count} محاضرة`;
+}
+
+export function clampRetentionSliderPct(retention: number): number {
+  const pct = Math.round(retention * 100);
+  return Math.min(92, Math.max(80, pct));
+}
+
+export function SmleSettingsDrawer(props: SmleSettingsDrawerProps) {
+  if (!props.open) return null;
+  return <SmleSettingsDrawerInner {...props} />;
+}
+
+function SmleSettingsDrawerInner({
   settings,
   todayKey,
   hasLinkedHabit,
@@ -29,7 +62,9 @@ export function SmleSettingsDrawer({
 }: SmleSettingsDrawerProps) {
   const [dailyGoal, setDailyGoal] = useState(settings.dailyLectureGoal);
   const [examDate, setExamDate] = useState(settings.examDate);
-  const [desiredRetention, setDesiredRetention] = useState(settings.desiredRetention);
+  const [retentionPct, setRetentionPct] = useState(() =>
+    clampRetentionSliderPct(settings.desiredRetention)
+  );
   const [maxInterval, setMaxInterval] = useState(settings.maxInterval);
   const [saving, setSaving] = useState(false);
   const [linkingHabit, setLinkingHabit] = useState(false);
@@ -38,25 +73,22 @@ export function SmleSettingsDrawer({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!open) return;
     setDailyGoal(settings.dailyLectureGoal);
     setExamDate(settings.examDate);
-    setDesiredRetention(settings.desiredRetention);
+    setRetentionPct(clampRetentionSliderPct(settings.desiredRetention));
     setMaxInterval(settings.maxInterval);
-    setBackupNotice(null);
-    setBackupError(null);
-  }, [open, settings]);
+  }, [settings]);
 
   useEffect(() => {
-    if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !saving) onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, saving, onClose]);
+  }, [saving, onClose]);
 
-  if (!open) return null;
+  const oneYearDate = addDays(todayKey, 365);
+  const twoYearDate = addDays(todayKey, 730);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -64,9 +96,12 @@ export function SmleSettingsDrawer({
     setSaving(true);
     try {
       await onSaveSettings({
-        dailyLectureGoal: dailyGoal,
+        dailyLectureGoal: Math.max(
+          SMLE_CONSTRAINTS.minDailyGoal,
+          Math.min(SMLE_CONSTRAINTS.maxDailyGoal, dailyGoal)
+        ),
         examDate,
-        desiredRetention,
+        desiredRetention: Math.round(retentionPct) / 100,
         maxInterval,
       });
       onClose();
@@ -119,208 +154,229 @@ export function SmleSettingsDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-[#1C1917]/35 backdrop-blur-[2px] flex justify-end"
+      className="smle-drawer-backdrop"
       role="dialog"
       aria-modal="true"
       aria-labelledby="smle-settings-title"
+      data-testid="smle-settings-drawer"
       onClick={(e) => {
         if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
-      <div className="bg-[#FAF8F4] w-full max-w-md h-full flex flex-col shadow-2xl border-r border-[#1C1917]/10">
+      <aside className="smle-drawer">
         {/* Header */}
-        <div className="px-6 py-4 bg-white border-b border-[#1C1917]/[0.07] flex items-center justify-between gap-3">
-          <h2 id="smle-settings-title" className="font-display text-lg font-bold text-[#1C1917]">
-            إعدادات FSRS والاختبار
-          </h2>
+        <div className="smle-drawer-head">
+          <h2 id="smle-settings-title">إعدادات FSRS والاختبار</h2>
           <button
             type="button"
             onClick={onClose}
+            disabled={saving}
             aria-label="إغلاق الإعدادات"
-            className="w-9 h-9 rounded-full text-[#78716C] hover:text-[#1C1917] hover:bg-[#F6F3EE] inline-flex items-center justify-center cursor-pointer"
+            className="smle-btn-sec"
+            style={{ height: 32, padding: '0 10px' }}
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0">
-          <div className="flex-1 overflow-y-auto px-6 py-5 space-y-6">
-            {/* Daily Lecture Goal */}
-            <div className="rounded-2xl bg-white border border-[#1C1917]/[0.08] p-4 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-xs font-semibold text-[#1C1917]">الهدف اليومي للمحاضرات</div>
-                  <p className="text-[11px] text-[#78716C] mt-0.5">
-                    عند بلوغه تُسجّل عادة SMLE كمُنجزة تلقائياً في متتبع العادات.
-                  </p>
+          <div className="smle-drawer-body">
+            {/* 1. Daily Lecture Goal */}
+            <div className="smle-d-card flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="smle-d-label" style={{ marginBottom: 2 }}>
+                  الهدف اليومي للمحاضرات
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDailyGoal((g) => Math.max(SMLE_CONSTRAINTS.minDailyGoal, g - 1))
-                    }
-                    aria-label="تقليل الهدف اليومي"
-                    className="w-8 h-8 rounded-lg bg-[#F6F3EE] hover:bg-[#EFEAE2] font-mono text-sm font-bold text-[#1C1917] cursor-pointer"
-                  >
-                    −
-                  </button>
-                  <span className="w-8 text-center font-mono text-sm font-bold tabular-nums text-[#1C1917]">
-                    {dailyGoal}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDailyGoal((g) => Math.min(SMLE_CONSTRAINTS.maxDailyGoal, g + 1))
-                    }
-                    aria-label="زيادة الهدف اليومي"
-                    className="w-8 h-8 rounded-lg bg-[#F6F3EE] hover:bg-[#EFEAE2] font-mono text-sm font-bold text-[#1C1917] cursor-pointer"
-                  >
-                    +
-                  </button>
-                </div>
+                <p className="smle-d-hint" style={{ marginBottom: 0 }}>
+                  عند بلوغه تُسجّل عادة SMLE كمنجزة تلقائياً.
+                </p>
+              </div>
+              <div className="smle-stepper">
+                <button
+                  type="button"
+                  data-testid="smle-goal-inc"
+                  disabled={dailyGoal >= SMLE_CONSTRAINTS.maxDailyGoal}
+                  onClick={() =>
+                    setDailyGoal((g) => Math.min(SMLE_CONSTRAINTS.maxDailyGoal, g + 1))
+                  }
+                  aria-label="زيادة الهدف اليومي"
+                  className="smle-step-btn"
+                >
+                  +
+                </button>
+                <strong
+                  data-testid="smle-goal-value"
+                  className="tabular-nums"
+                  style={{ minWidth: 22, textAlign: 'center' }}
+                >
+                  {dailyGoal}
+                </strong>
+                <button
+                  type="button"
+                  data-testid="smle-goal-dec"
+                  disabled={dailyGoal <= SMLE_CONSTRAINTS.minDailyGoal}
+                  onClick={() =>
+                    setDailyGoal((g) => Math.max(SMLE_CONSTRAINTS.minDailyGoal, g - 1))
+                  }
+                  aria-label="تقليل الهدف اليومي"
+                  className="smle-step-btn"
+                >
+                  −
+                </button>
               </div>
             </div>
 
-            {/* SMLE Exam Date */}
-            <div className="rounded-2xl bg-white border border-[#1C1917]/[0.08] p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <label htmlFor="smle-exam-date" className="text-xs font-semibold text-[#1C1917]">
-                  تاريخ اختبار SMLE المستهدف
-                </label>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setExamDate(addDays(todayKey, 365))}
-                    className="h-7 px-2.5 rounded-lg bg-[#F6F3EE] text-[11px] font-medium text-[#57534E] hover:text-[#1C1917] cursor-pointer"
-                  >
-                    بعد سنة
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setExamDate(addDays(todayKey, 730))}
-                    className="h-7 px-2.5 rounded-lg bg-[#F6F3EE] text-[11px] font-medium text-[#57534E] hover:text-[#1C1917] cursor-pointer"
-                  >
-                    بعد سنتين
-                  </button>
-                </div>
+            {/* 2. SMLE Target Exam Date */}
+            <div className="smle-d-card">
+              <div className="smle-d-label">
+                <label htmlFor="smle-exam-date">تاريخ اختبار SMLE المستهدف</label>
+              </div>
+              <div className="smle-pill-choices" style={{ margin: '10px 0' }}>
+                <button
+                  type="button"
+                  onClick={() => setExamDate(oneYearDate)}
+                  className={`smle-p-choice${examDate === oneYearDate ? ' active' : ''}`}
+                >
+                  بعد سنة
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setExamDate(twoYearDate)}
+                  className={`smle-p-choice${examDate === twoYearDate ? ' active' : ''}`}
+                >
+                  بعد سنتين
+                </button>
               </div>
               <DatePickerField
                 id="smle-exam-date"
                 value={examDate}
-                min={todayKey}
                 ariaLabel="تاريخ اختبار SMLE"
                 onChange={setExamDate}
-                className="h-11 px-3.5"
+                className="h-10 px-3"
               />
             </div>
 
-            {/* FSRS Desired Retention (0.80 - 0.92) */}
-            <div className="rounded-2xl bg-white border border-[#1C1917]/[0.08] p-4 space-y-3">
-              <div className="flex items-baseline justify-between gap-2">
-                <label htmlFor="smle-retention-range" className="text-xs font-semibold text-[#1C1917]">
+            {/* 3. Desired Retention (Explicit LTR Slider Wrapper) */}
+            <div className="smle-d-card">
+              <div className="smle-d-label">
+                <label htmlFor="smle-retention-range">
                   نسبة الاحتفاظ المستهدفة (Desired Retention)
                 </label>
-                <span className="font-mono text-sm font-bold text-[#0F8A5F] tabular-nums">
-                  {Math.round(desiredRetention * 100)}%
-                </span>
+                <strong
+                  data-testid="smle-retention-value"
+                  className="tabular-nums"
+                  style={{ color: 'var(--smle-green)' }}
+                >
+                  {retentionPct}%
+                </strong>
               </div>
-              <input
-                id="smle-retention-range"
-                type="range"
-                min={0.8}
-                max={0.92}
-                step={0.01}
-                value={desiredRetention}
-                onChange={(e) => setDesiredRetention(Number(e.target.value))}
-                className="w-full accent-[#1C1917] cursor-pointer"
-              />
-              <div className="flex items-center justify-between font-mono text-[11px] text-[#A8A29E] tabular-nums">
-                <span>80% (أخف)</span>
-                <span className="text-[#0F8A5F] font-semibold">85% (موصى به لسنتين)</span>
-                <span>92% (مكثف)</span>
+              <div
+                className="smle-slider-wrap"
+                dir="ltr"
+                data-testid="smle-retention-slider-wrap"
+              >
+                <input
+                  id="smle-retention-range"
+                  data-testid="smle-retention-range"
+                  type="range"
+                  min={80}
+                  max={92}
+                  step={1}
+                  value={retentionPct}
+                  onChange={(e) => setRetentionPct(Number(e.target.value))}
+                />
+                <div className="smle-slider-scale">
+                  <span>80% (أخف)</span>
+                  <span style={{ color: 'var(--smle-green)', fontWeight: 700 }}>
+                    85% (موصى به)
+                  </span>
+                  <span>92% (مكثف)</span>
+                </div>
               </div>
             </div>
 
-            {/* FSRS Maximum Interval */}
-            <div className="rounded-2xl bg-white border border-[#1C1917]/[0.08] p-4 space-y-3">
-              <div className="flex items-baseline justify-between gap-2">
-                <label htmlFor="smle-max-interval" className="text-xs font-semibold text-[#1C1917]">
-                  أقصى فاصل بين مراجعتين (Maximum Interval)
-                </label>
-                <span className="font-mono text-sm font-bold text-[#1C1917] tabular-nums">
-                  {maxInterval}d
-                </span>
+            {/* 4. Maximum Interval */}
+            <div className="smle-d-card">
+              <div className="smle-d-label">
+                <span>أقصى فاصل بين مراجعتين (Maximum Interval)</span>
+                <strong data-testid="smle-max-interval-value" className="tabular-nums">
+                  {formatMaxIntervalLabel(maxInterval)}
+                </strong>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {[90, 120, 180, 270, 365].map((days) => (
+              <div className="smle-pill-choices" style={{ margin: '10px 0' }}>
+                {MAX_INTERVAL_PRESETS.map((preset) => (
                   <button
-                    key={days}
+                    key={preset.days}
                     type="button"
-                    onClick={() => setMaxInterval(days)}
-                    className={`h-8 px-3 rounded-lg font-mono text-xs tabular-nums transition-colors cursor-pointer ${
-                      maxInterval === days
-                        ? 'bg-[#1C1917] text-white font-semibold'
-                        : 'bg-[#F6F3EE] text-[#57534E] hover:bg-[#EFEAE2]'
-                    }`}
+                    aria-pressed={maxInterval === preset.days}
+                    data-testid={`smle-max-interval-${preset.days}`}
+                    onClick={() => setMaxInterval(preset.days)}
+                    className={`smle-p-choice${maxInterval === preset.days ? ' active' : ''}`}
                   >
-                    {days}d
+                    {preset.label}
                   </button>
                 ))}
               </div>
-              <p className="text-[11px] text-[#78716C] leading-relaxed">
-                القيمة الافتراضية <span className="font-mono">180d</span> تضمن مرورك على كل محاضرة
-                مرتين على الأقل سنوياً قبل الاختبار.
+              <p className="smle-d-hint" style={{ marginBottom: 0 }}>
+                القيمة الافتراضية 180 يوماً تضمن مرورك على كل محاضرة مرتين على الأقل سنوياً.
               </p>
             </div>
 
-            {/* Habit Tracker Link Status */}
-            <div className="rounded-2xl bg-white border border-[#1C1917]/[0.08] p-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-[#1C1917]">
-                  <Link2 className="w-4 h-4 text-[#A68460]" aria-hidden="true" />
-                  <span>الربط مع متتبع العادات</span>
-                </div>
+            {/* 5. Linked Habit Status */}
+            <div className="smle-d-card">
+              <div className="smle-d-label">
+                <span>الربط مع متتبع العادات</span>
                 {hasLinkedHabit && (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0F8A5F]">
-                    <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span
+                    className="inline-flex items-center gap-1 text-xs font-bold"
+                    style={{ color: 'var(--smle-green)' }}
+                  >
+                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>مرتبط</span>
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-[#78716C] leading-relaxed">
-                عند استرجاع {dailyGoal} محاضرة اليوم تُعلّم عادة{' '}
-                <strong className="text-[#1C1917]">SMLE Spaced Retrieval</strong> تلقائياً ليُحتسب
-                سجلك الأسبوعي وسلسلة أيامك دون جهد إضافي.
+              <p
+                className="smle-d-hint"
+                style={{ marginBottom: hasLinkedHabit ? 0 : 12 }}
+              >
+                عند استرجاع {formatArabicLecturesGoal(dailyGoal)} اليوم تُعلّم عادة{' '}
+                <strong style={{ color: 'var(--smle-text)' }}>SMLE Spaced Retrieval</strong>{' '}
+                تلقائياً.
               </p>
               {!hasLinkedHabit && (
                 <button
                   type="button"
                   disabled={linkingHabit}
                   onClick={() => void handleActivateHabit()}
-                  className="h-9 px-3.5 rounded-xl bg-[#1C1917] text-white text-xs font-semibold hover:bg-[#292524] transition-colors cursor-pointer disabled:opacity-50"
+                  className="smle-btn-primary"
+                  style={{ height: 36, fontSize: '0.78125rem' }}
                 >
                   {linkingHabit ? 'جاري التفعيل...' : 'إضافة عادة SMLE إلى العادات الآن'}
                 </button>
               )}
             </div>
 
-            {/* JSON Backup Export / Import */}
-            <div className="rounded-2xl bg-white border border-[#1C1917]/[0.08] p-4 space-y-3">
-              <div className="text-xs font-semibold text-[#1C1917]">نسخ احتياطي لبيانات SMLE (JSON)</div>
-              <div className="grid grid-cols-2 gap-2.5">
+            {/* 6. JSON Backup Export / Import */}
+            <div className="smle-d-card">
+              <div className="smle-d-label" style={{ marginBottom: 10 }}>
+                <span>نسخ احتياطي لبيانات SMLE (JSON)</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
+                  data-testid="smle-export-json-btn"
                   onClick={handleExport}
-                  className="h-10 px-3 rounded-xl border border-[#1C1917]/12 bg-[#FAF8F4] hover:bg-[#F2EDE4] text-xs font-medium text-[#1C1917] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  className="smle-btn-sec"
                 >
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>تصدير JSON</span>
                 </button>
                 <button
                   type="button"
+                  data-testid="smle-import-json-btn"
                   onClick={() => fileInputRef.current?.click()}
-                  className="h-10 px-3 rounded-xl border border-[#1C1917]/12 bg-[#FAF8F4] hover:bg-[#F2EDE4] text-xs font-medium text-[#1C1917] inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  className="smle-btn-sec"
                 >
                   <Upload className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>استيراد JSON</span>
@@ -334,34 +390,40 @@ export function SmleSettingsDrawer({
                 />
               </div>
               {backupNotice && (
-                <p className="text-xs text-[#0F8A5F] font-medium">{backupNotice}</p>
+                <p role="status" className="smle-d-success mt-2.5">
+                  {backupNotice}
+                </p>
               )}
               {backupError && (
-                <p className="text-xs text-[#C83E2B] font-medium">{backupError}</p>
+                <p role="alert" className="smle-d-alert mt-2.5">
+                  {backupError}
+                </p>
               )}
             </div>
           </div>
 
-          {/* Footer */}
-          <div className="px-6 py-4 bg-white border-t border-[#1C1917]/[0.07] flex items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={onClose}
-              className="h-10 px-4 rounded-full text-xs sm:text-sm font-medium text-[#78716C] hover:text-[#1C1917] hover:bg-[#F6F3EE] cursor-pointer"
-            >
-              إلغاء
-            </button>
+          {/* Sticky Footer */}
+          <div className="smle-drawer-foot">
             <button
               type="submit"
               disabled={saving}
               data-testid="smle-save-settings-btn"
-              className="h-10 px-5 rounded-full bg-[#1C1917] text-[#F6F3EE] text-xs sm:text-sm font-semibold hover:bg-[#292524] transition-colors cursor-pointer disabled:opacity-50"
+              className="smle-btn-primary"
             >
               {saving ? 'جاري الحفظ...' : 'حفظ الإعدادات'}
             </button>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={saving}
+              data-testid="smle-cancel-settings-btn"
+              className="smle-btn-sec"
+            >
+              إلغاء
+            </button>
           </div>
         </form>
-      </div>
+      </aside>
     </div>
   );
 }

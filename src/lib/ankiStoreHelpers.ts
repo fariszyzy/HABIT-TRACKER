@@ -1,13 +1,15 @@
-import type {
-  AnkiBridgeConfig,
-  AnkiReviewCard,
-  NoteEditEvent,
-  PcCard,
-  PcModel,
-  PcNote,
-  ProvisionalSchedule,
-  QueuedEvent,
-  ReviewEvent,
+import {
+  normalizeAnkiFlag,
+  type AnkiBridgeConfig,
+  type AnkiFlag,
+  type AnkiReviewCard,
+  type NoteEditEvent,
+  type PcCard,
+  type PcModel,
+  type PcNote,
+  type ProvisionalSchedule,
+  type QueuedEvent,
+  type ReviewEvent,
 } from '../types/anki';
 import { inferSpecialtyFromDeck, validateAnkiBridgeUrl } from './ankiCloze';
 import { BridgeError, readBridgeDecks, type BridgeDecks } from './ankiConnect';
@@ -97,6 +99,9 @@ export function buildReviewCards(
     const model = profile.models.get(card.modelName);
     const content = cache ? cache.get(card, note, model, edit, parser) : parser(card, note, model, edit);
     const specialty = profile.specialties.get(card.deckName) ?? inferSpecialtyFromDeck(card.deckName, note.tags);
+    const cardFlag = prefs && (prefs.flag !== undefined || prefs.flagged !== undefined)
+      ? normalizeAnkiFlag(prefs.flag, prefs.flagged)
+      : normalizeAnkiFlag(card.flags);
     const record: AnkiReviewCard = {
       ...content,
       cardId: card.cardId,
@@ -104,7 +109,8 @@ export function buildReviewCards(
       deckName: card.deckName,
       specialty,
       tags: note.tags,
-      flagged: prefs?.flagged ?? Boolean(card.flags),
+      flag: cardFlag,
+      flagged: cardFlag > 0,
       lapses: card.lapses,
       linkedLectureId: prefs?.lectureId ?? null,
       baseRevision: {
@@ -334,9 +340,19 @@ export function applyDryRunUndo(state: DryRunState, dateKeyFor: (iso: string) =>
 export function applyDryRunPreference(
   state: DryRunState,
   cardId: number,
-  changes: { flagged?: boolean; lectureId?: string | null },
+  changes: { flag?: AnkiFlag; flagged?: boolean; lectureId?: string | null },
 ): DryRunState {
   const preferences = new Map(state.preferences);
-  preferences.set(cardId, { ...preferences.get(cardId), ...changes });
+  const next = { ...preferences.get(cardId), ...changes };
+  if (changes.flag !== undefined) {
+    const flag = normalizeAnkiFlag(changes.flag);
+    next.flag = flag;
+    next.flagged = flag > 0;
+  } else if (changes.flagged !== undefined) {
+    const flag = normalizeAnkiFlag(undefined, changes.flagged);
+    next.flag = flag;
+    next.flagged = flag > 0;
+  }
+  preferences.set(cardId, next);
   return { ...state, preferences };
 }

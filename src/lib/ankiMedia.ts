@@ -223,28 +223,83 @@ export async function stageEventMedia(db: AnkiDb, session: BridgeMediaSession, e
   return staged.size;
 }
 
-export async function prepareAttachment(file: File, original: boolean): Promise<LocalMedia> {
+export function detectRasterMimeFromMagic(prefix: Uint8Array): string | undefined {
+  if (
+    prefix.length >= 8 &&
+    prefix[0] === 0x89 && prefix[1] === 0x50 && prefix[2] === 0x4e && prefix[3] === 0x47 &&
+    prefix[4] === 0x0d && prefix[5] === 0x0a && prefix[6] === 0x1a && prefix[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  if (prefix.length >= 3 && prefix[0] === 0xff && prefix[1] === 0xd8 && prefix[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    prefix.length >= 6 &&
+    prefix[0] === 0x47 && prefix[1] === 0x49 && prefix[2] === 0x46 &&
+    prefix[3] === 0x38 && (prefix[4] === 0x37 || prefix[4] === 0x39) && prefix[5] === 0x61
+  ) {
+    return 'image/gif';
+  }
+  if (
+    prefix.length >= 12 &&
+    String.fromCharCode(...prefix.slice(0, 4)) === 'RIFF' &&
+    String.fromCharCode(...prefix.slice(8, 12)) === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return undefined;
+}
+
+export interface PreparedAttachmentResult {
+  media: LocalMedia;
+  width?: number;
+  height?: number;
+  originalName?: string;
+}
+
+/**
+ * Validates and prepares an image attachment at full original resolution and quality.
+ * Supported raster formats (PNG, JPEG, GIF, WebP) preserve their exact original bytes
+ * with zero canvas downscaling or re-compression.
+ */
+export async function prepareAttachment(file: File, original = true): Promise<LocalMedia> {
+  const result = await prepareAttachmentWithMeta(file, original);
+  return result.media;
+}
+
+export async function prepareAttachmentWithMeta(file: File, original = true): Promise<PreparedAttachmentResult> {
   if (!file.size || file.size > MAX_MEDIA_BYTES) throw new Error('الحد الأقصى للصورة 32 ميغابايت.');
-  const url = URL.createObjectURL(file);
+  if (file.type && !file.type.startsWith('image/')) {
+    throw new Error('يرجى اختيار ملف صورة صالح (PNG أو JPEG أو WebP أو GIF).');
+  }
+  const prefix = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+  const detectedMime = detectRasterMimeFromMagic(prefix);
+  if (!file.type && !detectedMime) {
+    throw new Error('صيغة ملف الصورة غير مدعومة.');
+  }
+
   let blob: Blob;
+  let width: number | undefined;
+  let height: number | undefined;
+
+  // For full-resolution supported raster formats, preserve exact original bytes when possible.
+  const canPreserveRaw = original && Boolean(detectedMime);
+  const url = URL.createObjectURL(file);
   try {
     const image = new Image();
     image.src = url;
     await image.decode();
     if (!image.naturalWidth || !image.naturalHeight) throw new Error('تعذّر قراءة الصورة.');
-    const prefix = new Uint8Array(await file.slice(0, 16).arrayBuffer());
-    const raster = imageExtensions[file.type] && (
-      (file.type === 'image/png' && prefix[0] === 137 && prefix[1] === 80 && prefix[2] === 78) ||
-      (file.type === 'image/jpeg' && prefix[0] === 255 && prefix[1] === 216 && prefix[2] === 255) ||
-      (file.type === 'image/gif' && String.fromCharCode(...prefix.slice(0, 3)) === 'GIF') ||
-      (file.type === 'image/webp' && String.fromCharCode(...prefix.slice(8, 12)) === 'WEBP')
-    );
-    if (original && raster) {
-      blob = file.slice(0, file.size, file.type);
+    width = image.naturalWidth;
+    height = image.naturalHeight;
+
+    if (canPreserveRaw && detectedMime) {
+      blob = file.slice(0, file.size, detectedMime);
     } else {
       const ratio = original ? 1 : Math.min(1, 1920 / Math.max(image.naturalWidth, image.naturalHeight));
       if (image.naturalWidth * image.naturalHeight * ratio ** 2 > 32_000_000) {
-        throw new Error('أبعاد الصورة الأصلية كبيرة جداً. استخدم ضغط الصورة.');
+        throw new Error('أبعاد الصورة الأصلية كبيرة جداً.');
       }
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
@@ -263,6 +318,19 @@ export async function prepareAttachment(file: File, original: boolean): Promise<
   }
   if (blob.size > MAX_MEDIA_BYTES) throw new Error('الحد الأقصى للصورة 32 ميغابايت.');
   const hash = await sha256(blob);
-  return { id: hash, sha256: hash, name: 'ht_' + hash + '.' + imageExtensions[blob.type],
-    mime: blob.type, size: blob.size, blob, status: 'local' };
+  const media: LocalMedia = {
+    id: hash,
+    sha256: hash,
+    name: 'ht_' + hash + '.' + imageExtensions[blob.type],
+    mime: blob.type,
+    size: blob.size,
+    blob,
+    status: 'local',
+  };
+  return {
+    media,
+    width,
+    height,
+    originalName: file.name || undefined,
+  };
 }

@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { ChevronDown, Volume2, X } from 'lucide-react';
 import type { RichAnkiCard } from '../types/anki';
 import { parseAnkiCloze, stripAnkiHtml } from '../lib/ankiCloze';
+import { formatEditedClozeFragment } from '../lib/ankiFieldHtml';
 import { ankiTemplate, createAnkiFrame, escapeAnkiMarkup } from '../lib/ankiFrame';
 import { mediaNames } from '../lib/ankiMedia';
 import { AnkiIoViewer } from './AnkiIoViewer';
@@ -196,6 +197,37 @@ body.night_mode .ht-card [data-ht-cloze].ht-covered:hover {
 body .ht-card [data-ht-cloze]:focus-visible {
   outline: 2px solid #A68460;
   outline-offset: 2px;
+}
+body .ht-card .cloze.ht-cloze-progressive.ht-covered,
+body .ht-card .ht-cloze-progressive.ht-covered {
+  color: #8C5A2B !important;
+  background: #EFE7DA !important;
+  border: 1px solid rgba(166, 132, 96, 0.34);
+  border-bottom: 2px solid #A68460;
+  font-weight: 600;
+}
+body.nightMode .ht-card .cloze.ht-cloze-progressive.ht-covered,
+body.night_mode .ht-card .cloze.ht-cloze-progressive.ht-covered,
+body.nightMode .ht-card .ht-cloze-progressive.ht-covered,
+body.night_mode .ht-card .ht-cloze-progressive.ht-covered {
+  color: #E5C299 !important;
+  background: rgba(201, 164, 123, 0.16) !important;
+  border: 1px solid rgba(201, 164, 123, 0.32);
+  border-bottom: 2px solid #C9A47B;
+}
+body .ht-card .cloze.ht-cloze-progressive.ht-covered .ht-cloze-q,
+body .ht-card .cloze.ht-cloze-progressive.ht-covered .ht-cloze-q * {
+  display: inline;
+  visibility: visible !important;
+}
+body .ht-card .cloze.ht-cloze-progressive.ht-covered .ht-cloze-a {
+  display: none !important;
+}
+body .ht-card .cloze.ht-cloze-progressive:not(.ht-covered) .ht-cloze-q {
+  display: none !important;
+}
+body .ht-card .cloze.ht-cloze-progressive:not(.ht-covered) .ht-cloze-a {
+  display: inline;
 }
 body:has(.ht-resource-panel-content),
 body.nightMode:has(.ht-resource-panel-content),
@@ -527,7 +559,7 @@ function CardFrame({
         node.classList.toggle('ht-io-outline', !hidden);
         continue;
       }
-      if (node.classList.contains('ht-cloze-front')) continue;
+      if (node.classList.contains('ht-cloze-front') && !node.classList.contains('ht-cloze-progressive')) continue;
       node.classList.toggle('ht-covered', hidden);
       if (hidden) node.setAttribute('aria-hidden', 'true');
       else node.removeAttribute('aria-hidden');
@@ -699,53 +731,125 @@ const resourceIds: Record<string, string> = {
   Bootcamp: 'bootcamp', OME: 'ome', 'Additional Resources': 'additional',
 };
 
+export function applyProgressiveClozeToggle(
+  prev: ReadonlySet<number>,
+  index: number,
+  total: number,
+): { next: Set<number>; shouldRevealAll: boolean } {
+  const next = new Set(prev);
+  if (next.has(index)) next.delete(index);
+  else next.add(index);
+  return {
+    next,
+    shouldRevealAll: total > 0 && next.size >= total,
+  };
+}
+
+function stripBeforeAnswerHr(html: string) {
+  const hrMatch = /<hr\b[^>]*id=["']?answer\b[^>]*>/i.exec(html);
+  return hrMatch ? { front: html.slice(0, hrMatch.index), extra: html.slice(hrMatch.index + hrMatch[0].length).trim() } : { front: html, extra: '' };
+}
+
+function extractClozeRegion(html: string) {
+  const source = ankiTemplate(html).content;
+  const targets = source.querySelectorAll('#text');
+  const region = targets[0] ?? source;
+  const clozes = [...region.querySelectorAll('.cloze')];
+  return { source, hasTextTarget: targets.length > 0, region, clozes };
+}
+
 export function markupFor(card: RichAnkiCard, revealed: boolean) {
   const fields = card.fields;
   const div = (value?: string, name = '') => value?.trim() ? '<div class="' + name + '" dir="auto">' + value + '</div>' : '';
   if (card.mode === 'io' || card.mode === 'io-one-by-one') return undefined;
   if (card.mode === 'cloze' || card.mode === 'anking') {
     let original = revealed ? card.answer : card.question;
+    let frontCount = 0;
+    let progressiveEditedHtml: string | undefined;
     if (card.editedCloze !== undefined) {
-      const text = (value: string) => escapeAnkiMarkup(value).replace(/\n/g, '<br>');
-      original = '<div id="text">' + parseAnkiCloze(card.editedCloze, card.ordinal).map(segment => {
-        if (segment.type === 'text') return text(segment.text);
-        if (!segment.isTarget) return text(segment.answer);
-        return '<span class="cloze">' + text(revealed ? segment.answer : '[' + (segment.hint ?? '…') + ']') + '</span>';
-      }).join('') + '</div>';
-    }
-    const source = ankiTemplate(original).content;
-    const targets = source.querySelectorAll('#text');
-    const region = targets[0] ?? source;
-    const clozes = [...region.querySelectorAll('.cloze')];
-    if (!clozes.length) return undefined;
-    if (revealed && card.oneByOne) {
-      clozes.forEach((cloze, index) => {
-        cloze.setAttribute('data-ht-cloze', String(index));
-        cloze.classList.add('ht-covered');
-      });
-    } else if (!revealed) {
-      clozes.forEach((cloze, index) => {
-        cloze.setAttribute('data-ht-cloze', String(index));
-        cloze.classList.add('ht-cloze-front');
-      });
-    }
-    // Prefer Anki's rendered cloze spans. They handle the collection's cloze
-    // syntax, including nesting and the difference between active ordinals.
-    let front = targets[0]?.innerHTML ?? [...source.childNodes].map(node =>
-      node.nodeType === Node.ELEMENT_NODE ? (node as Element).outerHTML :
-        node.nodeType === Node.TEXT_NODE ? escapeAnkiMarkup(node.textContent ?? '') : '').join('');
-    let splitExtra = '';
-    if (!targets.length) {
-      const hrMatch = /<hr\b[^>]*id=["']?answer\b[^>]*>/i.exec(front);
-      if (hrMatch) {
-        if (revealed) splitExtra = front.slice(hrMatch.index + hrMatch[0].length).trim();
-        front = front.slice(0, hrMatch.index);
+      const text = (value: string) => formatEditedClozeFragment(value);
+      const segments = parseAnkiCloze(card.editedCloze, card.ordinal);
+      const targetTotal = segments.filter(segment => segment.type === 'cloze' && segment.isTarget).length;
+      if (!revealed && targetTotal > 1) {
+        let idx = 0;
+        frontCount = targetTotal;
+        progressiveEditedHtml = segments.map(segment => {
+          if (segment.type === 'text') return text(segment.text);
+          if (!segment.isTarget) return text(segment.answer);
+          const currentIdx = idx++;
+          return '<span class="cloze ht-cloze-progressive ht-covered" data-ht-cloze="' + currentIdx + '">' +
+            '<span class="ht-cloze-q">' + text('[' + (segment.hint ?? '…') + ']') + '</span>' +
+            '<span class="ht-cloze-a">' + text(segment.answer) + '</span></span>';
+        }).join('');
+      } else {
+        original = '<div id="text">' + segments.map(segment => {
+          if (segment.type === 'text') return text(segment.text);
+          if (!segment.isTarget) return text(segment.answer);
+          return '<span class="cloze">' + text(revealed ? segment.answer : '[' + (segment.hint ?? '…') + ']') + '</span>';
+        }).join('') + '</div>';
       }
     }
-    const html = '<div id="text" dir="auto">' + front + (card.clozeAttachments ?? '') + '</div>';
+    let html = '';
+    let splitExtra = '';
+    let hasTextTarget = false;
+    let count = 0;
+    if (progressiveEditedHtml !== undefined) {
+      html = '<div id="text" dir="auto">' + progressiveEditedHtml + (card.clozeAttachments ?? '') + '</div>';
+      hasTextTarget = true;
+    } else {
+      const extracted = extractClozeRegion(original);
+      const { source, clozes } = extracted;
+      hasTextTarget = extracted.hasTextTarget;
+      if (!clozes.length) return undefined;
+      if (revealed && card.oneByOne) {
+        clozes.forEach((cloze, index) => {
+          cloze.setAttribute('data-ht-cloze', String(index));
+          cloze.classList.add('ht-covered');
+        });
+        count = clozes.length;
+      } else if (!revealed) {
+        frontCount = clozes.length;
+        if (clozes.length > 1) {
+          const answerExtracted = extractClozeRegion(card.answer);
+          const answerClozes = answerExtracted.clozes;
+          if (answerClozes.length === clozes.length) {
+            clozes.forEach((cloze, index) => {
+              const qHtml = cloze.innerHTML;
+              const aHtml = answerClozes[index].innerHTML;
+              cloze.className = 'cloze ht-cloze-progressive ht-covered';
+              cloze.setAttribute('data-ht-cloze', String(index));
+              cloze.innerHTML = '<span class="ht-cloze-q">' + qHtml + '</span><span class="ht-cloze-a">' + aHtml + '</span>';
+            });
+          } else {
+            frontCount = 1;
+            clozes.forEach((cloze, index) => {
+              cloze.setAttribute('data-ht-cloze', String(index));
+              cloze.classList.add('ht-cloze-front');
+            });
+          }
+        } else {
+          clozes.forEach((cloze, index) => {
+            cloze.setAttribute('data-ht-cloze', String(index));
+            cloze.classList.add('ht-cloze-front');
+          });
+        }
+      }
+      // Prefer Anki's rendered cloze spans. They handle the collection's cloze
+      // syntax, including nesting and the difference between active ordinals.
+      const targets = source.querySelectorAll('#text');
+      let front = targets[0]?.innerHTML ?? [...source.childNodes].map(node =>
+        node.nodeType === Node.ELEMENT_NODE ? (node as Element).outerHTML :
+          node.nodeType === Node.TEXT_NODE ? escapeAnkiMarkup(node.textContent ?? '') : '').join('');
+      if (!hasTextTarget) {
+        const split = stripBeforeAnswerHr(front);
+        front = split.front;
+        if (revealed) splitExtra = split.extra;
+      }
+      html = '<div id="text" dir="auto">' + front + (card.clozeAttachments ?? '') + '</div>';
+    }
     const extra = fields.Extra ?? fields['Back Extra'];
     let sideHtml = '';
-    if (revealed && targets.length && extra?.trim()) {
+    if (revealed && hasTextTarget && extra?.trim()) {
       sideHtml = '<div class="extra" id="extra" dir="auto">' + extra + '</div>';
     } else if (revealed && card.editedExtra !== undefined && card.editedExtra.trim()) {
       sideHtml = div(card.editedExtra, 'extra');
@@ -769,7 +873,8 @@ export function markupFor(card: RichAnkiCard, revealed: boolean) {
       sideHtml,
       sideLabel: 'EXTRA',
       sideTone: 'neutral' as const,
-      count: revealed && card.oneByOne ? clozes.length : 0,
+      count,
+      frontCount,
       resources,
     };
   }
@@ -814,6 +919,7 @@ export function markupFor(card: RichAnkiCard, revealed: boolean) {
   return {
     ...modeContent,
     count: 0,
+    frontCount: 0,
     resources: [] as { name: string; id: string; html: string }[],
   };
 }
@@ -1372,18 +1478,35 @@ function AnkiResourceTabs({
   );
 }
 
-export function AnkiRichCard({ card, revealed, media, dark, onReady, onReveal, headerShownInTopBar }: {
+export function AnkiRichCard({
+  card, revealed, media, dark, onReady, onReveal, headerShownInTopBar,
+  revealedClozeIndices, onRevealedClozeIndicesChange,
+}: {
   card: RichAnkiCard; revealed: boolean; media: ReadMedia; dark: boolean;
   onReady: (ready: boolean) => void;
   onReveal?: () => void;
   headerShownInTopBar?: boolean;
+  revealedClozeIndices?: ReadonlySet<number>;
+  onRevealedClozeIndicesChange?: (next: Set<number>) => void;
 }) {
-  const [revealedClozes, setRevealedClozes] = useState<Set<number>>(() => new Set());
+  const [internalRevealedClozes, setInternalRevealedClozes] = useState<Set<number>>(() => new Set());
   const [hideMasks] = useState(false);
   const [typed, setTyped] = useState('');
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
   const pendingRevealIndexRef = useRef<number | undefined>(undefined);
+  const progressiveCompleteRef = useRef(false);
   const noopSideReady = useRef(() => {});
+  const isControlledClozes = !revealed && revealedClozeIndices !== undefined && onRevealedClozeIndicesChange !== undefined;
+  const revealedClozes = isControlledClozes ? revealedClozeIndices : internalRevealedClozes;
+
+  const setRevealedClozes = useCallback((updater: Set<number> | ((prev: ReadonlySet<number>) => Set<number>)) => {
+    if (isControlledClozes) {
+      const next = typeof updater === 'function' ? updater(revealedClozeIndices) : updater;
+      onRevealedClozeIndicesChange(next);
+    } else {
+      setInternalRevealedClozes(prev => (typeof updater === 'function' ? updater(prev) : updater));
+    }
+  }, [isControlledClozes, revealedClozeIndices, onRevealedClozeIndicesChange]);
 
   const openLightbox = useCallback((image: LightboxImage) => {
     setLightboxImage(image);
@@ -1409,29 +1532,49 @@ export function AnkiRichCard({ card, revealed, media, dark, onReady, onReveal, h
   }, [card.mode, content, onReady]);
 
   useEffect(() => {
-    if (revealed && pendingRevealIndexRef.current !== undefined) {
-      const idx = pendingRevealIndexRef.current;
-      pendingRevealIndexRef.current = undefined;
-      setRevealedClozes(new Set([idx]));
+    if (revealed) {
+      if (progressiveCompleteRef.current && content && content.count > 0) {
+        progressiveCompleteRef.current = false;
+        setInternalRevealedClozes(new Set(Array.from({ length: content.count }, (_, i) => i)));
+      } else if (pendingRevealIndexRef.current !== undefined) {
+        const idx = pendingRevealIndexRef.current;
+        pendingRevealIndexRef.current = undefined;
+        setInternalRevealedClozes(new Set([idx]));
+      } else {
+        setInternalRevealedClozes(new Set());
+      }
     } else {
-      setRevealedClozes(new Set());
+      progressiveCompleteRef.current = false;
+      pendingRevealIndexRef.current = undefined;
+      setInternalRevealedClozes(new Set());
     }
-  }, [card, revealed]);
+  }, [card, revealed, content]);
 
   const handleClozeTap = useCallback((index: number) => {
     if (!revealed) {
+      if ((card.mode === 'cloze' || card.mode === 'anking') && content && content.frontCount > 1) {
+        const { next, shouldRevealAll } = applyProgressiveClozeToggle(revealedClozes, index, content.frontCount);
+        if (shouldRevealAll) {
+          progressiveCompleteRef.current = true;
+          onRevealedClozeIndicesChange?.(new Set());
+          onReveal?.();
+        } else {
+          setRevealedClozes(next);
+        }
+        return;
+      }
       if (card.oneByOne) pendingRevealIndexRef.current = index;
       onReveal?.();
       return;
     }
     if (!card.oneByOne) return;
-    setRevealedClozes(prev => {
+    setInternalRevealedClozes(prev => {
       const next = new Set(prev);
       if (next.has(index)) next.delete(index);
       else next.add(index);
       return next;
     });
-  }, [revealed, card.oneByOne, onReveal]);
+  }, [revealed, card.mode, card.oneByOne, content, revealedClozes, setRevealedClozes, onRevealedClozeIndicesChange, onReveal]);
 
   useEffect(() => {
     if (card.mode !== 'io' && card.mode !== 'io-one-by-one' && !content) onReady(false);
@@ -1465,22 +1608,13 @@ export function AnkiRichCard({ card, revealed, media, dark, onReady, onReveal, h
   return (
     <ImageLightboxContext.Provider value={openLightbox}>
       <div
-        className={
-          hasSidePanel
-            ? 'flex flex-col gap-3 flex-1 min-h-0 lg:grid lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:gap-3 lg:items-stretch'
-            : 'flex flex-col gap-3 flex-1 min-h-0'
-        }
+        className="flex flex-col gap-3.5 sm:gap-4 flex-1 min-h-0 w-full max-w-4xl mx-auto lg:overflow-y-auto"
         data-testid="anki-rich-card"
         data-anki-mode={card.mode}
+        data-anki-layout="vertical"
       >
-        {/* Primary Column (60% on revealed desktop, centered single column on front) */}
-        <div
-          className={
-            hasSidePanel
-              ? 'anki-primary-canvas rounded-2xl p-4 sm:p-6 min-w-0 min-h-0 lg:overflow-y-auto flex flex-col'
-              : 'anki-primary-canvas rounded-2xl p-4 sm:p-7 min-w-0 min-h-0 lg:overflow-y-auto flex flex-col flex-1 w-full max-w-3xl mx-auto'
-          }
-        >
+        {/* Primary Card Canvas (full width vertical stack) */}
+        <div className="anki-primary-canvas rounded-2xl p-5 sm:p-7 min-w-0 w-full flex flex-col">
           <div className="my-auto space-y-3 w-full">
             {card.mode === 'word' && (
               <WordCardHeader
@@ -1517,7 +1651,7 @@ export function AnkiRichCard({ card, revealed, media, dark, onReady, onReveal, h
                         return next;
                       }
                     }
-                    return prev;
+                    return new Set(prev);
                   })}
                 >
                   إظهار الحذف التالي
@@ -1559,18 +1693,18 @@ export function AnkiRichCard({ card, revealed, media, dark, onReady, onReveal, h
           </div>
         </div>
 
-        {/* Side Info & Explanation Panel (40% on revealed desktop, stacked below on < lg) */}
+        {/* Answer / Extra / Source Panel (full-width underneath card) */}
         {hasSidePanel && (
           <aside
             data-anki-side-scroll
             aria-label="الإجابة والشرح والمصادر الإضافية"
-            className="anki-side-panel rounded-2xl p-3 sm:p-4 space-y-3 min-w-0 min-h-0 lg:overflow-y-auto"
+            className="anki-side-panel rounded-2xl p-4 sm:p-5 space-y-4 min-w-0 w-full"
           >
             {content.sideHtml && (
               <div
                 dir="auto"
                 data-testid="anki-extra-card"
-                className={`${content.sideTone === 'answer' ? 'anki-side-answer-card' : 'anki-side-card'} rounded-xl p-3.5 space-y-1.5 text-start`}
+                className={`${content.sideTone === 'answer' ? 'anki-side-answer-card' : 'anki-side-card'} rounded-xl p-4 sm:p-5 space-y-2 text-start`}
               >
                 <div
                   className={`text-[11px] font-bold tracking-wider text-start ${content.sideTone === 'answer' ? 'text-[#24684B]' : 'text-[#78716C]'}`}
@@ -1596,7 +1730,7 @@ export function AnkiRichCard({ card, revealed, media, dark, onReady, onReveal, h
               css={card.css}
               dark={dark}
               media={media}
-              inSidePanel
+              inSidePanel={false}
             />
           </aside>
         )}

@@ -1,6 +1,38 @@
 export type AnkiConnectionStatus = 'idle' | 'syncing' | 'connected' | 'error';
 export type AnkiEase = 1 | 2 | 3 | 4;
+export type AnkiFlag = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
 export type ReviewHorizon = 'today' | 'next7' | 'whole';
+
+export interface AnkiFlagMeta {
+  value: AnkiFlag;
+  label: string;
+  englishLabel: string;
+  color: string;
+}
+
+export const ANKI_FLAGS: readonly AnkiFlagMeta[] = [
+  { value: 0, label: 'بدون علامة', englishLabel: 'None', color: '' },
+  { value: 1, label: 'أحمر', englishLabel: 'Red', color: '#dc2626' },
+  { value: 2, label: 'برتقالي', englishLabel: 'Orange', color: '#ea580c' },
+  { value: 3, label: 'أخضر', englishLabel: 'Green', color: '#16a34a' },
+  { value: 4, label: 'أزرق', englishLabel: 'Blue', color: '#2563eb' },
+  { value: 5, label: 'وردي', englishLabel: 'Pink', color: '#db2777' },
+  { value: 6, label: 'فيروزي', englishLabel: 'Turquoise', color: '#0d9488' },
+  { value: 7, label: 'بنفسجي', englishLabel: 'Purple', color: '#9333ea' },
+] as const;
+
+export function getAnkiFlagMeta(flag: AnkiFlag): AnkiFlagMeta {
+  return ANKI_FLAGS[flag] ?? ANKI_FLAGS[0];
+}
+
+export function normalizeAnkiFlag(raw: unknown, legacyFlagged?: boolean): AnkiFlag {
+  if (typeof raw === 'number' && Number.isInteger(raw)) {
+    const masked = raw & 7;
+    if (masked >= 1 && masked <= 7) return masked as AnkiFlag;
+    if (raw === 0) return 0;
+  }
+  return legacyFlagged ? 1 : 0;
+}
 export interface DownloadSelection {
   deck: string;
   subdecks: boolean;
@@ -94,12 +126,28 @@ export interface SchedulerClock {
   nextRollover: string;
 }
 
+export interface AnkiEditField {
+  name: string;
+  value: string;
+  /** True when the field is a dedicated image field (e.g. Picture, Image). */
+  isImageField?: boolean;
+  /** True when the field should appear directly in the main edit form rather than the collapsible empty section. */
+  primary?: boolean;
+  /** True when the field is structural/protected (e.g., JSON Options/Pairs, IO geometry, ankihub_id). */
+  protected?: boolean;
+  /** True when the field originally contained non-image rich HTML markup. */
+  hasRichHtml?: boolean;
+  /** Pending media refs belonging to this field (from an unsynced local edit). */
+  attachments?: MediaRef[];
+}
+
 export interface AnkiReviewCard {
   cardId: number;
   noteId: number;
   deckName: string;
   specialty: string;
   tags: string[];
+  flag: AnkiFlag;
   flagged: boolean;
   lapses: number;
   linkedLectureId: string | null;
@@ -107,7 +155,7 @@ export interface AnkiReviewCard {
   prompt: string;
   answer: string;
   rich?: RichAnkiCard;
-  editFields?: { name: string; value: string; attachmentOnly?: boolean; attachments?: MediaRef[] }[];
+  editFields?: AnkiEditField[];
   ioEdit?: {
     imageName: string;
     occlusion: string;

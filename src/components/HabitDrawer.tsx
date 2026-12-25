@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Archive, Bell, Check, ChevronDown, ShieldCheck, Target, Trash2, X } from 'lucide-react';
+import { Archive, Trash2 } from 'lucide-react';
 import {
   ARABIC_WEEKDAYS,
   CadenceType,
@@ -27,7 +27,7 @@ import {
 } from '../utils/habitIcons';
 import { DatePickerField } from './DatePickerField';
 
-interface HabitDrawerProps {
+export interface HabitDrawerProps {
   open: boolean;
   editingHabit: Habit | null;
   todayKey: string;
@@ -37,7 +37,24 @@ interface HabitDrawerProps {
   onDelete?: (habitId: string) => Promise<void>;
 }
 
-function makeDefaultForm(todayKey: string): HabitFormInput {
+function makeInitialForm(editingHabit: Habit | null, todayKey: string): HabitFormInput {
+  if (editingHabit) {
+    return {
+      title: editingHabit.title,
+      note: editingHabit.note,
+      habitType: editingHabit.habitType || 'build',
+      icon: editingHabit.icon || (editingHabit.habitType === 'quit' ? 'shield-check' : 'target'),
+      color: editingHabit.color,
+      cadenceType: editingHabit.cadenceType,
+      everyOtherOffset: editingHabit.everyOtherOffset,
+      weekdays: editingHabit.weekdays.length > 0 ? editingHabit.weekdays : [0, 2, 4, 6],
+      intervalDays: editingHabit.intervalDays || 2,
+      durationType: editingHabit.durationType,
+      startDate: editingHabit.startDate || todayKey,
+      endDate: editingHabit.endDate || '',
+      reminderTime: editingHabit.reminderTime || '',
+    };
+  }
   return {
     title: '',
     note: '',
@@ -55,16 +72,18 @@ function makeDefaultForm(todayKey: string): HabitFormInput {
   };
 }
 
-export function HabitDrawer({
-  open,
+function HabitDrawerInner({
   editingHabit,
   todayKey,
   onClose,
   onSave,
   onArchive,
   onDelete,
-}: HabitDrawerProps) {
-  const [form, setForm] = useState<HabitFormInput>(() => makeDefaultForm(todayKey));
+}: Omit<HabitDrawerProps, 'open'>) {
+  const [form, setForm] = useState<HabitFormInput>(() => makeInitialForm(editingHabit, todayKey));
+  const [intervalDaysInput, setIntervalDaysInput] = useState<string>(() =>
+    String(editingHabit?.intervalDays || 2)
+  );
   const [iconCategory, setIconCategory] = useState<IconCategory>('all');
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -76,42 +95,15 @@ export function HabitDrawer({
   );
 
   useEffect(() => {
-    if (!open) return;
-    setErrors({});
-    setConfirmDelete(false);
-    setIconCategory('all');
-    setIconPickerOpen(false);
-    if (editingHabit) {
-      setForm({
-        title: editingHabit.title,
-        note: editingHabit.note,
-        habitType: editingHabit.habitType || 'build',
-        icon: editingHabit.icon || (editingHabit.habitType === 'quit' ? 'shield-check' : 'target'),
-        color: editingHabit.color,
-        cadenceType: editingHabit.cadenceType,
-        everyOtherOffset: editingHabit.everyOtherOffset,
-        weekdays: editingHabit.weekdays.length > 0 ? editingHabit.weekdays : [0, 2, 4, 6],
-        intervalDays: editingHabit.intervalDays || 2,
-        durationType: editingHabit.durationType,
-        startDate: editingHabit.startDate || todayKey,
-        endDate: editingHabit.endDate || '',
-        reminderTime: editingHabit.reminderTime || '',
-      });
-    } else {
-      setForm(makeDefaultForm(todayKey));
-    }
-  }, [open, editingHabit, todayKey]);
-
-  useEffect(() => {
-    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
-
-  if (!open) return null;
+  }, [onClose]);
 
   const previewHabit: Habit = {
     id: 'preview',
@@ -121,6 +113,8 @@ export function HabitDrawer({
     order: 0,
   };
   const previewWeek = getWeekDateKeys(getWeekStartKey(form.startDate || todayKey));
+  const scheduledMask = previewWeek.map((dk) => isHabitScheduledOnDate(previewHabit, dk));
+  const scheduledDaysCount = scheduledMask.filter(Boolean).length;
   const SelectedIcon = resolveHabitIcon(form.icon, form.habitType);
 
   const visibleIcons =
@@ -143,9 +137,7 @@ export function HabitDrawer({
           ? '#0F8A5F'
           : prev.color,
     }));
-    if (habitType === 'quit') {
-      setIconCategory('quit');
-    }
+    if (habitType === 'quit') setIconCategory('quit');
   };
 
   const handleCadenceChange = (cadenceType: CadenceType) => {
@@ -176,24 +168,51 @@ export function HabitDrawer({
 
   const toggleWeekday = (dayIdx: number) => {
     setForm((prev) => {
-      const exists = prev.weekdays.includes(dayIdx);
+      const baseDays =
+        prev.cadenceType === 'specific_days'
+          ? prev.weekdays
+          : scheduledMask.map((on, i) => (on ? i : -1)).filter((i) => i >= 0);
+      const exists = baseDays.includes(dayIdx);
       const nextDays = exists
-        ? prev.weekdays.filter((d) => d !== dayIdx)
-        : [...prev.weekdays, dayIdx].sort((a, b) => a - b);
-      return { ...prev, weekdays: nextDays };
+        ? baseDays.filter((d) => d !== dayIdx)
+        : [...baseDays, dayIdx].sort((a, b) => a - b);
+      return { ...prev, cadenceType: 'specific_days', weekdays: nextDays };
+    });
+    setErrors((prev) => {
+      const next = { ...prev };
+      delete next.weekdays;
+      return next;
     });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const validationErrors = validateHabitFormInput(form);
+    let candidateForm = form;
+    const validationErrors = validateHabitFormInput(candidateForm);
+
+    if (form.cadenceType === 'every_n_days') {
+      const trimmedInterval = intervalDaysInput.trim();
+      const parsedInterval = Number(trimmedInterval);
+      if (
+        !trimmedInterval ||
+        !Number.isInteger(parsedInterval) ||
+        parsedInterval < HABIT_CONSTRAINTS.minIntervalDays ||
+        parsedInterval > HABIT_CONSTRAINTS.maxIntervalDays
+      ) {
+        validationErrors.intervalDays = `الفترة بين الأيام يجب أن تكون بين ${HABIT_CONSTRAINTS.minIntervalDays} و ${HABIT_CONSTRAINTS.maxIntervalDays} يوماً.`;
+      } else {
+        candidateForm = { ...form, intervalDays: parsedInterval };
+        delete validationErrors.intervalDays;
+      }
+    }
+
     if (Object.keys(validationErrors).length > 0) {
       setErrors(validationErrors);
       return;
     }
     setSaving(true);
     try {
-      await onSave(form, editingHabit?.id);
+      await onSave(candidateForm, editingHabit?.id);
       onClose();
     } catch (err) {
       setErrors({
@@ -232,215 +251,206 @@ export function HabitDrawer({
       const res = await Notification.requestPermission();
       setNotifPerm(res);
     } catch {
-      // ignore unsupported permission requests
+      // ignore unsupported permission errors
     }
   };
 
+  const durationSummaryLabel =
+    form.durationType === 'infinite'
+      ? `${form.startDate === todayKey ? 'اليوم' : formatArabicShortDate(form.startDate)} · مستمرة`
+      : form.durationType === 'week'
+        ? 'تحدي 7 أيام'
+        : form.durationType === 'month'
+          ? 'التزام 30 يوماً'
+          : form.endDate
+            ? `${formatArabicShortDate(form.startDate)} – ${formatArabicShortDate(form.endDate)}`
+            : 'فترة مخصصة';
+
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-[#1C1917]/35 backdrop-blur-[2px]"
+      className="ht-drawer-backdrop"
       role="dialog"
       aria-modal="true"
       aria-labelledby="habit-drawer-title"
+      data-testid="habit-drawer"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-lg bg-[#FAF8F4] h-full flex flex-col shadow-2xl border-r border-[#1C1917]/10 animate-drawer-in">
-        {/* Drawer Header */}
-        <div className="px-6 py-4 border-b border-[#1C1917]/[0.07] bg-white flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <span
-              className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 transition-colors"
-              style={{ backgroundColor: `${form.color}1C`, color: form.color }}
-              aria-hidden="true"
-            >
-              <SelectedIcon className="w-5 h-5" />
-            </span>
-            <h2 id="habit-drawer-title" className="font-display text-lg font-bold text-[#1C1917] truncate">
-              {editingHabit ? 'تعديل العادة' : 'إضافة عادة جديدة'}
-            </h2>
-          </div>
+      <aside className="ht-drawer">
+        {/* Header */}
+        <div className="ht-drawer-head">
+          <h2 id="habit-drawer-title">
+            {editingHabit ? 'تعديل العادة' : 'إضافة عادة جديدة'}
+          </h2>
           <button
             type="button"
-            onClick={onClose}
+            className="ht-btn-sec !h-[34px] !px-[11px]"
             aria-label="إغلاق النافذة"
-            className="w-10 h-10 rounded-xl text-[#78716C] hover:text-[#1C1917] hover:bg-[#F6F3EE] inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            data-testid="habit-drawer-close"
+            onClick={onClose}
           >
-            <X className="w-5 h-5" />
+            ✕
           </button>
         </div>
 
-        {/* Drawer Scrollable Form */}
-        <form id="habit-editor-form" onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-5 space-y-5">
-          {/* Habit Goal Mode: Build vs Quit */}
-          <div className="space-y-2">
-            <span className="block text-sm font-semibold text-[#1C1917]">نوع العادة</span>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => handleHabitTypeChange('build')}
-                aria-pressed={form.habitType === 'build'}
-                className={`p-3 rounded-xl border text-right flex items-start gap-2.5 transition-all cursor-pointer ${
-                  form.habitType === 'build'
-                    ? 'bg-[#1C1917] text-white border-[#1C1917]'
-                    : 'bg-white text-[#1C1917] border-[#1C1917]/10 hover:border-[#1C1917]/25'
-                }`}
-              >
-                <Target className="w-4 h-4 mt-0.5 shrink-0" />
-                <div>
-                  <div className="text-sm font-semibold">بناء عادة</div>
+        {/* Scrollable Form */}
+        <form
+          id="habit-editor-form"
+          onSubmit={handleSubmit}
+          className="ht-drawer-body"
+        >
+          {/* 1. Live Rhythm Preview pinned at TOP */}
+          <div
+            className="ht-live-preview"
+            data-testid="habit-live-preview"
+            style={{ ['--c' as string]: form.color }}
+          >
+            <div className="ht-lp-top">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`ht-h-icon ${form.habitType === 'quit' ? 'soft' : ''}`}
+                  aria-hidden="true"
+                >
+                  <SelectedIcon className="w-4.5 h-4.5" strokeWidth={2} />
+                </div>
+                <div className="min-w-0">
                   <div
-                    className={`text-[11px] mt-0.5 ${
-                      form.habitType === 'build' ? 'text-white/75' : 'text-[#78716C]'
-                    }`}
+                    data-testid="habit-preview-title"
+                    className="truncate"
+                    style={{ fontSize: 14.5, fontWeight: 800 }}
                   >
-                    فعل تريد الاستمرار عليه
+                    {form.title.trim() || 'اسم العادة الجديدة'}
+                  </div>
+                  <div
+                    data-testid="habit-preview-meta"
+                    style={{ fontSize: 11.5, color: 'var(--ht-text-muted)' }}
+                  >
+                    {form.habitType === 'quit' ? 'قطع عادة · ' : ''}
+                    {scheduledDaysCount} أيام بالأسبوع
+                    {form.reminderTime ? ` · 🔔 ${form.reminderTime}` : ''}
                   </div>
                 </div>
-              </button>
+              </div>
+              <span
+                className="shrink-0"
+                style={{ fontSize: 11, color: 'var(--ht-text-faint)', fontWeight: 700 }}
+              >
+                معاينة حية
+              </span>
+            </div>
 
-              <button
-                type="button"
-                onClick={() => handleHabitTypeChange('quit')}
-                aria-pressed={form.habitType === 'quit'}
-                className={`p-3 rounded-xl border text-right flex items-start gap-2.5 transition-all cursor-pointer ${
-                  form.habitType === 'quit'
-                    ? 'bg-[#1C1917] text-white border-[#1C1917]'
-                    : 'bg-white text-[#1C1917] border-[#1C1917]/10 hover:border-[#1C1917]/25'
-                }`}
-              >
-                <ShieldCheck className="w-4 h-4 mt-0.5 shrink-0" />
-                <div>
-                  <div className="text-sm font-semibold">قطع عادة</div>
-                  <div
-                    className={`text-[11px] mt-0.5 ${
-                      form.habitType === 'quit' ? 'text-white/75' : 'text-[#78716C]'
-                    }`}
-                  >
-                    عادة تريد تركها والامتناع عنها
-                  </div>
+            <div className="ht-lp-dots" aria-hidden="true">
+              {ARABIC_WEEKDAYS.map((day, idx) => (
+                <div
+                  key={day.index}
+                  className={`ht-lp-dot ${scheduledMask[idx] ? 'on' : ''}`}
+                >
+                  {day.letter}
                 </div>
-              </button>
+              ))}
             </div>
           </div>
 
-          {/* Title & Note */}
-          <div className="space-y-3.5">
-            <div>
-              <label
-                htmlFor="habit-title-input"
-                className="block text-sm font-semibold text-[#1C1917] mb-1.5"
+          {/* 2. Two-way Habit Type Toggle */}
+          <div className="ht-seg-2" role="group" aria-label="نوع العادة">
+            <button
+              type="button"
+              data-testid="habit-type-build"
+              aria-pressed={form.habitType === 'build'}
+              className={form.habitType === 'build' ? 'active' : ''}
+              onClick={() => handleHabitTypeChange('build')}
+            >
+              🎯 بناء عادة
+            </button>
+            <button
+              type="button"
+              data-testid="habit-type-quit"
+              aria-pressed={form.habitType === 'quit'}
+              className={form.habitType === 'quit' ? 'active' : ''}
+              onClick={() => handleHabitTypeChange('quit')}
+            >
+              🛡️ قطع عادة (امتناع)
+            </button>
+          </div>
+
+          {/* 3. Compact Icon Picker + Name Input Row */}
+          <div className="space-y-2">
+            <div className="ht-id-row">
+              <button
+                type="button"
+                className="ht-icon-pick"
+                data-testid="habit-icon-pick-btn"
+                aria-expanded={iconPickerOpen}
+                aria-label="اختيار أيقونة العادة"
+                title="تغيير الأيقونة"
+                style={{ color: form.color }}
+                onClick={() => setIconPickerOpen((v) => !v)}
               >
-                {form.habitType === 'quit' ? 'العادة التي تريد قطعها' : 'اسم العادة'}
-              </label>
+                <SelectedIcon className="w-5 h-5" strokeWidth={2} />
+              </button>
               <input
                 id="habit-title-input"
                 type="text"
-                value={form.title}
+                className="ht-name-in"
+                data-testid="habit-title-input"
                 maxLength={HABIT_CONSTRAINTS.titleMaxLength}
-                placeholder={
-                  form.habitType === 'quit'
-                    ? 'مثال: قطع السكر، ترك التدخين، تقليل السوشيال ميديا...'
-                    : 'مثال: الذهاب للنادي، قراءة 20 صفحة، مشروع التخرج...'
-                }
+                value={form.title}
                 onChange={(e) => {
                   setForm((prev) => ({ ...prev, title: e.target.value }));
                   if (errors.title) setErrors((prev) => ({ ...prev, title: '' }));
                 }}
-                className="w-full h-11 px-3.5 rounded-xl bg-white border border-[#1C1917]/12 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:outline-none focus:border-[#1C1917] transition-colors"
-              />
-              {errors.title && (
-                <p role="alert" className="mt-1.5 text-xs text-[#C53520] font-medium">
-                  {errors.title}
-                </p>
-              )}
-            </div>
-
-            <div>
-              <label
-                htmlFor="habit-note-input"
-                className="block text-xs font-medium text-[#57534E] mb-1.5"
-              >
-                ملاحظة عامة عن العادة (اختياري)
-              </label>
-              <input
-                id="habit-note-input"
-                type="text"
-                value={form.note}
-                maxLength={HABIT_CONSTRAINTS.noteMaxLength}
-                placeholder="تفاصيل سريعة تساعدك على الالتزام..."
-                onChange={(e) => setForm((prev) => ({ ...prev, note: e.target.value }))}
-                className="w-full h-10 px-3.5 rounded-xl bg-white border border-[#1C1917]/10 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:outline-none focus:border-[#1C1917] transition-colors"
+                placeholder={
+                  form.habitType === 'quit'
+                    ? 'مثال: قطع السكر المضاف...'
+                    : 'مثال: الذهاب للنادي، قراءة 20 صفحة...'
+                }
+                aria-label="اسم العادة"
               />
             </div>
-          </div>
 
-          {/* Vector Icon Library Picker (Collapsed by default) */}
-          <div className="bg-white rounded-2xl border border-[#1C1917]/[0.08] overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setIconPickerOpen((prev) => !prev)}
-              aria-expanded={iconPickerOpen}
-              aria-controls="habit-icon-picker-panel"
-              className="w-full px-4 py-3 flex items-center justify-between gap-3 text-right hover:bg-[#FAF8F4] transition-colors cursor-pointer"
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span
-                  className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 transition-colors"
-                  style={{ backgroundColor: `${form.color}1C`, color: form.color }}
-                  aria-hidden="true"
-                >
-                  <SelectedIcon className="w-4 h-4" strokeWidth={1.9} />
-                </span>
-                <div className="min-w-0">
-                  <span className="block text-sm font-semibold text-[#1C1917]">أيقونة العادة</span>
-                  <span className="block text-[11px] text-[#78716C] truncate">
-                    {HABIT_ICON_OPTIONS.find((o) => o.id === form.icon)?.labelAr || 'مخصص'}
-                  </span>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 text-xs font-medium text-[#57534E] shrink-0">
-                <span>{iconPickerOpen ? 'إخفاء' : 'تغيير'}</span>
-                <ChevronDown
-                  className={`w-4 h-4 transition-transform duration-200 ${
-                    iconPickerOpen ? 'rotate-180' : ''
-                  }`}
-                />
-              </div>
-            </button>
+            {errors.title && (
+              <p role="alert" style={{ fontSize: 12, color: 'var(--ht-red)', fontWeight: 600 }}>
+                {errors.title}
+              </p>
+            )}
 
             {iconPickerOpen && (
               <div
-                id="habit-icon-picker-panel"
-                className="px-4 pb-4 pt-2.5 border-t border-[#1C1917]/[0.06] space-y-2.5"
+                data-testid="habit-icon-picker-panel"
+                style={{
+                  border: '1px solid var(--ht-border)',
+                  borderRadius: 12,
+                  backgroundColor: 'var(--ht-surface-subtle)',
+                  padding: 10,
+                }}
+                className="space-y-2"
               >
-                {/* Icon Category Filter */}
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                  {HABIT_ICON_CATEGORIES.map((cat) => {
-                    const active = iconCategory === cat.id;
-                    return (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        onClick={() => setIconCategory(cat.id)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-[#1C1917] text-white'
-                            : 'bg-[#F6F3EE] text-[#57534E] hover:text-[#1C1917]'
-                        }`}
-                      >
-                        {cat.labelAr}
-                      </button>
-                    );
-                  })}
+                  {HABIT_ICON_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      className="ht-mini-act"
+                      style={
+                        iconCategory === cat.id
+                          ? {
+                              backgroundColor: 'var(--ht-primary)',
+                              color: 'var(--ht-primary-text)',
+                              borderColor: 'var(--ht-primary)',
+                            }
+                          : undefined
+                      }
+                      onClick={() => setIconCategory(cat.id)}
+                    >
+                      {cat.labelAr}
+                    </button>
+                  ))}
                 </div>
-
-                {/* Vector Icon Grid */}
                 <div
-                  className="grid grid-cols-6 sm:grid-cols-8 gap-1.5 max-h-40 overflow-y-auto pt-1"
+                  className="grid grid-cols-7 gap-1.5 max-h-36 overflow-y-auto"
                   role="radiogroup"
-                  aria-label="اختيار أيقونة العادة"
+                  aria-label="الأيقونات"
                 >
                   {visibleIcons.map(({ id, labelAr, Icon }) => {
                     const selected = form.icon === id;
@@ -449,23 +459,25 @@ export function HabitDrawer({
                         key={id}
                         type="button"
                         role="radio"
-                        data-icon-id={id}
                         aria-checked={selected}
                         aria-label={`أيقونة ${labelAr}`}
                         title={labelAr}
-                        onClick={() => setForm((prev) => ({ ...prev, icon: id }))}
-                        className={`h-10 rounded-xl flex items-center justify-center transition-all cursor-pointer ${
-                          selected
-                            ? 'scale-105 shadow-xs'
-                            : 'bg-[#FAF8F4] text-[#57534E] hover:bg-[#EFEAE2] hover:text-[#1C1917]'
-                        }`}
+                        onClick={() => {
+                          setForm((prev) => ({ ...prev, icon: id }));
+                          setIconPickerOpen(false);
+                        }}
+                        className="h-9 rounded-lg flex items-center justify-center cursor-pointer transition-colors"
                         style={
                           selected
-                            ? { backgroundColor: form.color, color: '#FFFFFF' }
-                            : undefined
+                            ? { backgroundColor: form.color, color: '#ffffff' }
+                            : {
+                                backgroundColor: 'var(--ht-surface)',
+                                border: '1px solid var(--ht-border)',
+                                color: 'var(--ht-text-muted)',
+                              }
                         }
                       >
-                        <Icon className="w-4.5 h-4.5" strokeWidth={1.9} />
+                        <Icon className="w-4 h-4" strokeWidth={2} />
                       </button>
                     );
                   })}
@@ -474,228 +486,248 @@ export function HabitDrawer({
             )}
           </div>
 
-          {/* Chromatic Color Picker */}
-          <div className="space-y-2.5">
-            <span className="block text-sm font-semibold text-[#1C1917]">لون العادة</span>
-            <div className="grid grid-cols-8 gap-2">
-              {HABIT_PALETTE.map((swatch) => {
-                const selected = form.color.toLowerCase() === swatch.hex.toLowerCase();
-                return (
-                  <button
-                    key={swatch.id}
-                    type="button"
-                    onClick={() => setForm((prev) => ({ ...prev, color: swatch.hex }))}
-                    aria-label={`اختيار اللون ${swatch.nameAr}`}
-                    aria-pressed={selected}
-                    title={swatch.nameAr}
-                    className={`h-10 rounded-xl flex items-center justify-center transition-transform cursor-pointer ${
-                      selected ? 'scale-105 ring-2 ring-offset-2 ring-[#1C1917]' : 'hover:scale-105'
-                    }`}
-                    style={{ backgroundColor: swatch.hex }}
-                  >
-                    {selected && <Check className="w-4 h-4 text-white" strokeWidth={2.5} />}
-                  </button>
-                );
-              })}
-            </div>
+          {/* 4. Circular Color Swatches */}
+          <div className="ht-color-row" role="group" aria-label="لون العادة">
+            {HABIT_PALETTE.map((swatch) => {
+              const active = form.color.toLowerCase() === swatch.hex.toLowerCase();
+              return (
+                <button
+                  key={swatch.id}
+                  type="button"
+                  data-testid={`habit-color-${swatch.id}`}
+                  aria-label={`اختيار اللون ${swatch.nameAr}`}
+                  aria-pressed={active}
+                  title={swatch.nameAr}
+                  className={`ht-c-swatch ${active ? 'active' : ''}`}
+                  style={{ backgroundColor: swatch.hex }}
+                  onClick={() => setForm((prev) => ({ ...prev, color: swatch.hex }))}
+                >
+                  {active ? '✓' : ''}
+                </button>
+              );
+            })}
           </div>
 
-          {/* Cadence / Frequency Selector */}
-          <div className="space-y-3">
-            <span className="block text-sm font-semibold text-[#1C1917]">تكرار العادة</span>
-            <div className="grid grid-cols-2 gap-2">
+          {/* 5. Clean Frequency Selector */}
+          <div>
+            <div style={{ fontSize: 12.5, fontWeight: 800, marginBottom: 8 }}>
+              تكرار العادة
+            </div>
+            <div className="ht-freq-pills" role="group" aria-label="نوع التكرار">
               {(
                 [
-                  { id: 'daily', label: 'يومي', sub: '7 أيام بالأسبوع' },
-                  { id: 'every_other_day', label: 'يوم عن يوم', sub: 'يوم التزام ويوم راحة' },
-                  { id: 'specific_days', label: 'أيام محددة', sub: 'اختر أيامك بدقة' },
-                  { id: 'every_n_days', label: 'كل X أيام', sub: 'فاصل مرن بين الأيام' },
+                  { id: 'daily', label: 'يومي' },
+                  { id: 'every_other_day', label: 'يوم عن يوم' },
+                  { id: 'specific_days', label: 'أيام محددة' },
+                  { id: 'every_n_days', label: 'كل X أيام' },
                 ] as const
-              ).map((opt) => {
-                const active = form.cadenceType === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => handleCadenceChange(opt.id)}
-                    aria-pressed={active}
-                    className={`p-3 rounded-xl border text-right transition-all cursor-pointer ${
-                      active
-                        ? 'bg-[#1C1917] text-white border-[#1C1917]'
-                        : 'bg-white text-[#1C1917] border-[#1C1917]/10 hover:border-[#1C1917]/25'
-                    }`}
-                  >
-                    <div className="text-sm font-semibold">{opt.label}</div>
-                    <div className={`text-[11px] mt-0.5 ${active ? 'text-white/75' : 'text-[#78716C]'}`}>
-                      {opt.sub}
-                    </div>
-                  </button>
-                );
-              })}
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`habit-freq-${opt.id}`}
+                  aria-pressed={form.cadenceType === opt.id}
+                  className={`ht-freq-pill ${form.cadenceType === opt.id ? 'active' : ''}`}
+                  onClick={() => handleCadenceChange(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
 
             {form.cadenceType === 'every_other_day' && (
-              <div className="grid grid-cols-2 gap-2 pt-1">
+              <div className="grid grid-cols-2 gap-2 mt-2.5">
                 <button
                   type="button"
-                  onClick={() => setForm((prev) => ({ ...prev, everyOtherOffset: 0 }))}
+                  className="ht-mini-act justify-center py-2"
                   aria-pressed={form.everyOtherOffset === 0}
-                  className={`py-2.5 px-3 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+                  style={
                     form.everyOtherOffset === 0
-                      ? 'bg-white border-[#1C1917] text-[#1C1917] font-semibold'
-                      : 'bg-[#F3EFE8] border-transparent text-[#57534E]'
-                  }`}
+                      ? { borderColor: 'var(--ht-primary)', color: 'var(--ht-text)', fontWeight: 800 }
+                      : undefined
+                  }
+                  onClick={() => setForm((prev) => ({ ...prev, everyOtherOffset: 0 }))}
                 >
-                  4 أيام (أحد · ثلاثاء · خميس · سبت)
+                  أحد · ثلاثاء · خميس · سبت
                 </button>
                 <button
                   type="button"
-                  onClick={() => setForm((prev) => ({ ...prev, everyOtherOffset: 1 }))}
+                  className="ht-mini-act justify-center py-2"
                   aria-pressed={form.everyOtherOffset === 1}
-                  className={`py-2.5 px-3 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+                  style={
                     form.everyOtherOffset === 1
-                      ? 'bg-white border-[#1C1917] text-[#1C1917] font-semibold'
-                      : 'bg-[#F3EFE8] border-transparent text-[#57534E]'
-                  }`}
+                      ? { borderColor: 'var(--ht-primary)', color: 'var(--ht-text)', fontWeight: 800 }
+                      : undefined
+                  }
+                  onClick={() => setForm((prev) => ({ ...prev, everyOtherOffset: 1 }))}
                 >
-                  3 أيام (إثنين · أربعاء · جمعة)
+                  إثنين · أربعاء · جمعة
                 </button>
               </div>
             )}
 
-            {form.cadenceType === 'specific_days' && (
-              <div className="space-y-1.5 pt-1">
-                <div className="grid grid-cols-7 gap-1.5">
-                  {ARABIC_WEEKDAYS.map((day) => {
-                    const selected = form.weekdays.includes(day.index);
-                    return (
-                      <button
-                        key={day.index}
-                        type="button"
-                        onClick={() => toggleWeekday(day.index)}
-                        aria-pressed={selected}
-                        className={`h-10 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
-                          selected
-                            ? 'text-white font-semibold'
-                            : 'bg-white border border-[#1C1917]/10 text-[#57534E] hover:border-[#1C1917]/30'
-                        }`}
-                        style={selected ? { backgroundColor: form.color } : undefined}
-                      >
-                        {day.short}
-                      </button>
-                    );
-                  })}
+            {form.cadenceType === 'every_n_days' && (
+              <div className="mt-2.5 space-y-1.5">
+                <div
+                  className="flex items-center justify-between gap-2 px-3 py-2.5"
+                  style={{
+                    border: `1px solid ${errors.intervalDays ? 'var(--ht-red)' : 'var(--ht-border)'}`,
+                    borderRadius: 10,
+                    backgroundColor: 'var(--ht-surface-subtle)',
+                  }}
+                >
+                  <label htmlFor="interval-days-input" style={{ fontSize: 12.5, fontWeight: 700 }}>
+                    تتكرر كل كم يوم؟
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="interval-days-input"
+                      data-testid="habit-interval-days-input"
+                      type="number"
+                      min={HABIT_CONSTRAINTS.minIntervalDays}
+                      max={HABIT_CONSTRAINTS.maxIntervalDays}
+                      value={intervalDaysInput}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setIntervalDaysInput(raw);
+                        if (errors.intervalDays) {
+                          setErrors((prev) => {
+                            const next = { ...prev };
+                            delete next.intervalDays;
+                            return next;
+                          });
+                        }
+                        const parsed = Number(raw.trim());
+                        if (
+                          raw.trim() !== '' &&
+                          Number.isInteger(parsed) &&
+                          parsed >= HABIT_CONSTRAINTS.minIntervalDays &&
+                          parsed <= HABIT_CONSTRAINTS.maxIntervalDays
+                        ) {
+                          setForm((prev) => ({
+                            ...prev,
+                            intervalDays: parsed,
+                          }));
+                        }
+                      }}
+                      className="ht-name-in !h-9 !w-20 text-center tabular-nums"
+                    />
+                    <span style={{ fontSize: 12, color: 'var(--ht-text-muted)' }}>أيام</span>
+                  </div>
                 </div>
-                {errors.weekdays && (
-                  <p role="alert" className="text-xs text-[#C53520] font-medium">
-                    {errors.weekdays}
+                {errors.intervalDays && (
+                  <p role="alert" data-testid="habit-interval-days-error" style={{ fontSize: 12, color: 'var(--ht-red)', fontWeight: 600 }}>
+                    {errors.intervalDays}
                   </p>
                 )}
               </div>
             )}
 
-            {form.cadenceType === 'every_n_days' && (
-              <div className="flex items-center justify-between bg-white border border-[#1C1917]/10 rounded-xl px-4 py-3">
-                <label htmlFor="interval-days-input" className="text-sm text-[#1C1917] font-medium">
-                  تتكرر كل كم يوم؟
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    id="interval-days-input"
-                    type="number"
-                    min={2}
-                    max={30}
-                    value={form.intervalDays}
-                    onChange={(e) =>
-                      setForm((prev) => ({
-                        ...prev,
-                        intervalDays: Number(e.target.value) || 2,
-                      }))
-                    }
-                    className="w-20 h-9 px-2 text-center font-mono text-sm rounded-lg border border-[#1C1917]/15 bg-[#FAF8F4]"
-                  />
-                  <span className="text-xs text-[#78716C]">أيام</span>
-                </div>
-              </div>
+            <div
+              className="ht-day-pickers"
+              style={{ ['--c' as string]: form.color }}
+              role="group"
+              aria-label="أيام الأسبوع"
+            >
+              {ARABIC_WEEKDAYS.map((day, idx) => (
+                <button
+                  key={day.index}
+                  type="button"
+                  data-testid={`habit-day-btn-${day.index}`}
+                  aria-pressed={scheduledMask[idx]}
+                  aria-label={day.full}
+                  title={day.full}
+                  className={`ht-dp-btn ${scheduledMask[idx] ? 'on' : ''}`}
+                  onClick={() => toggleWeekday(day.index)}
+                >
+                  {day.letter}
+                </button>
+              ))}
+            </div>
+
+            {errors.weekdays && (
+              <p role="alert" style={{ fontSize: 12, color: 'var(--ht-red)', fontWeight: 600, marginTop: 6 }}>
+                {errors.weekdays}
+              </p>
             )}
           </div>
 
-          {/* Duration & Future Project Scheduling (Safari-safe stacked date inputs) */}
-          <div className="space-y-3">
-            <span className="block text-sm font-semibold text-[#1C1917]">مدة العادة والجدول الزمني</span>
-            <div className="grid grid-cols-2 gap-2">
-              {(
-                [
-                  { id: 'infinite', label: 'لا نهائية', sub: 'تستمر في كل الأسابيع' },
-                  { id: 'week', label: 'تنتهي خلال أسبوع', sub: 'تحدي 7 أيام' },
-                  { id: 'month', label: 'تنتهي خلال شهر', sub: 'التزام 30 يوماً' },
-                  { id: 'custom', label: 'مشروع / فترة مخصصة', sub: 'تاريخ بداية ونهاية محدد' },
-                ] as const
-              ).map((opt) => {
-                const active = form.durationType === opt.id;
-                return (
+          {/* 6. Three Progressive Optional Accordions (collapsed by default) */}
+          <details className="ht-opt-acc" data-testid="habit-acc-duration">
+            <summary>
+              <span>📅 المدة وتاريخ البداية</span>
+              <span style={{ fontSize: 12, color: 'var(--ht-text-muted)', fontWeight: 500 }}>
+                {durationSummaryLabel} ▾
+              </span>
+            </summary>
+            <div className="ht-opt-acc-body">
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { id: 'infinite', label: 'لا نهائية' },
+                    { id: 'week', label: 'تحدي 7 أيام' },
+                    { id: 'month', label: 'التزام 30 يوماً' },
+                    { id: 'custom', label: 'فترة مخصصة' },
+                  ] as const
+                ).map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
+                    className="ht-mini-act"
+                    style={
+                      form.durationType === opt.id
+                        ? {
+                            backgroundColor: 'var(--ht-primary)',
+                            color: 'var(--ht-primary-text)',
+                            borderColor: 'var(--ht-primary)',
+                          }
+                        : undefined
+                    }
                     onClick={() => handleDurationChange(opt.id)}
-                    aria-pressed={active}
-                    className={`p-3 rounded-xl border text-right transition-all cursor-pointer ${
-                      active
-                        ? 'bg-[#1C1917] text-white border-[#1C1917]'
-                        : 'bg-white text-[#1C1917] border-[#1C1917]/10 hover:border-[#1C1917]/25'
-                    }`}
                   >
-                    <div className="text-sm font-semibold">{opt.label}</div>
-                    <div className={`text-[11px] mt-0.5 ${active ? 'text-white/75' : 'text-[#78716C]'}`}>
-                      {opt.sub}
-                    </div>
+                    {opt.label}
                   </button>
-                );
-              })}
-            </div>
-
-            {/* Safari/iOS Overlap-Proof Stacked Date Container */}
-            <div className="bg-white rounded-xl border border-[#1C1917]/10 p-4 space-y-3 overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label htmlFor="habit-start-date" className="text-xs font-semibold text-[#1C1917]">
-                  تاريخ البداية
-                </label>
-                <div className="flex items-center gap-1.5">
-                  {[
-                    { label: 'اليوم', offset: 0 },
-                    { label: 'بعد أسبوع', offset: 7 },
-                    { label: 'بعد شهر', offset: 30 },
-                  ].map((preset) => {
-                    const target = addDays(todayKey, preset.offset);
-                    const isMatch = form.startDate === target;
-                    return (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() =>
-                          setForm((prev) => ({
-                            ...prev,
-                            startDate: target,
-                            endDate:
-                              prev.durationType === 'custom'
-                                ? addDays(target, 29)
-                                : computeEndDateForDuration(target, prev.durationType, prev.endDate),
-                          }))
-                        }
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
-                          isMatch
-                            ? 'bg-[#1C1917] text-white'
-                            : 'bg-[#F6F3EE] text-[#57534E] hover:text-[#1C1917]'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
+                ))}
               </div>
 
-              <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { label: 'اليوم', offset: 0 },
+                  { label: 'بعد أسبوع', offset: 7 },
+                  { label: 'بعد شهر', offset: 30 },
+                ].map((preset) => {
+                  const target = addDays(todayKey, preset.offset);
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      className="ht-mini-act"
+                      style={
+                        form.startDate === target
+                          ? { borderColor: 'var(--ht-primary)', color: 'var(--ht-text)', fontWeight: 800 }
+                          : undefined
+                      }
+                      onClick={() =>
+                        setForm((prev) => ({
+                          ...prev,
+                          startDate: target,
+                          endDate:
+                            prev.durationType === 'custom'
+                              ? addDays(target, 29)
+                              : computeEndDateForDuration(target, prev.durationType, prev.endDate),
+                        }))
+                      }
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-2">
+                <label htmlFor="habit-start-date" style={{ fontSize: 12, fontWeight: 700, display: 'block' }}>
+                  تاريخ البداية
+                </label>
                 <DatePickerField
                   id="habit-start-date"
                   value={form.startDate}
@@ -710,12 +742,12 @@ export function HabitDrawer({
                           : computeEndDateForDuration(nextStart, prev.durationType, prev.endDate),
                     }));
                   }}
-                  className="w-full h-11 px-3.5"
+                  className="w-full h-10 px-3"
                 />
 
-                {form.durationType === 'custom' ? (
-                  <div className="min-w-0 w-full space-y-1.5">
-                    <label htmlFor="habit-end-date" className="block text-xs font-semibold text-[#1C1917]">
+                {form.durationType === 'custom' && (
+                  <div className="space-y-1.5 pt-1">
+                    <label htmlFor="habit-end-date" style={{ fontSize: 12, fontWeight: 700, display: 'block' }}>
                       تاريخ النهاية
                     </label>
                     <DatePickerField
@@ -727,203 +759,195 @@ export function HabitDrawer({
                         setForm((prev) => ({ ...prev, endDate: nextEnd }));
                         if (errors.endDate) setErrors((prev) => ({ ...prev, endDate: '' }));
                       }}
-                      className="w-full h-11 px-3.5"
+                      className="w-full h-10 px-3"
                     />
-                  </div>
-                ) : (
-                  <div className="px-3.5 py-2.5 rounded-xl bg-[#F6F3EE] text-xs text-[#57534E] flex items-center justify-between">
-                    <span>حالة النهاية</span>
-                    <span className="font-medium text-[#1C1917]">
-                      {form.durationType === 'infinite'
-                        ? 'بلا تاريخ نهاية (مستمرة)'
-                        : `تنتهي في ${formatArabicShortDate(
-                            computeEndDateForDuration(form.startDate, form.durationType, '')
-                          )}`}
-                    </span>
                   </div>
                 )}
               </div>
 
               {errors.endDate && (
-                <p role="alert" className="text-xs text-[#C53520] font-medium">
+                <p role="alert" style={{ fontSize: 12, color: 'var(--ht-red)', fontWeight: 600 }}>
                   {errors.endDate}
                 </p>
               )}
             </div>
-          </div>
+          </details>
 
-          {/* Optional Daily Reminder Time */}
-          <div className="bg-white rounded-xl border border-[#1C1917]/[0.08] p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <label
-                htmlFor="habit-reminder-time"
-                className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1C1917]"
+          <details className="ht-opt-acc" data-testid="habit-acc-reminder">
+            <summary>
+              <span>🔔 التذكير اليومي</span>
+              <span
+                data-testid="habit-reminder-summary"
+                style={{ fontSize: 12, color: 'var(--ht-text-muted)', fontWeight: 500 }}
               >
-                <Bell className="w-4 h-4 text-[#A68460]" aria-hidden="true" />
-                <span>تذكير يومي (اختياري)</span>
-              </label>
-              {form.reminderTime && (
-                <button
-                  type="button"
-                  onClick={() => setForm((prev) => ({ ...prev, reminderTime: '' }))}
-                  className="text-[11px] font-medium text-[#78716C] hover:text-[#1C1917] cursor-pointer"
-                >
-                  إزالة الوقت
-                </button>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                id="habit-reminder-time"
-                type="time"
-                value={form.reminderTime}
-                onChange={(e) => setForm((prev) => ({ ...prev, reminderTime: e.target.value }))}
-                className="h-10 px-3 rounded-xl border border-[#1C1917]/12 bg-[#FAF8F4] font-mono text-xs text-[#1C1917] focus:outline-none focus:border-[#1C1917]"
-              />
-              {[
-                { label: 'صباحاً', value: '08:00' },
-                { label: 'مساءً', value: '18:00' },
-                { label: 'قبل النوم', value: '22:00' },
-              ].map((preset) => {
-                const active = form.reminderTime === preset.value;
-                return (
+                {form.reminderTime ? `🔔 ${form.reminderTime} ▾` : 'اختياري ▾'}
+              </span>
+            </summary>
+            <div className="ht-opt-acc-body">
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { label: 'صباحاً 08:00', value: '08:00' },
+                  { label: 'مساءً 17:30', value: '17:30' },
+                  { label: 'قبل النوم 22:00', value: '22:00' },
+                  { label: 'إزالة', value: '' },
+                ].map((preset) => (
                   <button
-                    key={preset.value}
+                    key={preset.label}
                     type="button"
+                    className="ht-mini-act"
                     onClick={() => setForm((prev) => ({ ...prev, reminderTime: preset.value }))}
-                    className={`h-9 px-2.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[#1C1917] text-white'
-                        : 'bg-[#F6F3EE] text-[#57534E] hover:text-[#1C1917]'
-                    }`}
                   >
                     {preset.label}
                   </button>
-                );
-              })}
+                ))}
+              </div>
+              <input
+                id="habit-reminder-time"
+                data-testid="habit-reminder-input"
+                type="time"
+                value={form.reminderTime}
+                onChange={(e) => setForm((prev) => ({ ...prev, reminderTime: e.target.value }))}
+                className="ht-name-in !h-[38px] !text-[13px] tabular-nums"
+              />
+              {form.reminderTime && notifSupported && notifPerm === 'default' && (
+                <button
+                  type="button"
+                  onClick={() => void requestNotifPermission()}
+                  style={{
+                    fontSize: 12,
+                    color: 'var(--ht-bronze)',
+                    background: 'transparent',
+                    border: 0,
+                    textAlign: 'right',
+                    textDecoration: 'underline',
+                    cursor: 'pointer',
+                    padding: 0,
+                  }}
+                >
+                  السماح بإشعارات المتصفح ليصلك التذكير تلقائياً
+                </button>
+              )}
             </div>
+          </details>
 
-            {form.reminderTime && notifSupported && notifPerm === 'default' && (
-              <button
-                type="button"
-                onClick={() => void requestNotifPermission()}
-                className="text-xs font-medium text-[#A68460] hover:text-[#1C1917] underline underline-offset-4 cursor-pointer"
-              >
-                السماح بإشعارات المتصفح ليصلك التذكير تلقائياً
-              </button>
-            )}
-            {form.reminderTime && notifSupported && notifPerm === 'granted' && (
-              <p className="text-[11px] text-[#0F8A5F]">إشعارات المتصفح مفعّلة لهذا التذكير.</p>
-            )}
-          </div>
-
-          {/* Live Weekly Rhythm Preview */}
-          <div className="bg-white rounded-xl border border-[#1C1917]/8 p-4 space-y-2.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-[#1C1917]">معاينة الإيقاع الأسبوعي</span>
-              <span className="text-[#78716C] tabular-nums">
-                {previewWeek.filter((d) => isHabitScheduledOnDate(previewHabit, d)).length} أيام في
-                الأسبوع
+          <details className="ht-opt-acc" data-testid="habit-acc-note">
+            <summary>
+              <span>📝 ملاحظة عامة عن العادة</span>
+              <span style={{ fontSize: 12, color: 'var(--ht-text-muted)', fontWeight: 500 }}>
+                {form.note.trim() ? 'مضافة ▾' : 'اختياري ▾'}
               </span>
+            </summary>
+            <div className="ht-opt-acc-body">
+              <input
+                id="habit-note-input"
+                data-testid="habit-note-input"
+                type="text"
+                maxLength={HABIT_CONSTRAINTS.noteMaxLength}
+                value={form.note}
+                onChange={(e) => setForm((prev) => ({ ...prev, note: e.target.value }))}
+                placeholder="تفاصيل سريعة تساعدك على الالتزام..."
+                className="ht-name-in !h-[38px] !text-[13px]"
+              />
             </div>
-            <div className="grid grid-cols-7 gap-1.5">
-              {previewWeek.map((dk, idx) => {
-                const scheduled = isHabitScheduledOnDate(previewHabit, dk);
-                return (
-                  <div
-                    key={dk}
-                    title={ARABIC_WEEKDAYS[idx].full}
-                    className="h-9 rounded-lg flex flex-col items-center justify-center text-xs font-medium transition-colors duration-200"
-                    style={
-                      scheduled
-                        ? { backgroundColor: form.color, color: '#FFFFFF' }
-                        : { backgroundColor: '#F4F1EA', color: '#A8A29E' }
-                    }
-                  >
-                    {ARABIC_WEEKDAYS[idx].letter}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+          </details>
 
           {errors.submit && (
-            <p role="alert" className="text-xs text-[#C53520] font-medium">
+            <p role="alert" style={{ fontSize: 12, color: 'var(--ht-red)', fontWeight: 600 }}>
               {errors.submit}
             </p>
           )}
         </form>
 
-        {/* Drawer Footer */}
-        <div className="px-6 py-4 bg-white border-t border-[#1C1917]/[0.07] flex items-center justify-between gap-3">
-          {editingHabit && (onDelete || onArchive) ? (
+        {/* Sticky Footer */}
+        <div className="ht-drawer-foot">
+          <div className="flex items-center gap-2">
+            <button
+              type="submit"
+              form="habit-editor-form"
+              disabled={saving}
+              data-testid="habit-save-btn"
+              className="ht-btn-primary"
+            >
+              {saving ? 'جاري الحفظ...' : editingHabit ? 'حفظ التعديلات' : 'إضافة العادة'}
+            </button>
+            <button
+              type="button"
+              className="ht-btn-sec"
+              onClick={onClose}
+            >
+              إلغاء
+            </button>
+          </div>
+
+          {editingHabit && (onArchive || onDelete) && (
             confirmDelete ? (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   disabled={saving}
-                  onClick={handleDelete}
-                  className="h-10 px-3.5 rounded-xl bg-[#C53520] text-white text-xs font-semibold hover:bg-[#A82A18] transition-colors cursor-pointer"
+                  data-testid="habit-delete-confirm-btn"
+                  className="ht-btn-sec !h-[34px] !text-xs"
+                  style={{
+                    backgroundColor: 'var(--ht-red)',
+                    borderColor: 'var(--ht-red)',
+                    color: '#ffffff',
+                  }}
+                  onClick={() => void handleDelete()}
                 >
                   تأكيد الحذف
                 </button>
                 <button
                   type="button"
+                  className="ht-btn-sec !h-[34px] !text-xs"
                   onClick={() => setConfirmDelete(false)}
-                  className="h-10 px-3 rounded-xl text-xs font-medium text-[#57534E] hover:text-[#1C1917] cursor-pointer"
                 >
                   تراجع
                 </button>
               </div>
             ) : (
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1">
                 {onArchive && (
                   <button
                     type="button"
                     disabled={saving}
+                    data-testid="habit-archive-btn"
+                    className="ht-btn-sec !h-[34px] !text-xs"
                     onClick={() => void handleArchive()}
-                    aria-label="أرشفة هذه العادة مع حفظ سجلها"
-                    title="أرشفة العادة مع حفظ سجلها"
-                    className="h-10 px-3 rounded-xl text-xs font-medium text-[#57534E] hover:text-[#1C1917] hover:bg-[#F6F3EE] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
-                    <Archive className="w-4 h-4" />
+                    <Archive className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>أرشفة</span>
                   </button>
                 )}
                 {onDelete && (
                   <button
                     type="button"
+                    disabled={saving}
+                    data-testid="habit-delete-btn"
+                    className="ht-btn-sec ht-btn-danger !h-[34px] !text-xs"
                     onClick={() => setConfirmDelete(true)}
-                    aria-label="حذف هذه العادة"
-                    className="h-10 px-3 rounded-xl text-xs font-medium text-[#C53520] hover:bg-[#FDF0EE] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>حذف</span>
                   </button>
                 )}
               </div>
             )
-          ) : (
-            <button
-              type="button"
-              onClick={onClose}
-              className="h-10 px-4 rounded-xl text-sm font-medium text-[#57534E] hover:text-[#1C1917] cursor-pointer"
-            >
-              إلغاء
-            </button>
           )}
-
-          <button
-            type="submit"
-            form="habit-editor-form"
-            disabled={saving}
-            className="h-11 px-6 rounded-full bg-[#1C1917] text-white text-sm font-semibold hover:bg-[#292524] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-50"
-          >
-            {saving ? 'جاري الحفظ...' : editingHabit ? 'حفظ التعديلات' : 'إضافة العادة'}
-          </button>
         </div>
-      </div>
+      </aside>
     </div>
+  );
+}
+
+export function HabitDrawer({ open, editingHabit, todayKey, ...rest }: HabitDrawerProps) {
+  if (!open) return null;
+  const formKey = editingHabit ? `edit_${editingHabit.id}` : `new_${todayKey}`;
+  return (
+    <HabitDrawerInner
+      key={formKey}
+      editingHabit={editingHabit}
+      todayKey={todayKey}
+      {...rest}
+    />
   );
 }

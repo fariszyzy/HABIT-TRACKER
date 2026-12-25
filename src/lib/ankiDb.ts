@@ -1,5 +1,5 @@
 import {
-  DEFAULT_ANKI_CONFIG, type AnkiBridgeConfig, type CollectionSnapshot, type DriveReservation,
+  DEFAULT_ANKI_CONFIG, normalizeAnkiFlag, type AnkiBridgeConfig, type AnkiFlag, type CollectionSnapshot, type DriveReservation,
   type LocalMedia, type NoteCreateEvent, type NoteEditEvent, type PcCard, type PcModel, type PcNote,
   type PendingEvent, type QueuedEvent, type ReviewEvent,
   type ReviewHorizon, type SyncReceipt, type SyncDelta, type ProvisionalSchedule,
@@ -21,7 +21,7 @@ export type CollectionMeta = Omit<CollectionSnapshot, 'cards' | 'notes' | 'decks
   deltaCursor?: number;
 };
 
-type CardPreference = { flagged?: boolean; lectureId?: string | null };
+type CardPreference = { flag?: AnkiFlag; flagged?: boolean; lectureId?: string | null };
 type Progress = { id: string; rating: ReviewEvent['rating']; createdAt: string; provisional?: ProvisionalSchedule };
 type Entry<T> = { key: IDBValidKey; value: T };
 type LibraryMedia = { hash: string; mime: string; size: number };
@@ -204,7 +204,8 @@ export class AnkiDb {
           const flagged = legacy.flags[card.cardId];
           const lectureId = legacy.links[card.cardId];
           if (typeof flagged === 'boolean' || typeof lectureId === 'string') {
-            this.put(tx, 'cardPreferences', [profile, card.cardId], { flagged, lectureId: lectureId || null });
+            const flag = normalizeAnkiFlag(undefined, flagged);
+            this.put(tx, 'cardPreferences', [profile, card.cardId], { flag, flagged: flag > 0, lectureId: lectureId || null });
           }
         }
         for (const deck of decks) {
@@ -258,7 +259,17 @@ export class AnkiDb {
     await this.run(['cardPreferences'], 'readwrite', async tx => {
       const key = [profile, id];
       const old = await this.get<CardPreference>(tx, 'cardPreferences', key);
-      this.put(tx, 'cardPreferences', key, { ...old, ...changes });
+      const next: CardPreference = { ...old, ...changes };
+      if (changes.flag !== undefined) {
+        const flag = normalizeAnkiFlag(changes.flag);
+        next.flag = flag;
+        next.flagged = flag > 0;
+      } else if (changes.flagged !== undefined) {
+        const flag = normalizeAnkiFlag(undefined, changes.flagged);
+        next.flag = flag;
+        next.flagged = flag > 0;
+      }
+      this.put(tx, 'cardPreferences', key, next);
     }, 'default');
   }
 
