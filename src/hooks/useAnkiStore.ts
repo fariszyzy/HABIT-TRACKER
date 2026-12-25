@@ -3,14 +3,28 @@ import { DEFAULT_ANKI_CONFIG, type AnkiBridgeConfig, type AnkiEase, type AnkiRev
   type NoteEditEvent, type QueuedEvent } from '../types/anki';
 import { toLocalDateKey } from '../utils/habitEngine';
 import { inferSpecialtyFromDeck, validateAnkiBridgeUrl } from '../lib/ankiCloze';
-import { downloadAnkiSnapshot, readBridgeDecks, triggerBridgeDriveIngest, type BridgeDecks } from '../lib/ankiConnect';
-import { DEFAULT_PROFILE_SETTINGS, inSelection, openAnkiDb, type AnkiDb, type CollectionMeta, type LocalAnkiProfile, type ProfileSettings } from '../lib/ankiDb';
-import { attachmentTag, cardContent, isSafeTextEdit } from '../lib/ankiRender';
+import { downloadAnkiSnapshot, triggerBridgeDriveIngest, type BridgeDecks } from '../lib/ankiConnect';
+import { DEFAULT_PROFILE_SETTINGS, openAnkiDb, type AnkiDb, type CollectionMeta, type LocalAnkiProfile, type ProfileSettings } from '../lib/ankiDb';
+import { attachmentTag, isSafeTextEdit } from '../lib/ankiRender';
 import { AnkiDrive, backupPending, DriveError, loadGoogleIdentity, requestDriveToken, type DriveToken } from '../lib/ankiDrive';
 import { downloadExport, emergencyExport } from '../lib/ankiExport';
 import { cacheSnapshotMedia, mediaRef } from '../lib/ankiMedia';
 import { synchronize } from '../lib/ankiSync';
-import { maxDuration, provisionalReview, schedulerOffset } from '../lib/ankiSchedule';
+import { maxDuration, previewRatingIntervals, provisionalReview } from '../lib/ankiSchedule';
+import {
+  applyDryRunAnswer,
+  applyDryRunPreference,
+  applyDryRunUndo,
+  autoReconnectBridge,
+  buildReviewCards,
+  CardContentCache,
+  connectBridgeSession,
+  createDryRunState,
+  DRY_RUN_WRITE_BLOCKED_NOTICE,
+  dryRunProfileView,
+  shouldApplyAutoReconnect,
+  type DryRunState,
+} from '../lib/ankiStoreHelpers';
 import type { PreviewState } from '../lib/ankiPreview';
 
 const PREVIEW_WRITE_DISABLED_NOTICE = 'وضع المعاينة نشط — لن يتم إرسال أي بيانات إلى الحاسوب أو Google Drive.';
@@ -47,59 +61,11 @@ const operationId = (): string => {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 };
 
-function buildReviewCards(profile: LocalAnkiProfile, now: string) {
-  const settings = profile.settings;
-  const cards: AnkiReviewCard[] = [];
-  const dueCards: AnkiReviewCard[] = [];
-  const counts = new Map<string, { total: number; due: number }>();
-  for (const card of profile.cards) {
-    const note = profile.notes.get(card.note);
-    if (!note) continue;
-    const progress = profile.progress.get(card.cardId);
-    const pending = profile.edits.get(card.note);
-    const prefs = profile.preferences.get(card.cardId);
-    const edit = pending?.baseRevision.note === note.mod ? pending : undefined;
-    const specialty = profile.specialties.get(card.deckName) ?? inferSpecialtyFromDeck(card.deckName, note.tags);
-    const record: AnkiReviewCard = {
-      ...cardContent(card, note, profile.models.get(card.modelName), edit),
-      cardId: card.cardId, noteId: card.note, deckName: card.deckName, specialty,
-      tags: note.tags, flagged: prefs?.flagged ?? Boolean(card.flags), lapses: card.lapses,
-      linkedLectureId: prefs?.lectureId ?? null, baseRevision: { card: card.mod, note: note.mod,
-        ...(profile.meta?.collectionId ? { last_review: typeof card.lastReview === 'number' ? card.lastReview : null } : {}) },
-      previousReviewId: progress?.id ?? null,
-    };
-    const count = counts.get(card.deckName) ?? { total: 0, due: 0 };
-    count.total++;
-    const clock = profile.meta?.scheduler;
-    const observed = clock && (card.queue === 2 || card.queue === 3)
-      ? { ...card, dueOffset: card.due - clock.today - schedulerOffset(clock, Date.parse(now)), observedAt: now } : card;
-    const provisionalDue = progress?.provisional && Date.parse(progress.provisional.dueAt) <= Date.parse(now);
-    if (!progress || (progress.provisional ? provisionalDue : progress.rating === 1)) {
-      if (provisionalDue || inSelection(observed, { deck: '', subdecks: true, horizon: 'today' }, now)) {
-        count.due++;
-        dueCards.push(record);
-      }
-      if (inSelection(observed, provisionalDue ? { ...settings, horizon: 'whole' } : settings, now)) cards.push(record);
-    }
-    counts.set(card.deckName, count);
-  }
-  cards.sort((a, b) => {
-    const first = profile.progress.get(a.cardId)?.createdAt ?? '';
-    const second = profile.progress.get(b.cardId)?.createdAt ?? '';
-    return first.localeCompare(second);
-  });
-  const decks = profile.decks.map(deck => ({
-    deckName: deck.name,
-    specialty: profile.specialties.get(deck.name) ?? inferSpecialtyFromDeck(deck.name),
-    totalCards: counts.get(deck.name)?.total ?? 0,
-    dueCards: counts.get(deck.name)?.due ?? 0,
-  })).sort((a, b) => a.deckName.localeCompare(b.deckName));
-  return { reviewCards: cards, dueCards, decks };
-}
-
 export function useAnkiStore() {
   const [db, setDb] = useState<AnkiDb>();
   const [config, setConfig] = useState(DEFAULT_ANKI_CONFIG);
+  const [hasSavedToken, setHasSavedToken] = useState(false);
+  const [bridgeNotice, setBridgeNotice] = useState<string>();
   const [profiles, setProfiles] = useState<CollectionMeta[]>([]);
   const [profile, setProfile] = useState<LocalAnkiProfile>();
   const [queue, setQueue] = useState({ pending: 0, backedUp: 0 });
@@ -122,23 +88,54 @@ export function useAnkiStore() {
   const [now, setNow] = useState(() => new Date());
   const [previewState, setPreviewState] = useState<PreviewState>();
   const [previewNotice, setPreviewNotice] = useState<string>();
+  const [dryRunState, setDryRunState] = useState<DryRunState>();
+  const [dryRunNotice, setDryRunNotice] = useState<string>();
   const previewFactory = useRef<typeof import('../lib/ankiPreview') | undefined>(undefined);
   const previewMode = Boolean(previewState);
+  const dryRunMode = Boolean(dryRunState);
+  const previewModeRef = useRef(previewMode);
+  previewModeRef.current = previewMode;
+  const dryRunModeRef = useRef(dryRunMode);
+  dryRunModeRef.current = dryRunMode;
+  const profileRef = useRef<LocalAnkiProfile | undefined>(profile);
+  profileRef.current = profile;
+  const contentCache = useRef(new CardContentCache());
+  const tabId = useRef(operationId());
+  const channelRef = useRef<BroadcastChannel | undefined>(undefined);
+  const prefSeqRef = useRef(new Map<string, number>());
+  const autoReconnectAttempted = useRef(false);
+  const bridgeGenRef = useRef(0);
   const bridge = useRef<{ url: string; token: string; listing: BridgeDecks } | undefined>(undefined);
   const busy = useRef(false);
   const backupBusy = useRef(false);
   const driveSession = useRef<AbortController | undefined>(undefined);
   const refreshVersion = useRef(0);
 
+  const broadcastChanged = useCallback(() => {
+    const payload = { type: 'changed', sender: tabId.current };
+    if (channelRef.current) {
+      try {
+        channelRef.current.postMessage(payload);
+        return;
+      } catch { /* Recreate below if channel closed. */ }
+    }
+    if (typeof BroadcastChannel !== 'undefined') {
+      const channel = new BroadcastChannel('habit-tracker-anki');
+      channel.postMessage(payload);
+      channel.close();
+    }
+  }, []);
+
   const refresh = useCallback(async (local: AnkiDb) => {
     const version = ++refreshVersion.current;
-    const [connection, all] = await Promise.all([local.connection(), local.profiles()]);
+    const [connection, all, token] = await Promise.all([local.connection(), local.profiles(), local.savedBridgeToken()]);
     const selected = all.selected;
     const [next, rows, usage] = await Promise.all([
       selected ? local.readProfile(selected) : undefined, local.queue(), local.libraryUsage(),
     ]);
-    if (version !== refreshVersion.current) return;
+    if (version !== refreshVersion.current) return undefined;
     setConfig(connection);
+    setHasSavedToken(Boolean(token.trim()));
     setProfiles(all.profiles);
     setProfile(next);
     setMediaUsage(usage);
@@ -150,6 +147,7 @@ export function useAnkiStore() {
       backedUp: rows.filter(row => row.status === 'backed-up-awaiting-merge').length,
     });
     setProfileQueue(rows.filter(row => row.event.profileId === selected));
+    return { connection, hasToken: Boolean(token.trim()) };
   }, []);
 
   useEffect(() => {
@@ -159,8 +157,14 @@ export function useAnkiStore() {
       if (local) void refresh(local).catch(() => setError(unavailable));
       setNow(new Date());
     };
+    const onChannelMessage = (event: MessageEvent) => {
+      const data = event.data as { sender?: string } | undefined;
+      if (data && typeof data === 'object' && data.sender === tabId.current) return;
+      refreshLocal();
+    };
     const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel('habit-tracker-anki');
-    channel?.addEventListener('message', refreshLocal);
+    channelRef.current = channel;
+    channel?.addEventListener('message', onChannelMessage);
     const timer = setInterval(() => setNow(new Date()), 60_000);
     window.addEventListener('focus', refreshLocal);
     void openAnkiDb().then(async instance => {
@@ -174,13 +178,49 @@ export function useAnkiStore() {
         });
       }
       removeLegacy(legacyKeys.config, legacyKeys.log);
-      await refresh(instance);
-      if (!canceled) setDb(instance);
+      const loaded = await refresh(instance);
+      if (canceled) return;
+      setDb(instance);
+      if (loaded?.hasToken && !autoReconnectAttempted.current && navigator.onLine && !previewModeRef.current && !dryRunModeRef.current && !bridge.current) {
+        autoReconnectAttempted.current = true;
+        const gen = ++bridgeGenRef.current;
+        void autoReconnectBridge(instance, loaded.connection, undefined, {
+          canClearToken: () => !canceled && !previewModeRef.current && !dryRunModeRef.current && bridgeGenRef.current === gen,
+        }).then(result => {
+          if (!shouldApplyAutoReconnect({
+            canceled,
+            previewMode: previewModeRef.current,
+            dryRunMode: dryRunModeRef.current,
+            currentGen: bridgeGenRef.current,
+            requestGen: gen,
+            hasActiveBridge: Boolean(bridge.current),
+          })) return;
+          if (result.status === 'connected') {
+            bridge.current = { url: result.url, token: result.token, listing: result.listing };
+            setListing(result.listing);
+            setStatus('connected');
+            setBridgeNotice(undefined);
+            setHasSavedToken(true);
+          } else if (result.status === 'unauthorized') {
+            if (result.cleared) {
+              setHasSavedToken(false);
+              setBridgeNotice(result.message);
+              setStatus('idle');
+            }
+          } else if (result.status === 'offline') {
+            setHasSavedToken(true);
+            setBridgeNotice(result.message);
+            setStatus('idle');
+          }
+        }).catch(() => { /* Keep cached cards and saved token intact. */ });
+      }
     }).catch(() => { if (!canceled) setError(unavailable); });
     return () => {
       canceled = true;
       local?.close();
+      channel?.removeEventListener('message', onChannelMessage);
       channel?.close();
+      if (channelRef.current === channel) channelRef.current = undefined;
       window.removeEventListener('focus', refreshLocal);
       clearInterval(timer);
     };
@@ -198,28 +238,67 @@ export function useAnkiStore() {
 
   const update = useCallback(async (action: (local: AnkiDb) => Promise<void>) => {
     if (!db) throw new Error(unavailable);
-    await action(db);
-    if (typeof BroadcastChannel !== 'undefined') {
-      const channel = new BroadcastChannel('habit-tracker-anki');
-      channel.postMessage('changed');
-      channel.close();
+    if (dryRunModeRef.current) {
+      setDryRunNotice(DRY_RUN_WRITE_BLOCKED_NOTICE);
+      return;
     }
+    await action(db);
+    broadcastChanged();
     await refresh(db);
-  }, [db, refresh]);
+  }, [db, refresh, broadcastChanged]);
 
   const enterPreviewMode = useCallback(async () => {
     const mod = previewFactory.current ?? await import('../lib/ankiPreview');
     previewFactory.current = mod;
+    bridgeGenRef.current++;
+    dryRunModeRef.current = false;
+    setDryRunState(undefined);
+    setDryRunNotice(undefined);
     setPreviewNotice(undefined);
     setError(null);
+    previewModeRef.current = true;
     setPreviewState(mod.createPreviewState());
   }, []);
 
   const exitPreviewMode = useCallback(() => {
+    previewModeRef.current = false;
     setPreviewState(undefined);
     setPreviewNotice(undefined);
     setError(null);
   }, []);
+
+  const enterDryRunMode = useCallback(() => {
+    if (previewModeRef.current || !profileRef.current) return;
+    bridgeGenRef.current++;
+    setDryRunNotice(undefined);
+    setError(null);
+    dryRunModeRef.current = true;
+    setDryRunState(createDryRunState(profileRef.current, config));
+  }, [config]);
+
+  const exitDryRunMode = useCallback(() => {
+    dryRunModeRef.current = false;
+    setDryRunState(undefined);
+    setDryRunNotice(undefined);
+    setError(null);
+  }, []);
+
+  const clearDryRunNotice = useCallback(() => {
+    setDryRunNotice(undefined);
+  }, []);
+
+  const notifyDryRunBlocked = useCallback(() => {
+    setDryRunNotice(DRY_RUN_WRITE_BLOCKED_NOTICE);
+  }, []);
+
+  useEffect(() => {
+    if (!dryRunState) return;
+    if (!profile || (profile.meta?.profileId ?? '') !== dryRunState.profileId) {
+      dryRunModeRef.current = false;
+      setDryRunState(undefined);
+      setDryRunNotice(undefined);
+    }
+  }, [dryRunState, profile]);
 
   const triggerPreviewConflict = useCallback((): string | undefined => {
     if (!previewState || !previewFactory.current) return undefined;
@@ -239,17 +318,23 @@ export function useAnkiStore() {
   }, []);
 
   const disconnectBridge = () => {
-    if (previewMode) return;
+    if (previewMode || dryRunModeRef.current) return;
+    bridgeGenRef.current++;
     bridge.current = undefined;
     setListing(undefined);
     setStatus('idle');
+    setBridgeNotice(undefined);
   };
 
-  const activeConfig = previewState ? previewState.config : config;
+  const dryRunMatchesProfile = Boolean(dryRunState && profile && (profile.meta?.profileId ?? '') === dryRunState.profileId);
+  const activeDryRunState = dryRunMatchesProfile ? dryRunState : undefined;
+  const activeConfig = previewState ? previewState.config : activeDryRunState ? activeDryRunState.config : config;
   const activeProfiles = previewState ? previewState.profiles : profiles;
-  const activeProfile = previewState ? previewState.profile : profile;
+  const activeProfile = previewState
+    ? previewState.profile
+    : activeDryRunState && profile ? dryRunProfileView(profile, activeDryRunState) : profile;
   const activeListing = previewState ? previewState.listing : listing;
-  const activeProfileQueue = previewState ? previewState.queue : profileQueue;
+  const activeProfileQueue = previewState ? previewState.queue : activeDryRunState ? activeDryRunState.queue : profileQueue;
   const activeQueue = useMemo(() => previewState ? {
     pending: previewState.queue.filter(row => row.status === 'pending').length,
     backedUp: previewState.queue.filter(row => row.status === 'backed-up-awaiting-merge').length,
@@ -299,47 +384,89 @@ export function useAnkiStore() {
     setStatus('connected');
   }
 
-  async function withBridge(action: () => Promise<void>) {
-    if (busy.current) return;
+  async function withBridge(action: () => Promise<void>): Promise<boolean> {
+    if (busy.current) return false;
     busy.current = true;
     setError(null);
     setStatus('syncing');
-    try { await action(); }
-    catch (failure) {
+    try {
+      await action();
+      return true;
+    } catch (failure) {
       setError(message(failure));
       setStatus('error');
+      return false;
     } finally {
       setProgress(undefined);
       busy.current = false;
     }
   }
 
-  const connectBridge = (rawUrl: string, token: string) => {
+  const connectBridge = (rawUrl: string, token: string, remember = config.rememberBridgeToken): Promise<boolean> => {
     if (previewMode) {
       notifyPreviewDisabled();
-      return Promise.resolve();
+      return Promise.resolve(false);
     }
+    if (dryRunModeRef.current) {
+      notifyDryRunBlocked();
+      return Promise.resolve(false);
+    }
+    if (!db) return Promise.reject(new Error(unavailable));
     return withBridge(async () => {
+      bridgeGenRef.current++;
       disconnectBridge();
       setStatus('syncing');
-      const url = validateAnkiBridgeUrl(rawUrl);
-      if (!url.valid) throw new Error('أدخل عنوان HTTPS للجسر أو عنوان HTTP محلياً.');
-      const decks = await readBridgeDecks(url.normalized, token);
-      await update(local => local.updateConnection({ url: url.normalized }));
-      const session = { url: url.normalized, token: token.trim(), listing: decks };
-      bridge.current = session;
-      setListing(decks);
-      setStatus('connected');
-      if (config.autoSyncOnOpen) {
-        const saved = profiles.find(item => item.profileId === decks.profileId);
-        if (saved) await download(saved.selection, session);
+      try {
+        const result = await connectBridgeSession(db, rawUrl, token, remember);
+        setHasSavedToken(result.hasSavedToken);
+        setBridgeNotice(undefined);
+        broadcastChanged();
+        await refresh(db);
+        const session = { url: result.url, token: result.token, listing: result.listing };
+        bridge.current = session;
+        setListing(result.listing);
+        setStatus('connected');
+        if (config.autoSyncOnOpen) {
+          const saved = profiles.find(item => item.profileId === result.listing.profileId);
+          if (saved) await download(saved.selection, session);
+        }
+      } catch (failure) {
+        const remaining = await db.savedBridgeToken().catch(() => '');
+        setHasSavedToken(Boolean(remaining.trim()));
+        throw failure;
       }
     });
   };
 
+  const forgetBridgeToken = async () => {
+    if (previewMode) {
+      notifyPreviewDisabled();
+      return;
+    }
+    if (dryRunModeRef.current) {
+      notifyDryRunBlocked();
+      return;
+    }
+    if (!db) throw new Error(unavailable);
+    bridgeGenRef.current++;
+    await db.clearBridgeToken();
+    setHasSavedToken(false);
+    setBridgeNotice(undefined);
+    bridge.current = undefined;
+    setListing(undefined);
+    setStatus('idle');
+    broadcastChanged();
+  };
+
+  const reconnectBridge = (): Promise<boolean> => connectBridge(config.url, '', config.rememberBridgeToken);
+
   const syncWithAnkiDesktop = (selection?: ProfileSettings, includeMedia = true) => {
     if (previewMode) {
       notifyPreviewDisabled();
+      return Promise.resolve();
+    }
+    if (dryRunModeRef.current) {
+      notifyDryRunBlocked();
       return Promise.resolve();
     }
     if (!bridge.current) {
@@ -354,6 +481,10 @@ export function useAnkiStore() {
   const syncChanges = () => {
     if (previewMode) {
       notifyPreviewDisabled();
+      return Promise.resolve();
+    }
+    if (dryRunModeRef.current) {
+      notifyDryRunBlocked();
       return Promise.resolve();
     }
     return withBridge(async () => {
@@ -379,6 +510,10 @@ export function useAnkiStore() {
       notifyPreviewDisabled();
       return Promise.resolve();
     }
+    if (dryRunModeRef.current) {
+      notifyDryRunBlocked();
+      return Promise.resolve();
+    }
     return withBridge(async () => {
       const session = bridge.current;
       if (!session || !session.listing.syncWriteEnabled) {
@@ -398,6 +533,10 @@ export function useAnkiStore() {
   const backup = useCallback(async () => {
     if (previewMode) {
       notifyPreviewDisabled();
+      return;
+    }
+    if (dryRunModeRef.current) {
+      notifyDryRunBlocked();
       return;
     }
     const session = driveSession.current;
@@ -421,13 +560,13 @@ export function useAnkiStore() {
       backupBusy.current = false;
       setDriveBusy(false);
     }
-  }, [previewMode, notifyPreviewDisabled, db, pendingProfiles, driveToken, update, refresh]);
+  }, [previewMode, notifyPreviewDisabled, notifyDryRunBlocked, db, pendingProfiles, driveToken, update, refresh]);
 
   useEffect(() => {
-    if (!driveToken || previewMode) return;
+    if (!driveToken || previewMode || dryRunMode) return;
     const expiry = setTimeout(() => setDriveToken(undefined), Math.max(0, driveToken.expiresAt - Date.now()));
     const foreground = () => {
-      if (queue.pending && document.visibilityState === 'visible' && navigator.onLine) void backup();
+      if (!dryRunModeRef.current && queue.pending && document.visibilityState === 'visible' && navigator.onLine) void backup();
     };
     foreground();
     const retry = setInterval(foreground, 30_000);
@@ -439,11 +578,15 @@ export function useAnkiStore() {
       window.removeEventListener('online', foreground);
       document.removeEventListener('visibilitychange', foreground);
     };
-  }, [backup, driveToken, queue.pending, previewMode]);
+  }, [backup, driveToken, queue.pending, previewMode, dryRunMode]);
 
   function disconnectDrive() {
     if (previewMode) {
       notifyPreviewDisabled();
+      return;
+    }
+    if (dryRunModeRef.current) {
+      notifyDryRunBlocked();
       return;
     }
     driveSession.current?.abort();
@@ -452,7 +595,7 @@ export function useAnkiStore() {
   }
 
   const prepareDrive = useCallback(async () => {
-    if (previewMode || !navigator.onLine || driveReady) return;
+    if (previewMode || dryRunModeRef.current || !navigator.onLine || driveReady) return;
     setDriveLoading(true);
     try {
       await loadGoogleIdentity();
@@ -466,12 +609,16 @@ export function useAnkiStore() {
   }, [previewMode, driveReady]);
 
   useEffect(() => {
-    if (!previewMode && queue.pending && online && !driveToken) void prepareDrive();
-  }, [previewMode, queue.pending, online, driveToken, prepareDrive]);
+    if (!previewMode && !dryRunMode && queue.pending && online && !driveToken) void prepareDrive();
+  }, [previewMode, dryRunMode, queue.pending, online, driveToken, prepareDrive]);
 
   async function connectDrive() {
     if (previewMode) {
       notifyPreviewDisabled();
+      return;
+    }
+    if (dryRunModeRef.current) {
+      notifyDryRunBlocked();
       return;
     }
     setDriveError(undefined);
@@ -494,10 +641,14 @@ export function useAnkiStore() {
     finally { setDriveConnecting(false); }
   }
 
-  const { reviewCards, dueCards, decks } = useMemo(() => activeProfile ? buildReviewCards(activeProfile, now.toISOString()) :
-    { reviewCards: [], dueCards: [], decks: [] }, [activeProfile, now]);
+  const { reviewCards, dueCards, decks } = useMemo(
+    () => activeProfile ? buildReviewCards(activeProfile, now.toISOString(), contentCache.current) :
+      { reviewCards: [], dueCards: [], decks: [] },
+    [activeProfile, now],
+  );
   const today = toLocalDateKey(now);
-  const localToday = collectionId ? activeProfileQueue.filter(({ event, status }) => event.kind === 'review' &&
+  const countQueue = activeDryRunState ? [...profileQueue, ...activeDryRunState.queue] : activeProfileQueue;
+  const localToday = collectionId ? countQueue.filter(({ event, status }) => event.kind === 'review' &&
     event.collectionId === collectionId && status !== 'resolved' && status !== 'conflict' &&
     toLocalDateKey(new Date(event.createdAt)) === today).length : activeProfile?.daily.get(today) ?? 0;
   let streakDays = 0;
@@ -551,11 +702,19 @@ export function useAnkiStore() {
         };
       });
     }
+    if (dryRunModeRef.current) {
+      setDryRunState(current => current ? applyDryRunAnswer(current, event, dateKey, provisional) : current);
+      return Promise.resolve();
+    }
     return update(local => local.recordReview(event, card.previousReviewId, dateKey));
   };
 
   const editCard = (card: AnkiReviewCard, values: Record<string, string>, added: Record<string, LocalMedia[]> = {},
     removed: Record<string, string[]> = {}) => {
+    if (dryRunModeRef.current) {
+      notifyDryRunBlocked();
+      return Promise.reject(new Error(DRY_RUN_WRITE_BLOCKED_NOTICE));
+    }
     const fields: Record<string, string> = Object.create(null);
     const note = activeProfile?.notes.get(card.noteId);
     if (!card.editFields || !note || !activeProfile) return Promise.reject(new Error('هذا النص غير قابل للتعديل الآمن.'));
@@ -609,6 +768,10 @@ export function useAnkiStore() {
     (model.name === 'Image Occlusion' && model.fields.includes('Occlusion') && model.fields.includes('Image')));
 
   const createNote = (modelId: number, deckId: number, values: Record<string, string>) => {
+    if (dryRunModeRef.current) {
+      notifyDryRunBlocked();
+      return Promise.reject(new Error(DRY_RUN_WRITE_BLOCKED_NOTICE));
+    }
     const model = newNoteModels.find(item => item.id === modelId);
     if (!model || !activeProfile?.decks.some(item => item.id === deckId) || !collectionId || !values[model.fields[0]]?.trim()) {
       return Promise.reject(new Error('اختر قالباً ومجموعة وأدخل نص البطاقة.'));
@@ -636,6 +799,10 @@ export function useAnkiStore() {
     modelId: number, deckId: number, image: LocalMedia, occlusion: string,
     textFields: Record<string, string>, ordinals: string[],
   ) => {
+    if (dryRunModeRef.current) {
+      notifyDryRunBlocked();
+      return Promise.reject(new Error(DRY_RUN_WRITE_BLOCKED_NOTICE));
+    }
     const model = newNoteModels.find(item => item.id === modelId && item.name === 'Image Occlusion');
     if (!model || !activeProfile?.decks.some(item => item.id === deckId) || !collectionId || !occlusion.trim() || !ordinals.length) {
       return Promise.reject(new Error('أرفق صورة وأضف قناعاً واحداً على الأقل.'));
@@ -663,6 +830,10 @@ export function useAnkiStore() {
   };
 
   const editIoNote = (card: AnkiReviewCard, occlusion: string, changedTextFields: Record<string, string>) => {
+    if (dryRunModeRef.current) {
+      notifyDryRunBlocked();
+      return Promise.reject(new Error(DRY_RUN_WRITE_BLOCKED_NOTICE));
+    }
     const note = activeProfile?.notes.get(card.noteId);
     if (!card.ioEdit || !note || !activeProfile || !occlusion.trim()) {
       return Promise.reject(new Error('تعذّر حفظ تعديل بطاقة إخفاء الصور.'));
@@ -702,6 +873,10 @@ export function useAnkiStore() {
   };
 
   const resolveConflict = (row: QueuedEvent, useOffline?: string[]) => {
+    if (dryRunModeRef.current) {
+      notifyDryRunBlocked();
+      return Promise.resolve();
+    }
     const event = row.event;
     let replacement: NoteEditEvent | undefined;
     if (event.kind === 'note-edit' && useOffline) {
@@ -738,38 +913,102 @@ export function useAnkiStore() {
     return profileId && db ? db.cardMedia(profileId, name) : Promise.resolve(undefined);
   }, [previewState, db, profileId, mediaRevision]);
 
+  const updateCardPreferenceOptimistic = useCallback(
+    async (id: number, changes: { flagged?: boolean; lectureId?: string | null }) => {
+      if (previewModeRef.current) {
+        return updatePreviewProfile(state => {
+          const preferences = new Map(state.profile.preferences);
+          preferences.set(id, { ...preferences.get(id), ...changes });
+          return { ...state, profile: { ...state.profile, preferences } };
+        });
+      }
+      if (dryRunModeRef.current) {
+        setDryRunState(current => current ? applyDryRunPreference(current, id, changes) : current);
+        return;
+      }
+      if (!db || !profileRef.current?.meta?.profileId) throw new Error(unavailable);
+      const targetProfileId = profileRef.current.meta.profileId;
+      const previous = profileRef.current.preferences.get(id);
+      const fields = Object.keys(changes) as ('flagged' | 'lectureId')[];
+      const tokens = fields.map(field => {
+        const key = `${id}:${field}`;
+        const seq = (prefSeqRef.current.get(key) ?? 0) + 1;
+        prefSeqRef.current.set(key, seq);
+        return { field, key, seq };
+      });
+      setProfile(current => {
+        if (!current || current.meta?.profileId !== targetProfileId) return current;
+        const preferences = new Map(current.preferences);
+        preferences.set(id, { ...preferences.get(id), ...changes });
+        return { ...current, preferences };
+      });
+      try {
+        await db.updateCardPreference(targetProfileId, id, changes);
+        broadcastChanged();
+      } catch (failure) {
+        setProfile(current => {
+          if (!current || current.meta?.profileId !== targetProfileId) return current;
+          const activeTokens = tokens.filter(token => prefSeqRef.current.get(token.key) === token.seq);
+          if (!activeTokens.length) return current;
+          const preferences = new Map(current.preferences);
+          const nextEntry = { ...preferences.get(id) };
+          for (const { field } of activeTokens) {
+            if (previous && field in previous) {
+              if (field === 'flagged') nextEntry.flagged = previous.flagged;
+              else nextEntry.lectureId = previous.lectureId;
+            } else {
+              delete nextEntry[field];
+            }
+          }
+          if (Object.keys(nextEntry).length === 0) preferences.delete(id);
+          else preferences.set(id, nextEntry);
+          return { ...current, preferences };
+        });
+        throw failure;
+      }
+    },
+    [db, updatePreviewProfile, broadcastChanged],
+  );
+
+  const getRatingIntervals = useCallback((card: AnkiReviewCard): Record<AnkiEase, string> | undefined => {
+    if (!activeConfig.showRatingIntervals || !activeProfile) return undefined;
+    const saved = activeProfile.cards.find(item => item.cardId === card.cardId);
+    if (!saved) return undefined;
+    const preset = activeProfile.decks.find(item => item.name === card.deckName)?.config;
+    return previewRatingIntervals(saved, activeProfile.progress.get(card.cardId), preset, activeProfile.meta?.scheduler, now);
+  }, [activeConfig.showRatingIntervals, activeProfile, now]);
+
   return {
     config: activeConfig, snapshot, profiles: activeProfiles, profileId, settings, reviewCards, listing: activeListing, progress, queue: activeQueue,
-    connectBridge, disconnectBridge, syncWithAnkiDesktop, syncChanges, collectionId,
+    connectBridge, disconnectBridge, forgetBridgeToken, reconnectBridge, hasSavedToken, bridgeNotice,
+    syncWithAnkiDesktop, syncChanges, collectionId,
     previewMode, previewNotice, enterPreviewMode, exitPreviewMode, triggerPreviewConflict,
+    dryRunMode: dryRunMatchesProfile, dryRunNotice: dryRunMatchesProfile ? dryRunNotice : undefined, enterDryRunMode, exitDryRunMode, clearDryRunNotice,
+    getRatingIntervals,
     updateConfig: (changes: Partial<AnkiBridgeConfig>) => previewMode
       ? updatePreviewProfile(state => ({ ...state, config: { ...state.config, ...changes } }))
-      : update(local => local.updateConnection(changes)),
-    selectProfile: (id: string) => previewMode ? Promise.resolve() : update(local => local.selectProfile(id)),
+      : dryRunModeRef.current
+        ? (setDryRunState(current => current ? { ...current, config: { ...current.config, ...changes } } : current), Promise.resolve())
+        : update(local => local.updateConnection(changes)),
+    selectProfile: (id: string) => previewMode
+      ? Promise.resolve()
+      : dryRunModeRef.current ? (notifyDryRunBlocked(), Promise.resolve()) : update(local => local.selectProfile(id)),
     updateSettings: (changes: Partial<ProfileSettings>) => previewMode
       ? updatePreviewProfile(state => ({ ...state, profile: { ...state.profile, settings: { ...state.profile.settings, ...changes } } }))
-      : update(local => local.updateProfileSettings(selected(), changes)),
+      : dryRunModeRef.current
+        ? (setDryRunState(current => current ? { ...current, settings: { ...current.settings, ...changes } } : current), Promise.resolve())
+        : update(local => local.updateProfileSettings(selected(), changes)),
     updateDeckSpecialty: (deck: string, specialty: string) => previewMode
       ? updatePreviewProfile(state => {
           const specialties = new Map(state.profile.specialties);
           specialties.set(deck, specialty);
           return { ...state, profile: { ...state.profile, specialties } };
         })
-      : update(local => local.setSpecialty(selected(), deck, specialty)),
-    linkCardToLecture: (id: number, lectureId: string | null) => previewMode
-      ? updatePreviewProfile(state => {
-          const preferences = new Map(state.profile.preferences);
-          preferences.set(id, { ...preferences.get(id), lectureId });
-          return { ...state, profile: { ...state.profile, preferences } };
-        })
-      : update(local => local.updateCardPreference(selected(), id, { lectureId })),
-    toggleFlagCard: (id: number, flagged: boolean) => previewMode
-      ? updatePreviewProfile(state => {
-          const preferences = new Map(state.profile.preferences);
-          preferences.set(id, { ...preferences.get(id), flagged });
-          return { ...state, profile: { ...state.profile, preferences } };
-        })
-      : update(local => local.updateCardPreference(selected(), id, { flagged })),
+      : dryRunModeRef.current
+        ? (notifyDryRunBlocked(), Promise.resolve())
+        : update(local => local.setSpecialty(selected(), deck, specialty)),
+    linkCardToLecture: (id: number, lectureId: string | null) => updateCardPreferenceOptimistic(id, { lectureId }),
+    toggleFlagCard: (id: number, flagged: boolean) => updateCardPreferenceOptimistic(id, { flagged }),
     answerCard, editCard, readCardMedia, online, mediaUsage: activeMediaUsage, mediaMessage: activeMediaMessage,
     createNote, createIoNote, editIoNote, newNoteModels, noteDecks: activeProfile?.decks ?? [], profileQueue: activeProfileQueue, resolveConflict,
     triggerDriveIngest,
@@ -800,6 +1039,10 @@ export function useAnkiStore() {
           };
         });
       }
+      if (dryRunModeRef.current) {
+        setDryRunState(current => current ? applyDryRunUndo(current, iso => toLocalDateKey(new Date(iso))) : current);
+        return Promise.resolve();
+      }
       return update(local => local.undoReview(selected()));
     },
     clearLibraryMedia: async () => {
@@ -814,6 +1057,10 @@ export function useAnkiStore() {
         setPreviewNotice('وضع المعاينة: تم تفريغ الوسائط المؤقتة مع إبقاء رسوم المعاينة.');
         return;
       }
+      if (dryRunModeRef.current) {
+        notifyDryRunBlocked();
+        return;
+      }
       await update(local => local.clearLibraryMedia());
       setMediaRevision(value => value + 1);
     },
@@ -822,6 +1069,10 @@ export function useAnkiStore() {
     exportPending: async (zip: boolean) => {
       if (previewMode) {
         notifyPreviewDisabled();
+        return;
+      }
+      if (dryRunModeRef.current) {
+        notifyDryRunBlocked();
         return;
       }
       if (!db) throw new Error(unavailable);

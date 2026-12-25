@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, X } from 'lucide-react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, Volume2, X } from 'lucide-react';
 import type { RichAnkiCard } from '../types/anki';
 import { parseAnkiCloze, stripAnkiHtml } from '../lib/ankiCloze';
 import { ankiTemplate, createAnkiFrame, escapeAnkiMarkup } from '../lib/ankiFrame';
+import { mediaNames } from '../lib/ankiMedia';
 import { AnkiIoViewer } from './AnkiIoViewer';
+import { AnkiImageLightbox, type LightboxImage } from './AnkiImageLightbox';
+
+const ImageLightboxContext = createContext<((image: LightboxImage) => void) | null>(null);
 
 type ReadMedia = (name: string) => Promise<Blob | undefined>;
 export interface CardResourceItem {
@@ -85,6 +89,35 @@ body.night_mode .ht-card .ai-extra {
   font-weight: 700;
   color: #1C1917;
   margin-bottom: 4px;
+}
+.ht-word-body,
+.ht-word-body .sentence,
+.ht-word-body .game {
+  text-align: center !important;
+  margin-inline: auto;
+}
+.ht-word-body .sentence {
+  color: #57534E;
+  margin-bottom: 4px;
+}
+.ht-word-body .game {
+  font-size: 13.5px;
+  color: #78716C;
+}
+body.nightMode .ht-word-body .sentence,
+body.night_mode .ht-word-body .sentence {
+  color: #D2CBC2;
+}
+body.nightMode .ht-word-body .game,
+body.night_mode .ht-word-body .game {
+  color: #A8A095;
+}
+.ht-card img:not(.ht-io img) {
+  cursor: zoom-in;
+}
+.ht-card img:not(.ht-io img):focus-visible {
+  outline: 2px solid #A68460;
+  outline-offset: 2px;
 }
 .ht-card .phonetic {
   font-size: 14.5px;
@@ -420,6 +453,8 @@ function CardFrame({
 }) {
   const iframe = useRef<HTMLIFrameElement>(null);
   const syncSize = useRef<ResizeObserver>(undefined);
+  const cleanupDocListeners = useRef<(() => void) | undefined>(undefined);
+  const openLightbox = useContext(ImageLightboxContext);
   const [src, setSrc] = useState('');
   const [missing, setMissing] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -446,6 +481,8 @@ function CardFrame({
     return () => {
       canceled = true;
       dispose?.();
+      cleanupDocListeners.current?.();
+      cleanupDocListeners.current = undefined;
       syncSize.current?.disconnect();
     };
   }, [markup, css, dark, media, requireImage, onReady]);
@@ -511,7 +548,48 @@ function CardFrame({
             onLoad={() => {
               const doc = iframe.current?.contentDocument;
               if (!doc?.body) return;
+              cleanupDocListeners.current?.();
+              cleanupDocListeners.current = undefined;
               updateControls();
+              const zoomableImages = doc.querySelectorAll<HTMLImageElement>('img');
+              for (const img of zoomableImages) {
+                if (img.closest('.ht-io')) continue;
+                img.setAttribute('tabindex', '0');
+                img.setAttribute('role', 'button');
+                img.dataset.htZoomable = '1';
+                if (!img.getAttribute('aria-label') && !img.alt) {
+                  img.setAttribute('aria-label', 'تكبير الصورة');
+                }
+              }
+              if (openLightbox) {
+                const triggerImage = (event: Event) => {
+                  const rawTarget = event.target as { closest?: (selector: string) => HTMLImageElement | null } | null;
+                  const img = typeof rawTarget?.closest === 'function' ? rawTarget.closest('img') : null;
+                  if (!img || img.closest('.ht-io')) return;
+                  const imgSrc = img.currentSrc || img.getAttribute('src') || '';
+                  if (!imgSrc) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  openLightbox({
+                    src: imgSrc,
+                    alt: img.alt || '',
+                    restoreFocus: () => {
+                      if (img.isConnected) img.focus();
+                    },
+                  });
+                };
+                const onDocClick = (event: MouseEvent) => triggerImage(event);
+                const onDocKeyDown = (event: KeyboardEvent) => {
+                  if (event.key !== 'Enter' && event.key !== ' ') return;
+                  triggerImage(event);
+                };
+                doc.addEventListener('click', onDocClick);
+                doc.addEventListener('keydown', onDocKeyDown);
+                cleanupDocListeners.current = () => {
+                  doc.removeEventListener('click', onDocClick);
+                  doc.removeEventListener('keydown', onDocKeyDown);
+                };
+              }
               syncSize.current?.disconnect();
               const size = () => {
                 if (!iframe.current) return;
@@ -621,7 +699,7 @@ const resourceIds: Record<string, string> = {
   Bootcamp: 'bootcamp', OME: 'ome', 'Additional Resources': 'additional',
 };
 
-function markupFor(card: RichAnkiCard, revealed: boolean) {
+export function markupFor(card: RichAnkiCard, revealed: boolean) {
   const fields = card.fields;
   const div = (value?: string, name = '') => value?.trim() ? '<div class="' + name + '" dir="auto">' + value + '</div>' : '';
   if (card.mode === 'io' || card.mode === 'io-one-by-one') return undefined;
@@ -709,14 +787,17 @@ function markupFor(card: RichAnkiCard, revealed: boolean) {
       sideLabel: 'ANSWER',
       sideTone: 'answer' as const,
     }),
-    word: () => ({
-      html: div(fields.Word, 'word') + div(fields.Sentence, 'sentence') + div(fields.Game, 'game'),
-      sideHtml: revealed
-        ? div(fields.Phonetic, 'phonetic') + div(fields.Audio, 'audio') + div(fields.Meaning, 'meaning') + div(fields.Picture, 'picture')
-        : '',
-      sideLabel: 'ANSWER',
-      sideTone: 'answer' as const,
-    }),
+    word: () => {
+      const body = div(fields.Sentence, 'sentence') + div(fields.Game, 'game');
+      return {
+        html: body ? '<div class="ht-word-body">' + body + '</div>' : '',
+        sideHtml: revealed
+          ? div(fields.Phonetic, 'phonetic') + div(fields.Meaning, 'meaning') + div(fields.Picture, 'picture')
+          : '',
+        sideLabel: 'ANSWER',
+        sideTone: 'answer' as const,
+      };
+    },
     mcq: () => ({
       html: div(fields.Question, 'ai-prompt'),
       sideHtml: sideExtras,
@@ -838,26 +919,281 @@ function Match({ pairs, revealed }: { pairs: [string, string][]; revealed: boole
   </div>;
 }
 
-function WordPronunciation({ word }: { word: string }) {
-  const [voice, setVoice] = useState<SpeechSynthesisVoice>();
+export interface SpeechVoiceLike {
+  lang: string;
+  localService: boolean;
+}
+
+export function pickSpeechVoice<T extends SpeechVoiceLike>(voices: readonly T[], isArabic: boolean): T | undefined {
+  if (isArabic) {
+    const localArabic = voices.filter(candidate => candidate.localService && /^ar(?:-|$)/i.test(candidate.lang));
+    const anyArabic = voices.filter(candidate => /^ar(?:-|$)/i.test(candidate.lang));
+    return localArabic[0] ?? anyArabic[0];
+  }
+  const localEnglish = voices.filter(candidate => candidate.localService && /^en(?:-|$)/i.test(candidate.lang));
+  const anyEnglish = voices.filter(candidate => /^en(?:-|$)/i.test(candidate.lang));
+  return localEnglish.find(candidate => candidate.lang === 'en-US') ??
+    localEnglish[0] ??
+    anyEnglish.find(candidate => candidate.lang === 'en-US') ??
+    anyEnglish[0];
+}
+
+export function applySpeechVoice<T extends SpeechVoiceLike>(
+  utterance: { voice: T | null; lang: string },
+  voices: readonly T[],
+  isArabic: boolean,
+) {
+  const chosen = pickSpeechVoice(voices, isArabic);
+  if (chosen) {
+    utterance.voice = chosen;
+    utterance.lang = chosen.lang;
+  } else {
+    utterance.lang = isArabic ? 'ar' : 'en-US';
+  }
+}
+
+export interface WordAudioElementLike {
+  play: () => Promise<void>;
+  pause: () => void;
+  setEnded: (handler: (() => void) | null) => void;
+  setError: (handler: (() => void) | null) => void;
+}
+
+export interface WordAudioControllerDeps {
+  media: ReadMedia;
+  createObjectUrl: (blob: Blob) => string;
+  revokeObjectUrl: (url: string) => void;
+  createAudio: (url: string) => WordAudioElementLike;
+  speak: (onDone: () => void) => boolean;
+  cancelSpeech: () => void;
+  onPlayingChange: (playing: boolean) => void;
+}
+
+export function createWordAudioController(deps: WordAudioControllerDeps) {
+  let playSeq = 0;
+  let active = false;
+  let disposed = false;
+  let audio: WordAudioElementLike | null = null;
+  let objectUrl: string | null = null;
+
+  const cleanupAudio = (player?: WordAudioElementLike, url?: string) => {
+    if (!player || audio === player) {
+      if (audio) {
+        audio.setEnded(null);
+        audio.setError(null);
+        audio.pause();
+        audio = null;
+      }
+    } else {
+      player.setEnded(null);
+      player.setError(null);
+      player.pause();
+    }
+    if (!url || objectUrl === url) {
+      if (objectUrl) {
+        const previous = objectUrl;
+        objectUrl = null;
+        deps.revokeObjectUrl(previous);
+      }
+    } else {
+      deps.revokeObjectUrl(url);
+    }
+  };
+
+  const stop = () => {
+    playSeq += 1;
+    active = false;
+    cleanupAudio();
+    deps.cancelSpeech();
+    if (!disposed) deps.onPlayingChange(false);
+  };
+
+  const speakIfCurrent = (seq: number) => {
+    if (disposed || seq !== playSeq) return;
+    const started = deps.speak(() => {
+      if (seq !== playSeq) return;
+      active = false;
+      if (!disposed) deps.onPlayingChange(false);
+    });
+    if (!started) {
+      active = false;
+      if (!disposed) deps.onPlayingChange(false);
+    }
+  };
+
+  const play = async (attachedAudioName?: string) => {
+    if (active) {
+      stop();
+      return;
+    }
+    const seq = ++playSeq;
+    active = true;
+    cleanupAudio();
+    deps.cancelSpeech();
+    if (!disposed) deps.onPlayingChange(true);
+
+    if (attachedAudioName) {
+      let blob: Blob | undefined;
+      try {
+        blob = await deps.media(attachedAudioName);
+      } catch {
+        blob = undefined;
+      }
+      if (disposed || seq !== playSeq) return;
+      if (blob) {
+        if (objectUrl) {
+          const previous = objectUrl;
+          objectUrl = null;
+          deps.revokeObjectUrl(previous);
+        }
+        const url = deps.createObjectUrl(blob);
+        objectUrl = url;
+        const player = deps.createAudio(url);
+        audio = player;
+        let fallbackTriggered = false;
+        const fallbackOnce = () => {
+          if (fallbackTriggered) return;
+          fallbackTriggered = true;
+          cleanupAudio(player, url);
+          speakIfCurrent(seq);
+        };
+        player.setEnded(() => {
+          cleanupAudio(player, url);
+          if (seq === playSeq) {
+            active = false;
+            if (!disposed) deps.onPlayingChange(false);
+          }
+        });
+        player.setError(() => {
+          fallbackOnce();
+        });
+        try {
+          await player.play();
+          if (disposed || seq !== playSeq) {
+            cleanupAudio(player, url);
+          }
+          return;
+        } catch {
+          fallbackOnce();
+          return;
+        }
+      }
+    }
+
+    speakIfCurrent(seq);
+  };
+
+  const dispose = () => {
+    disposed = true;
+    stop();
+  };
+
+  return { play, stop, dispose };
+}
+
+function WordCardHeader({
+  word,
+  audioMarkup,
+  media,
+}: {
+  word: string;
+  audioMarkup?: string;
+  media: ReadMedia;
+}) {
+  const [playing, setPlaying] = useState(false);
+  const mediaRef = useRef(media);
+  mediaRef.current = media;
+  const plainWord = stripAnkiHtml(word ?? '').trim();
+  const isArabic = /[\u0600-\u06FF]/.test(plainWord) && !/[A-Za-z]/.test(plainWord);
+  const wordRef = useRef(plainWord);
+  wordRef.current = plainWord;
+  const isArabicRef = useRef(isArabic);
+  isArabicRef.current = isArabic;
+  const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
+  const controllerRef = useRef<ReturnType<typeof createWordAudioController> | null>(null);
+
+  const attachedAudioName = useMemo(() => {
+    if (!audioMarkup?.trim()) return undefined;
+    for (const name of mediaNames(audioMarkup)) {
+      if (/\.(?:mp3|wav|ogg|oga|opus|m4a|aac|flac|webm)$/i.test(name)) return name;
+    }
+    return undefined;
+  }, [audioMarkup]);
+
   useEffect(() => {
-    const speech = window.speechSynthesis;
-    if (!speech || typeof SpeechSynthesisUtterance === 'undefined') return;
-    const choose = () => {
-      const localEnglish = speech.getVoices().filter(candidate => candidate.localService && /^en(?:-|$)/i.test(candidate.lang));
-      setVoice(localEnglish.find(candidate => candidate.lang === 'en-US') ?? localEnglish[0]);
+    const speech = typeof window !== 'undefined' ? window.speechSynthesis : undefined;
+    const syncVoices = () => {
+      if (speech) voicesRef.current = speech.getVoices();
     };
-    choose();
-    speech.addEventListener('voiceschanged', choose);
-    return () => speech.removeEventListener('voiceschanged', choose);
+    syncVoices();
+    speech?.addEventListener('voiceschanged', syncVoices);
+
+    const controller = createWordAudioController({
+      media: name => mediaRef.current(name),
+      createObjectUrl: blob => URL.createObjectURL(blob),
+      revokeObjectUrl: url => URL.revokeObjectURL(url),
+      createAudio: url => {
+        const el = new Audio(url);
+        return {
+          play: () => el.play(),
+          pause: () => el.pause(),
+          setEnded: handler => { el.onended = handler; },
+          setError: handler => { el.onerror = handler; },
+        };
+      },
+      speak: onDone => {
+        const text = wordRef.current;
+        if (!text || !speech || typeof SpeechSynthesisUtterance === 'undefined') return false;
+        const utterance = new SpeechSynthesisUtterance(text);
+        const voices = voicesRef.current.length ? voicesRef.current : speech.getVoices();
+        applySpeechVoice(utterance, voices, isArabicRef.current);
+        utterance.onend = onDone;
+        utterance.onerror = onDone;
+        speech.speak(utterance);
+        return true;
+      },
+      cancelSpeech: () => {
+        speech?.cancel();
+      },
+      onPlayingChange: setPlaying,
+    });
+    controllerRef.current = controller;
+
+    return () => {
+      speech?.removeEventListener('voiceschanged', syncVoices);
+      controller.dispose();
+      if (controllerRef.current === controller) controllerRef.current = null;
+    };
   }, []);
-  if (!voice) return null;
-  return <button type="button" className={control + ' justify-self-start'} onClick={() => {
-    const speech = new SpeechSynthesisUtterance(stripAnkiHtml(word));
-    speech.voice = voice;
-    speech.lang = voice.lang;
-    window.speechSynthesis.speak(speech);
-  }}>نطق الكلمة على الجهاز</button>;
+
+  useEffect(() => {
+    controllerRef.current?.stop();
+  }, [plainWord, attachedAudioName]);
+
+  if (!plainWord) return null;
+
+  return (
+    <div className="anki-word-header" dir={isArabic ? 'rtl' : 'ltr'} data-testid="anki-word-header">
+      <button
+        type="button"
+        data-testid="anki-word-audio-btn"
+        aria-label="نطق الكلمة"
+        aria-pressed={playing}
+        onClick={() => { void controllerRef.current?.play(attachedAudioName); }}
+        className={`anki-word-audio-btn ${playing ? 'anki-word-audio-btn-playing' : ''}`}
+      >
+        <Volume2 className="h-[18px] w-[18px]" aria-hidden="true" />
+      </button>
+      <h3
+        data-testid="anki-word-title"
+        className="font-display text-3xl sm:text-4xl font-bold tracking-tight leading-tight text-[#1C1917] text-center break-words"
+        dir="auto"
+      >
+        {plainWord}
+      </h3>
+      <span className="h-10 w-10 shrink-0" aria-hidden="true" />
+    </div>
+  );
 }
 
 function AnkiResourceTabs({
@@ -1045,13 +1381,32 @@ export function AnkiRichCard({ card, revealed, media, dark, onReady, onReveal, h
   const [revealedClozes, setRevealedClozes] = useState<Set<number>>(() => new Set());
   const [hideMasks] = useState(false);
   const [typed, setTyped] = useState('');
+  const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
   const pendingRevealIndexRef = useRef<number | undefined>(undefined);
   const noopSideReady = useRef(() => {});
+
+  const openLightbox = useCallback((image: LightboxImage) => {
+    setLightboxImage(image);
+  }, []);
+
+  const closeLightbox = useCallback(() => {
+    setLightboxImage(null);
+  }, []);
 
   const content = useMemo(
     () => (card.mode === 'io' || card.mode === 'io-one-by-one' ? undefined : markupFor(card, revealed)),
     [card, revealed],
   );
+
+  useEffect(() => {
+    setLightboxImage(null);
+  }, [card, revealed]);
+
+  useEffect(() => {
+    if (card.mode === 'word' && content && !content.html) {
+      onReady(true);
+    }
+  }, [card.mode, content, onReady]);
 
   useEffect(() => {
     if (revealed && pendingRevealIndexRef.current !== undefined) {
@@ -1084,17 +1439,20 @@ export function AnkiRichCard({ card, revealed, media, dark, onReady, onReveal, h
 
   if (card.mode === 'io' || card.mode === 'io-one-by-one') {
     return (
-      <AnkiIoViewer
-        card={card}
-        revealed={revealed}
-        media={media}
-        dark={dark}
-        onReady={onReady}
-        onReveal={onReveal}
-        TextFrame={CardFrame}
-        ResourceTabs={AnkiResourceTabs}
-        headerShownInTopBar={headerShownInTopBar}
-      />
+      <ImageLightboxContext.Provider value={openLightbox}>
+        <AnkiIoViewer
+          card={card}
+          revealed={revealed}
+          media={media}
+          dark={dark}
+          onReady={onReady}
+          onReveal={onReveal}
+          TextFrame={CardFrame}
+          ResourceTabs={AnkiResourceTabs}
+          headerShownInTopBar={headerShownInTopBar}
+        />
+        <AnkiImageLightbox image={lightboxImage} onClose={closeLightbox} />
+      </ImageLightboxContext.Provider>
     );
   }
   if (!content) return <p role="status">يحتاج قالب البطاقة إلى تطبيق أنكي لعرضه.</p>;
@@ -1105,134 +1463,145 @@ export function AnkiRichCard({ card, revealed, media, dark, onReady, onReveal, h
   const hasSidePanel = revealed && (Boolean(content.sideHtml) || content.resources.length > 0);
 
   return (
-    <div
-      className={
-        hasSidePanel
-          ? 'flex flex-col gap-3 lg:grid lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:gap-3 lg:h-full lg:min-h-0'
-          : 'flex flex-col gap-3 lg:h-full lg:min-h-0'
-      }
-      data-testid="anki-rich-card"
-      data-anki-mode={card.mode}
-    >
-      {/* Primary Column (60% on revealed desktop, centered single column on front) */}
+    <ImageLightboxContext.Provider value={openLightbox}>
       <div
         className={
           hasSidePanel
-            ? 'anki-primary-canvas rounded-2xl p-4 sm:p-6 min-w-0 lg:h-full lg:min-h-0 lg:overflow-y-auto flex flex-col'
-            : 'anki-primary-canvas rounded-2xl p-4 sm:p-7 min-w-0 lg:h-full lg:min-h-0 lg:overflow-y-auto flex flex-col w-full max-w-3xl mx-auto'
+            ? 'flex flex-col gap-3 flex-1 min-h-0 lg:grid lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:gap-3 lg:items-stretch'
+            : 'flex flex-col gap-3 flex-1 min-h-0'
         }
+        data-testid="anki-rich-card"
+        data-anki-mode={card.mode}
       >
-        <div className="my-auto space-y-4 w-full">
-          <CardFrame
-            markup={content.html}
-            css={card.css}
-            dark={dark}
-            media={media}
-            onReady={onReady}
-            covered={revealedClozes.size}
-            revealedIndices={revealedClozes}
-            onToggleCloze={clozeInteractive ? handleClozeTap : undefined}
-            hideMasks={hideMasks}
-            requireImage={false}
-          />
-          {content.count > 0 && (
-            <div className="flex flex-wrap gap-2 pt-1">
-              <button
-                type="button"
-                className={control}
-                disabled={revealedClozes.size >= content.count}
-                onClick={() => setRevealedClozes(prev => {
-                  for (let i = 0; i < content.count; i++) {
-                    if (!prev.has(i)) {
-                      const next = new Set(prev);
-                      next.add(i);
-                      return next;
-                    }
-                  }
-                  return prev;
-                })}
-              >
-                إظهار الحذف التالي
-              </button>
-              <button
-                type="button"
-                className={control}
-                onClick={() => setRevealedClozes(prev =>
-                  prev.size < content.count
-                    ? new Set(Array.from({ length: content.count }, (_, i) => i))
-                    : new Set(),
-                )}
-              >
-                {revealedClozes.size < content.count ? 'إظهار الكل' : 'إخفاء الكل'}
-              </button>
-            </div>
-          )}
-          {card.mode === 'typed' && (!revealed ? (
-            <label className="grid gap-1.5 text-sm font-medium text-[#57534E]">
-              <span>اكتب الإجابة</span>
-              <input
-                dir="auto"
-                className="anki-typed-input block w-full px-3.5 py-2.5 text-base"
-                value={typed}
-                onChange={event => setTyped(event.target.value)}
-              />
-            </label>
-          ) : typed.trim() && (
-            <p
-              dir="auto"
-              role="status"
-              className={`anki-status-banner ${typedMatches ? 'anki-status-success' : 'anki-status-neutral'}`}
-            >
-              {typedMatches ? 'الإجابة مطابقة' : 'إجابتك: ' + typed}
-            </p>
-          ))}
-          {card.mode === 'mcq' && <Mcq card={card} revealed={revealed} />}
-          {card.pairs && <Match pairs={card.pairs} revealed={revealed} />}
-          {revealed && card.mode === 'word' && !card.fields.Audio?.trim() && <WordPronunciation word={card.fields.Word} />}
-        </div>
-      </div>
-
-      {/* Side Info & Explanation Panel (40% on revealed desktop, stacked below on < lg) */}
-      {hasSidePanel && (
-        <aside
-          data-anki-side-scroll
-          aria-label="الإجابة والشرح والمصادر الإضافية"
-          className="anki-side-panel rounded-2xl p-3 sm:p-4 space-y-3 min-w-0 lg:h-full lg:min-h-0 lg:overflow-y-auto"
+        {/* Primary Column (60% on revealed desktop, centered single column on front) */}
+        <div
+          className={
+            hasSidePanel
+              ? 'anki-primary-canvas rounded-2xl p-4 sm:p-6 min-w-0 min-h-0 lg:overflow-y-auto flex flex-col'
+              : 'anki-primary-canvas rounded-2xl p-4 sm:p-7 min-w-0 min-h-0 lg:overflow-y-auto flex flex-col flex-1 w-full max-w-3xl mx-auto'
+          }
         >
-          {content.sideHtml && (
-            <div
-              dir="auto"
-              data-testid="anki-extra-card"
-              className={`${content.sideTone === 'answer' ? 'anki-side-answer-card' : 'anki-side-card'} rounded-xl p-3.5 space-y-1.5 text-start`}
-            >
-              <div
-                className={`text-[11px] font-bold tracking-wider text-start ${content.sideTone === 'answer' ? 'text-[#24684B]' : 'text-[#78716C]'}`}
-                dir="ltr"
-              >
-                {content.sideLabel}
-              </div>
+          <div className="my-auto space-y-3 w-full">
+            {card.mode === 'word' && (
+              <WordCardHeader
+                word={card.fields.Word}
+                audioMarkup={card.fields.Audio}
+                media={media}
+              />
+            )}
+            {content.html && (
               <CardFrame
-                markup={content.sideHtml}
+                markup={content.html}
                 css={card.css}
                 dark={dark}
                 media={media}
-                covered={0}
-                hideMasks={false}
+                onReady={onReady}
+                covered={revealedClozes.size}
+                revealedIndices={revealedClozes}
+                onToggleCloze={clozeInteractive ? handleClozeTap : undefined}
+                hideMasks={hideMasks}
                 requireImage={false}
-                onReady={noopSideReady.current}
               />
-            </div>
-          )}
-          <AnkiResourceTabs
-            resources={content.resources}
-            resetKey={resourceResetKey}
-            css={card.css}
-            dark={dark}
-            media={media}
-            inSidePanel
-          />
-        </aside>
-      )}
-    </div>
+            )}
+            {content.count > 0 && (
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  className={control}
+                  disabled={revealedClozes.size >= content.count}
+                  onClick={() => setRevealedClozes(prev => {
+                    for (let i = 0; i < content.count; i++) {
+                      if (!prev.has(i)) {
+                        const next = new Set(prev);
+                        next.add(i);
+                        return next;
+                      }
+                    }
+                    return prev;
+                  })}
+                >
+                  إظهار الحذف التالي
+                </button>
+                <button
+                  type="button"
+                  className={control}
+                  onClick={() => setRevealedClozes(prev =>
+                    prev.size < content.count
+                      ? new Set(Array.from({ length: content.count }, (_, i) => i))
+                      : new Set(),
+                  )}
+                >
+                  {revealedClozes.size < content.count ? 'إظهار الكل' : 'إخفاء الكل'}
+                </button>
+              </div>
+            )}
+            {card.mode === 'typed' && (!revealed ? (
+              <label className="grid gap-1.5 text-sm font-medium text-[#57534E]">
+                <span>اكتب الإجابة</span>
+                <input
+                  dir="auto"
+                  className="anki-typed-input block w-full px-3.5 py-2.5 text-base"
+                  value={typed}
+                  onChange={event => setTyped(event.target.value)}
+                />
+              </label>
+            ) : typed.trim() && (
+              <p
+                dir="auto"
+                role="status"
+                className={`anki-status-banner ${typedMatches ? 'anki-status-success' : 'anki-status-neutral'}`}
+              >
+                {typedMatches ? 'الإجابة مطابقة' : 'إجابتك: ' + typed}
+              </p>
+            ))}
+            {card.mode === 'mcq' && <Mcq card={card} revealed={revealed} />}
+            {card.pairs && <Match pairs={card.pairs} revealed={revealed} />}
+          </div>
+        </div>
+
+        {/* Side Info & Explanation Panel (40% on revealed desktop, stacked below on < lg) */}
+        {hasSidePanel && (
+          <aside
+            data-anki-side-scroll
+            aria-label="الإجابة والشرح والمصادر الإضافية"
+            className="anki-side-panel rounded-2xl p-3 sm:p-4 space-y-3 min-w-0 min-h-0 lg:overflow-y-auto"
+          >
+            {content.sideHtml && (
+              <div
+                dir="auto"
+                data-testid="anki-extra-card"
+                className={`${content.sideTone === 'answer' ? 'anki-side-answer-card' : 'anki-side-card'} rounded-xl p-3.5 space-y-1.5 text-start`}
+              >
+                <div
+                  className={`text-[11px] font-bold tracking-wider text-start ${content.sideTone === 'answer' ? 'text-[#24684B]' : 'text-[#78716C]'}`}
+                  dir="ltr"
+                >
+                  {content.sideLabel}
+                </div>
+                <CardFrame
+                  markup={content.sideHtml}
+                  css={card.css}
+                  dark={dark}
+                  media={media}
+                  covered={0}
+                  hideMasks={false}
+                  requireImage={false}
+                  onReady={noopSideReady.current}
+                />
+              </div>
+            )}
+            <AnkiResourceTabs
+              resources={content.resources}
+              resetKey={resourceResetKey}
+              css={card.css}
+              dark={dark}
+              media={media}
+              inSidePanel
+            />
+          </aside>
+        )}
+      </div>
+      <AnkiImageLightbox image={lightboxImage} onClose={closeLightbox} />
+    </ImageLightboxContext.Provider>
   );
 }

@@ -18,12 +18,16 @@ export interface AnkiBridgeConfig {
   url: string;
   autoSyncOnOpen: boolean;
   dailyCardGoal: number;
+  rememberBridgeToken: boolean;
+  showRatingIntervals: boolean;
 }
 
 export const DEFAULT_ANKI_CONFIG: AnkiBridgeConfig = {
   url: 'https://desktop-omrjqs4.tail0fc5bf.ts.net:9443',
   autoSyncOnOpen: false,
   dailyCardGoal: 100,
+  rememberBridgeToken: true,
+  showRatingIntervals: true,
 };
 
 export interface PcDeck {

@@ -22,6 +22,7 @@ const floatingIconBtn = 'inline-flex h-7 w-7 items-center justify-center rounded
 const floatingActionPill = 'anki-floating-pill inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-semibold cursor-pointer transition-opacity hover:opacity-95 disabled:opacity-45 disabled:cursor-default whitespace-nowrap';
 
 const isEditableTarget = (target: EventTarget | null) => {
+  if (typeof document !== 'undefined' && document.querySelector('dialog[open]')) return true;
   if (!(target instanceof Element)) return false;
   if (target.closest('dialog')) return true;
   const tag = target.tagName.toLowerCase();
@@ -341,8 +342,8 @@ export function AnkiIoViewer({
     <div
       className={
         hasSideContent
-          ? 'flex flex-col gap-3 lg:grid lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:gap-3 lg:h-full lg:min-h-0'
-          : 'flex flex-col gap-3 lg:h-full lg:min-h-0 lg:items-center lg:justify-center'
+          ? 'flex flex-col gap-3 flex-1 min-h-0 lg:grid lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:gap-3 lg:items-stretch'
+          : 'flex flex-col gap-3 flex-1 min-h-0 lg:items-center lg:justify-center'
       }
       data-testid="anki-rich-card"
       data-anki-mode={card.mode}
@@ -351,8 +352,8 @@ export function AnkiIoViewer({
       <div
         className={
           hasSideContent
-            ? 'flex flex-col min-w-0 min-h-0 lg:h-full w-full'
-            : 'flex flex-col min-w-0 min-h-0 lg:h-full w-full max-w-4xl mx-auto'
+            ? 'flex flex-col min-w-0 min-h-0 w-full'
+            : 'flex flex-col min-w-0 min-h-0 w-full max-w-4xl mx-auto'
         }
       >
         {headerHtml && !headerShownInTopBar && (
@@ -365,7 +366,7 @@ export function AnkiIoViewer({
         <div
           ref={viewportRef}
           dir="ltr"
-          className={`anki-io-frame relative h-[min(42vh,360px)] min-h-[250px] lg:h-full lg:min-h-0 lg:flex-1 w-full min-w-0 overflow-hidden rounded-2xl select-none ${zoom > 1 ? 'touch-none' : 'touch-pan-x touch-pan-y'}`}
+          className={`anki-io-frame relative h-[min(48vh,420px)] min-h-[260px] lg:h-[min(56vh,470px)] lg:min-h-[300px] w-full min-w-0 overflow-hidden rounded-2xl select-none ${zoom > 1 ? 'touch-none' : 'touch-pan-x touch-pan-y'}`}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -665,7 +666,7 @@ export function AnkiIoViewer({
         <aside
           data-anki-side-scroll
           aria-label="الشرح والملاحظات الإضافية"
-          className="anki-side-panel rounded-2xl p-3 sm:p-4 space-y-3 min-w-0 lg:h-full lg:min-h-0 lg:overflow-y-auto"
+          className="anki-side-panel rounded-2xl p-3 sm:p-4 space-y-3 min-w-0 min-h-0 lg:overflow-y-auto"
         >
           {backExtraHtml && (
             <div className="anki-side-card rounded-xl p-3 space-y-1.5">

@@ -62,8 +62,13 @@ export class AnkiDb {
   constructor(private db: IDBDatabase) {}
   close() { this.db.close(); }
 
-  private async run<T>(names: Store[], mode: IDBTransactionMode, action: (tx: IDBTransaction) => Promise<T>) {
-    const tx = this.db.transaction(names, mode, mode === 'readwrite' ? { durability: 'strict' } : undefined);
+  private async run<T>(
+    names: Store[],
+    mode: IDBTransactionMode,
+    action: (tx: IDBTransaction) => Promise<T>,
+    durability: IDBTransactionDurability = 'strict',
+  ) {
+    const tx = this.db.transaction(names, mode, mode === 'readwrite' ? { durability } : undefined);
     const done = new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error ?? new Error('تعذّر حفظ البيانات محلياً.'));
@@ -93,15 +98,49 @@ export class AnkiDb {
   }
 
   async connection() {
-    return this.run(['settings'], 'readonly', async tx =>
-      await this.get<AnkiBridgeConfig>(tx, 'settings', 'connection') ?? DEFAULT_ANKI_CONFIG);
+    return this.run(['settings'], 'readonly', async tx => ({
+      ...DEFAULT_ANKI_CONFIG,
+      ...(await this.get<Partial<AnkiBridgeConfig>>(tx, 'settings', 'connection') ?? {}),
+    }));
   }
 
   async updateConnection(changes: Partial<AnkiBridgeConfig>) {
     return this.run(['settings'], 'readwrite', async tx => {
-      const old = await this.get<AnkiBridgeConfig>(tx, 'settings', 'connection') ?? DEFAULT_ANKI_CONFIG;
-      this.put(tx, 'settings', 'connection', { ...old, ...changes });
+      const old = await this.get<Partial<AnkiBridgeConfig>>(tx, 'settings', 'connection');
+      this.put(tx, 'settings', 'connection', { ...DEFAULT_ANKI_CONFIG, ...old, ...changes });
     });
+  }
+
+  async savedBridgeToken() {
+    return this.run(['settings'], 'readonly', async tx => {
+      const token = await this.get<string>(tx, 'settings', 'bridge-token');
+      return typeof token === 'string' ? token : '';
+    });
+  }
+
+  async saveBridgeToken(token: string) {
+    const trimmed = token.trim();
+    return this.run(['settings'], 'readwrite', async tx => {
+      if (!trimmed) tx.objectStore('settings').delete('bridge-token');
+      else this.put(tx, 'settings', 'bridge-token', trimmed);
+    });
+  }
+
+  async clearBridgeToken() {
+    return this.run(['settings'], 'readwrite', async tx => {
+      tx.objectStore('settings').delete('bridge-token');
+    });
+  }
+
+  async clearBridgeTokenIfMatches(expectedToken: string): Promise<boolean> {
+    const trimmed = expectedToken.trim();
+    if (!trimmed) return false;
+    return this.run(['settings'], 'readwrite', async tx => {
+      const stored = await this.get<string>(tx, 'settings', 'bridge-token');
+      if (typeof stored !== 'string' || stored.trim() !== trimmed) return false;
+      tx.objectStore('settings').delete('bridge-token');
+      return true;
+    }, 'strict');
   }
 
   async profiles() {
@@ -220,7 +259,7 @@ export class AnkiDb {
       const key = [profile, id];
       const old = await this.get<CardPreference>(tx, 'cardPreferences', key);
       this.put(tx, 'cardPreferences', key, { ...old, ...changes });
-    });
+    }, 'default');
   }
 
   async recordReview(event: ReviewEvent, previousReviewId: string | null, date: string) {

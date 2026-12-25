@@ -603,6 +603,183 @@ html[data-theme='dark'] .anki-lecture-popover {
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52);
 }
 
+/* Phase 2: 1-Row Compact Review Bar, Filter Popover, Word Audio Button, Lightbox */
+.anki-review-bar {
+  background-color: #FFFFFF;
+  border: 1px solid rgba(28, 25, 23, 0.08);
+  box-shadow: 0 1px 3px rgba(41, 33, 24, 0.03);
+}
+
+html[data-theme='dark'] .anki-review-bar {
+  background-color: #1F1D1A;
+  border-color: rgba(243, 239, 233, 0.09);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+.anki-review-bar-select {
+  background-color: #FAF8F4;
+  border: 1px solid rgba(28, 25, 23, 0.12);
+  color: #1C1917;
+}
+
+.anki-review-bar-select:focus-visible {
+  outline: 2px solid #A68460;
+  outline-offset: 1px;
+}
+
+html[data-theme='dark'] .anki-review-bar-select {
+  background-color: #272420;
+  border-color: rgba(243, 239, 233, 0.12);
+  color: #F3EFE9;
+}
+
+.anki-word-header {
+  display: grid;
+  grid-template-columns: 40px auto 40px;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.anki-word-audio-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 9999px;
+  border: 1px solid rgba(28, 25, 23, 0.14);
+  background-color: #FFFFFF;
+  color: #44403C;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.anki-word-audio-btn:hover:not(:disabled) {
+  border-color: #A68460;
+  background-color: #FAF4EB;
+  color: #8C5A2B;
+}
+
+.anki-word-audio-btn:focus-visible {
+  outline: 2px solid #A68460;
+  outline-offset: 2px;
+}
+
+.anki-word-audio-btn-playing {
+  border-color: #A68460;
+  background-color: #F4EFE7;
+  color: #8C5A2B;
+  box-shadow: 0 0 0 3px rgba(166, 132, 96, 0.24);
+}
+
+html[data-theme='dark'] .anki-word-audio-btn {
+  border-color: rgba(243, 239, 233, 0.16);
+  background-color: #272420;
+  color: #E7E0D7;
+}
+
+html[data-theme='dark'] .anki-word-audio-btn:hover:not(:disabled) {
+  border-color: #C9A47B;
+  background-color: #322C25;
+  color: #E5C299;
+}
+
+html[data-theme='dark'] .anki-word-audio-btn-playing {
+  border-color: #C9A47B;
+  background-color: #352E25;
+  color: #E5C299;
+  box-shadow: 0 0 0 3px rgba(201, 164, 123, 0.26);
+}
+
+.anki-dry-run-pill {
+  border: 1px solid rgba(3, 105, 161, 0.24);
+  background-color: #F0F9FF;
+  color: #0C4A6E;
+}
+
+.anki-dry-run-pill-active {
+  border-color: #0284C7;
+  background-color: #0284C7;
+  color: #FFFFFF;
+}
+
+.anki-dry-run-banner {
+  border: 1px solid rgba(2, 132, 199, 0.30);
+  background-color: #F0F9FF;
+  color: #082F49;
+}
+
+.anki-dry-run-dismiss-btn {
+  color: rgba(12, 74, 110, 0.72);
+}
+
+.anki-dry-run-dismiss-btn:hover {
+  background-color: rgba(12, 74, 110, 0.10);
+  color: #082F49;
+}
+
+html[data-theme='dark'] .anki-dry-run-banner {
+  border-color: rgba(56, 189, 248, 0.30);
+  background-color: rgba(14, 165, 233, 0.12);
+  color: #E0F2FE;
+}
+
+html[data-theme='dark'] .anki-dry-run-dismiss-btn {
+  color: #BAE6FD;
+}
+
+html[data-theme='dark'] .anki-dry-run-dismiss-btn:hover {
+  background-color: rgba(56, 189, 248, 0.18);
+  color: #E0F2FE;
+}
+
+html[data-theme='dark'] [data-testid='anki-preview-banner'] {
+  border-color: rgba(217, 119, 6, 0.34);
+  background-color: rgba(120, 53, 15, 0.24);
+  color: #FEF3C7;
+}
+
+html[data-theme='dark'] [data-testid='anki-preview-banner'] [data-testid='anki-preview-conflict-btn'] {
+  color: #FDE68A;
+  border-color: rgba(251, 191, 36, 0.34);
+}
+
+html[data-theme='dark'] [data-testid='anki-preview-banner'] [data-testid='anki-preview-notice'] {
+  background-color: rgba(120, 53, 15, 0.45) !important;
+  color: #FEF3C7 !important;
+}
+
+html[data-theme='dark'] .anki-dry-run-pill {
+  border-color: rgba(56, 189, 248, 0.30);
+  background-color: rgba(14, 165, 233, 0.14);
+  color: #BAE6FD;
+}
+
+html[data-theme='dark'] .anki-dry-run-pill-active {
+  border-color: #38BDF8;
+  background-color: #0284C7;
+  color: #FFFFFF;
+}
+
+.anki-saved-token-pill {
+  background-color: #EFF8F3;
+  border: 1px solid rgba(36, 104, 75, 0.24);
+  color: #194E38;
+}
+
+html[data-theme='dark'] .anki-saved-token-pill {
+  background-color: rgba(36, 104, 75, 0.16);
+  border-color: rgba(130, 207, 169, 0.28);
+  color: #A7E3C3;
+}
+
+.anki-lightbox-dialog::backdrop {
+  background-color: rgba(0, 0, 0, 0.80);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
 .anki-primary-canvas {
   background-color: #FAF8F4;
   border: 1px solid rgba(28, 25, 23, 0.08);

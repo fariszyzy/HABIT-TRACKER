@@ -2,13 +2,25 @@ import 'fake-indexeddb/auto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { CollectionSnapshot, LocalMedia, NoteEditEvent, PcCard, PcNote, ReviewEvent } from '../types/anki';
-import { downloadAnkiSnapshot } from './ankiConnect';
+import { downloadAnkiSnapshot, BridgeError, type BridgeDecks } from './ankiConnect';
 import { AnkiDrive, backupPending, sha256 } from './ankiDrive';
 import { emergencyExport } from './ankiExport';
 import { inSelection, openAnkiDb } from './ankiDb';
 import { cardContent, isSafeTextEdit } from './ankiRender';
 import { mediaRef, requiredMedia, stagePcMedia } from './ankiMedia';
 import { provisionalReview, schedulerOffset } from './ankiSchedule';
+import {
+  applyDryRunAnswer,
+  applyDryRunPreference,
+  applyDryRunUndo,
+  autoReconnectBridge,
+  buildReviewCards,
+  CardContentCache,
+  connectBridgeSession,
+  createDryRunState,
+  dryRunProfileView,
+  shouldApplyAutoReconnect,
+} from './ankiStoreHelpers';
 import { synchronize } from './ankiSync';
 
 const createdAt = '2026-01-01T08:00:00.000Z';
@@ -567,5 +579,356 @@ test('handles partial cloze sync, dynamic unsuspend delta with media, suspend pr
   assert.ok(await db.cardMedia(profileId, 'fresh_unsusp.png'));
   assert.ok(await db.cardMedia(profileId, uploadFile.name));
   assert.equal((await db.libraryUsage()).files, 1);
+  db.close();
+});
+
+test('saved bridge token stays isolated in IndexedDB settings, auto-reconnects fail-soft, and never enters exports', async () => {
+  const secretToken = 'synthetic-secret-device-token-12345';
+  const dbName = crypto.randomUUID();
+  const db = await openAnkiDb(dbName);
+  await db.installSnapshot(collection());
+  await db.recordReview(review(), null, '2026-01-01');
+
+  // Backward-compatible defaults on legacy connection object without new flags.
+  await db.updateConnection({ url: 'https://bridge.test' });
+  const cfg = await db.connection();
+  assert.equal(cfg.rememberBridgeToken, true);
+  assert.equal(cfg.showRatingIntervals, true);
+  assert.equal('token' in cfg, false);
+
+  const sampleListing: BridgeDecks = {
+    profileId: 'profile-a',
+    profileName: 'User 1',
+    collectionId: 'col-1',
+    decks: [{ id: 1, name: 'Sample::Child' }],
+  };
+
+  // Connect with remember=true persists trimmed token separately from connection.
+  const first = await connectBridgeSession(db, 'https://bridge.test', `  ${secretToken}  `, true, async (u, tok) => {
+    assert.equal(u, 'https://bridge.test');
+    assert.equal(tok, secretToken);
+    return sampleListing;
+  });
+  assert.equal(first.hasSavedToken, true);
+  assert.equal(await db.savedBridgeToken(), secretToken);
+  assert.equal(JSON.stringify(await db.connection()).includes(secretToken), false);
+
+  // Reconnect with empty token reuses saved token.
+  const reused = await connectBridgeSession(db, 'https://bridge.test', '', true, async (_u, tok) => {
+    assert.equal(tok, secretToken);
+    return sampleListing;
+  });
+  assert.equal(reused.token, secretToken);
+
+  // Silent auto-reconnect succeeds.
+  const autoOk = await autoReconnectBridge(db, await db.connection(), async () => sampleListing);
+  assert.equal(autoOk.status, 'connected');
+  if (autoOk.status === 'connected') assert.equal(autoOk.listing.profileName, 'User 1');
+
+  // Network/offline error preserves saved token.
+  const autoOffline = await autoReconnectBridge(db, await db.connection(), async () => {
+    throw new BridgeError('تعذّر الوصول إلى جسر أنكي. يمكنك استخدام البطاقات المحفوظة.');
+  });
+  assert.equal(autoOffline.status, 'offline');
+  assert.equal(autoOffline.hasSavedToken, true);
+  assert.equal(await db.savedBridgeToken(), secretToken);
+
+  // Emergency JSON and ZIP exports must never contain the saved bridge token.
+  const jsonText = await (await emergencyExport(db, 'profile-a', false)).text();
+  assert.equal(jsonText.includes(secretToken), false);
+  assert.equal(jsonText.includes('bridge-token'), false);
+  const zipBlob = await emergencyExport(db, 'profile-a', true);
+  const zipBytes = new TextDecoder().decode(new Uint8Array(await zipBlob.arrayBuffer()));
+  assert.equal(zipBytes.includes(secretToken), false);
+  assert.equal(zipBytes.includes('bridge-token'), false);
+
+  // Wrong user-typed token returning 401 does NOT wipe the valid saved token.
+  await assert.rejects(
+    connectBridgeSession(db, 'https://bridge.test', 'different-wrong-token', true, async () => {
+      throw new BridgeError('رمز الجهاز غير صالح.', 401);
+    }),
+    /رمز الجهاز غير صالح/,
+  );
+  assert.equal(await db.savedBridgeToken(), secretToken);
+
+  // Explicit 401 during silent auto-reconnect clears the saved token.
+  const auto401 = await autoReconnectBridge(db, await db.connection(), async () => {
+    throw new BridgeError('رمز الجهاز غير صالح.', 401);
+  });
+  assert.equal(auto401.status, 'unauthorized');
+  assert.equal(auto401.hasSavedToken, false);
+  assert.equal(await db.savedBridgeToken(), '');
+
+  // Saving then connecting with remember=false clears stored token.
+  await db.saveBridgeToken(secretToken);
+  await connectBridgeSession(db, 'https://bridge.test', '', false, async () => sampleListing);
+  assert.equal(await db.savedBridgeToken(), '');
+  db.close();
+});
+
+test('CardContentCache avoids re-parsing all cards on flag/lecture preference changes', async () => {
+  const db = await openAnkiDb(crypto.randomUUID());
+  const note2: PcNote = {
+    noteId: 11, modelName: 'Basic', tags: [], mod: 21,
+    fields: { Front: { value: 'Second prompt', order: 0 }, Back: { value: 'Second answer', order: 1 } },
+  };
+  const card2: PcCard = { ...card, cardId: 101, note: 11, mod: 8, question: 'Second prompt', answer: 'Second answer' };
+  await db.installSnapshot({ ...collection(), cards: [card, card2], notes: [note, note2] });
+
+  const profile = await db.readProfile('profile-a');
+  const cache = new CardContentCache();
+  let calls = 0;
+  const spyParser = (c: PcCard, n: PcNote, m?: Parameters<typeof cardContent>[2], e?: Parameters<typeof cardContent>[3]) => {
+    calls++;
+    return cardContent(c, n, m, e);
+  };
+
+  buildReviewCards(profile, createdAt, cache, spyParser);
+  assert.equal(calls, 2);
+
+  // Toggle flag and link lecture on card 100 -> 0 re-parses.
+  const withPref = {
+    ...profile,
+    preferences: new Map([[100, { flagged: true, lectureId: 'lec-1' }]]),
+  };
+  const built = buildReviewCards(withPref, createdAt, cache, spyParser);
+  assert.equal(calls, 2);
+  assert.equal(built.reviewCards.find(c => c.cardId === 100)?.flagged, true);
+  assert.equal(built.reviewCards.find(c => c.cardId === 100)?.linkedLectureId, 'lec-1');
+
+  // Bump mod on card 101 only -> exactly 1 re-parse.
+  const withCardMod = {
+    ...withPref,
+    cards: [card, { ...card2, mod: 9 }],
+  };
+  buildReviewCards(withCardMod, createdAt, cache, spyParser);
+  assert.equal(calls, 3);
+  db.close();
+});
+
+test('updateCardPreference uses default durability while critical sync writes remain strict', async () => {
+  const db = await openAnkiDb(crypto.randomUUID());
+  await db.installSnapshot(collection());
+  const rawDb = (db as unknown as { db: IDBDatabase }).db;
+  const recorded: { stores: string[]; durability: string | undefined }[] = [];
+  const originalTx = rawDb.transaction.bind(rawDb);
+  rawDb.transaction = ((storeNames: string | Iterable<string>, mode?: IDBTransactionMode, options?: IDBTransactionOptions) => {
+    if (mode === 'readwrite') {
+      recorded.push({
+        stores: Array.isArray(storeNames) ? [...storeNames] : [...(typeof storeNames === 'string' ? [storeNames] : storeNames)],
+        durability: options?.durability,
+      });
+    }
+    return originalTx(storeNames, mode, options);
+  }) as typeof rawDb.transaction;
+
+  await db.updateCardPreference('profile-a', 100, { flagged: true });
+  await db.recordReview(review(), null, '2026-01-01');
+  await db.recordEdit({
+    id: crypto.randomUUID(), kind: 'note-edit', profileId: 'profile-a', createdAt,
+    noteId: 10, fields: { Front: 'Strict edit' }, baseRevision: { note: 13 }, media_refs: [],
+  }, null);
+  await db.saveBridgeToken('tok');
+
+  assert.equal(recorded[0].stores[0], 'cardPreferences');
+  assert.equal(recorded[0].durability, 'default');
+  assert.equal(recorded[1].durability, 'strict');
+  assert.equal(recorded[2].durability, 'strict');
+  assert.equal(recorded[3].durability, 'strict');
+  db.close();
+});
+
+test('dry-run state mutates only in memory and leaves IndexedDB untouched on exit', async () => {
+  const db = await openAnkiDb(crypto.randomUUID());
+  const collectionId = crypto.randomUUID();
+  const scheduler = { today: 300, nextRollover: '2026-01-02T01:00:00.000Z' };
+  await db.installSnapshot({ ...collection(), collectionId, scheduler });
+  const prior = { ...review(1), collectionId };
+  await db.recordReview(prior, null, '2026-01-01');
+  await db.updateCardPreference('profile-a', 100, { flagged: false, lectureId: 'orig-lec' });
+
+  const beforeProfile = await db.readProfile('profile-a');
+  const beforeQueue = await db.queue('profile-a');
+  const cfg = await db.connection();
+
+  let dry = createDryRunState(beforeProfile, cfg);
+  dry = applyDryRunPreference(dry, 100, { flagged: true, lectureId: 'dry-lec' });
+  const dryAnswer = { ...review(3), collectionId, previousReviewId: prior.id };
+  dry = applyDryRunAnswer(dry, dryAnswer, '2026-01-01');
+
+  const dryView = dryRunProfileView(beforeProfile, dry);
+  assert.equal(dryView.preferences.get(100)?.flagged, true);
+  assert.equal(dryView.preferences.get(100)?.lectureId, 'dry-lec');
+  assert.equal(dryView.daily.get('2026-01-01'), 2);
+  assert.equal(buildReviewCards(dryView, createdAt).reviewCards.length, 0);
+
+  // Undo restores the pre-existing real progress from before dry-run.
+  dry = applyDryRunUndo(dry, () => '2026-01-01');
+  assert.equal(dry.progress.get(100)?.id, prior.id);
+  assert.equal(dry.daily.get('2026-01-01'), 1);
+
+  // Real IndexedDB stores are bit-for-bit identical.
+  const afterProfile = await db.readProfile('profile-a');
+  const afterQueue = await db.queue('profile-a');
+  assert.deepEqual(afterQueue, beforeQueue);
+  assert.deepEqual([...afterProfile.progress.entries()], [...beforeProfile.progress.entries()]);
+  assert.deepEqual([...afterProfile.daily.entries()], [...beforeProfile.daily.entries()]);
+  assert.deepEqual([...afterProfile.preferences.entries()], [...beforeProfile.preferences.entries()]);
+  db.close();
+});
+
+test('B1: autoReconnectBridge handles stale 401, canClearToken=false, and post-forget races safely', async () => {
+  const db = await openAnkiDb(crypto.randomUUID());
+  await db.updateConnection({ url: 'https://bridge.test' });
+  const oldToken = 'stale-token-001';
+  const newToken = 'fresh-valid-token-002';
+  await db.saveBridgeToken(oldToken);
+
+  // (a) Stale 401 resolving after a newer valid token was saved must NOT wipe the new token.
+  let release401!: () => void;
+  const pending401 = new Promise<void>(resolve => { release401 = resolve; });
+  const stalePromise = autoReconnectBridge(db, await db.connection(), async () => {
+    await pending401;
+    throw new BridgeError('رمز الجهاز غير صالح.', 401);
+  });
+  await db.saveBridgeToken(newToken);
+  release401();
+  const staleResult = await stalePromise;
+  assert.equal(staleResult.status, 'unauthorized');
+  if (staleResult.status === 'unauthorized') {
+    assert.equal(staleResult.cleared, false);
+    assert.equal(staleResult.hasSavedToken, true);
+  }
+  assert.equal(await db.savedBridgeToken(), newToken);
+
+  // (b) canClearToken: () => false must NOT perform any IndexedDB readwrite transaction at all.
+  const rawDb = (db as unknown as { db: IDBDatabase }).db;
+  let readWriteCalls = 0;
+  const originalTx = rawDb.transaction.bind(rawDb);
+  rawDb.transaction = ((storeNames: string | Iterable<string>, mode?: IDBTransactionMode, options?: IDBTransactionOptions) => {
+    if (mode === 'readwrite') readWriteCalls++;
+    return originalTx(storeNames, mode, options);
+  }) as typeof rawDb.transaction;
+
+  const guarded = await autoReconnectBridge(
+    db,
+    await db.connection(),
+    async () => { throw new BridgeError('رمز الجهاز غير صالح.', 401); },
+    { canClearToken: () => false },
+  );
+  assert.equal(readWriteCalls, 0);
+  assert.equal(guarded.status, 'unauthorized');
+  if (guarded.status === 'unauthorized') {
+    assert.equal(guarded.cleared, false);
+    assert.equal(guarded.hasSavedToken, true);
+  }
+  rawDb.transaction = originalTx;
+  assert.equal(await db.savedBridgeToken(), newToken);
+
+  // (c) Stale auto-reconnect result after forgetBridgeToken() (generation bump) must NOT apply or resurrect token.
+  let releaseConnected!: () => void;
+  const pendingConnected = new Promise<void>(resolve => { releaseConnected = resolve; });
+  let gen = 1;
+  const requestGen = gen;
+  const sampleListing: BridgeDecks = {
+    profileId: 'profile-a',
+    profileName: 'User 1',
+    collectionId: 'col-1',
+    decks: [{ id: 1, name: 'Sample::Child' }],
+  };
+  const connectRace = autoReconnectBridge(db, await db.connection(), async () => {
+    await pendingConnected;
+    return sampleListing;
+  });
+  await db.clearBridgeToken();
+  gen += 1;
+  releaseConnected();
+  const lateResult = await connectRace;
+  assert.equal(lateResult.status, 'connected');
+  assert.equal(shouldApplyAutoReconnect({
+    canceled: false,
+    previewMode: false,
+    dryRunMode: false,
+    currentGen: gen,
+    requestGen,
+    hasActiveBridge: false,
+  }), false);
+  assert.equal(shouldApplyAutoReconnect({
+    canceled: false,
+    previewMode: false,
+    dryRunMode: true,
+    currentGen: gen,
+    requestGen: gen,
+    hasActiveBridge: false,
+  }), false);
+  assert.equal(await db.savedBridgeToken(), '');
+
+  // Also confirm conditional clear helper is a no-op when token was already cleared or differs.
+  assert.equal(await db.clearBridgeTokenIfMatches(newToken), false);
+  await db.saveBridgeToken('  padded-token  ');
+  assert.equal(await db.clearBridgeTokenIfMatches('wrong-token'), false);
+  assert.equal(await db.savedBridgeToken(), 'padded-token');
+  assert.equal(await db.clearBridgeTokenIfMatches('padded-token'), true);
+  assert.equal(await db.savedBridgeToken(), '');
+  db.close();
+});
+
+test('B2: CardContentCache invalidates when PcModel css/fields/templates change under the same model.id', async () => {
+  const db = await openAnkiDb(crypto.randomUUID());
+  const basicModelV1 = {
+    id: 42,
+    name: 'Basic',
+    fields: ['Front', 'Back'],
+    templates: { 'Card 1': { Front: '{{Front}}', Back: '{{Back}}' } },
+    css: '.card { color: red; }',
+  };
+  await db.installSnapshot({ ...collection(), models: [basicModelV1] });
+  const profile = await db.readProfile('profile-a');
+  const cache = new CardContentCache();
+  let calls = 0;
+  const spyParser = (c: PcCard, n: PcNote, m?: Parameters<typeof cardContent>[2], e?: Parameters<typeof cardContent>[3]) => {
+    calls++;
+    return cardContent(c, n, m, e);
+  };
+
+  const first = buildReviewCards(profile, createdAt, cache, spyParser);
+  assert.equal(calls, 1);
+  assert.equal(first.reviewCards[0]?.rich?.css, '.card { color: red; }');
+
+  // Same PcModel reference on flag toggle stays O(1) cache hit.
+  buildReviewCards({ ...profile, preferences: new Map([[100, { flagged: true }]]) }, createdAt, cache, spyParser);
+  assert.equal(calls, 1);
+
+  // Same model.id, updated css -> cache invalidates immediately.
+  const basicModelV2 = { ...basicModelV1, css: '.card { color: blue; }' };
+  const second = buildReviewCards({ ...profile, models: new Map([['Basic', basicModelV2]]) }, createdAt, cache, spyParser);
+  assert.equal(calls, 2);
+  assert.equal(second.reviewCards[0]?.rich?.css, '.card { color: blue; }');
+
+  // Same model.id, updated templates -> cache invalidates immediately.
+  const basicModelV3 = { ...basicModelV2, templates: { 'Card 1': { Front: '<div>{{Front}}</div>', Back: '{{Back}}' } } };
+  buildReviewCards({ ...profile, models: new Map([['Basic', basicModelV3]]) }, createdAt, cache, spyParser);
+  assert.equal(calls, 3);
+
+  // Same model.id, updated fields -> cache invalidates immediately.
+  const basicModelV4 = { ...basicModelV3, fields: ['Front', 'Back', 'Extra'] };
+  buildReviewCards({ ...profile, models: new Map([['Basic', basicModelV4]]) }, createdAt, cache, spyParser);
+  assert.equal(calls, 4);
+  db.close();
+});
+
+test('N4: dryRunProfileView returns untouched profile if profileId changes', async () => {
+  const db = await openAnkiDb(crypto.randomUUID());
+  await db.installSnapshot(collection('profile-a'));
+  await db.installSnapshot(collection('profile-b'));
+  const profileA = await db.readProfile('profile-a');
+  const profileB = await db.readProfile('profile-b');
+  const cfg = await db.connection();
+
+  let dry = createDryRunState(profileA, cfg);
+  dry = applyDryRunPreference(dry, 100, { flagged: true, lectureId: 'a-only' });
+  const result = dryRunProfileView(profileB, dry);
+  assert.equal(result, profileB);
+  assert.equal(result.preferences.get(100), undefined);
   db.close();
 });

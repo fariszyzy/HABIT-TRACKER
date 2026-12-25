@@ -9,9 +9,16 @@ type BootstrapPage = Omit<CollectionSnapshot, 'cards' | 'notes'> & {
   cursor: string | null;
 };
 
+export class BridgeError extends Error {
+  constructor(message: string, public status?: number) {
+    super(message);
+    this.name = 'BridgeError';
+  }
+}
+
 async function bridgeGet<T>(url: string, token: string, route: string, query?: Record<string, string>, timeout = 90_000) {
   const check = validateAnkiBridgeUrl(url);
-  if (!check.valid || !token.trim()) throw new Error('أدخل رابط الجسر ورمز الجهاز أولاً.');
+  if (!check.valid || !token.trim()) throw new BridgeError('أدخل رابط الجسر ورمز الجهاز أولاً.');
   const endpoint = new URL(route, check.normalized);
   if (query) endpoint.search = new URLSearchParams(query).toString();
   let response: Response;
@@ -22,10 +29,10 @@ async function bridgeGet<T>(url: string, token: string, route: string, query?: R
       signal: AbortSignal.timeout(timeout),
     });
   } catch {
-    throw new Error('تعذّر الوصول إلى جسر أنكي. يمكنك استخدام البطاقات المحفوظة.');
+    throw new BridgeError('تعذّر الوصول إلى جسر أنكي. يمكنك استخدام البطاقات المحفوظة.');
   }
-  if (response.status === 401) throw new Error('رمز الجهاز غير صالح.');
-  if (!response.ok) throw new Error('تعذّر قراءة أنكي. افتح الملف المطلوب على الحاسوب وحاول مجدداً.');
+  if (response.status === 401) throw new BridgeError('رمز الجهاز غير صالح.', 401);
+  if (!response.ok) throw new BridgeError('تعذّر قراءة أنكي. افتح الملف المطلوب على الحاسوب وحاول مجدداً.', response.status);
   return response.json() as Promise<T>;
 }
 
@@ -84,9 +91,9 @@ export async function triggerBridgeDriveIngest(url: string, token: string) {
   } catch {
     throw new Error('تعذّر الوصول إلى جسر أنكي.');
   }
-  if (response.status === 401) throw new Error('رمز الجهاز غير صالح.');
-  if (response.status === 405) throw new Error('دمج نسخ Drive غير مفعّل على هذا الجسر.');
-  if (!response.ok) throw new Error('تعذّر دمج نسخ Drive حالياً.');
+  if (response.status === 401) throw new BridgeError('رمز الجهاز غير صالح.', 401);
+  if (response.status === 405) throw new BridgeError('دمج نسخ Drive غير مفعّل على هذا الجسر.', 405);
+  if (!response.ok) throw new BridgeError('تعذّر دمج نسخ Drive حالياً.', response.status);
   return response.json() as Promise<{ ok: boolean; drivePoller?: DrivePollerStatus }>;
 }
 
