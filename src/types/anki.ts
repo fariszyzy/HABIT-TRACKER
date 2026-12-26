@@ -298,3 +298,83 @@ export interface QueuedEvent {
   conflict?: SyncConflict;
   drive?: DriveReservation;
 }
+
+export interface AnkiAmbossSettings {
+  enabled: boolean;
+  showOnQuestion: boolean;
+  highlightColor: string;
+}
+
+export const DEFAULT_ANKI_AMBOSS_SETTINGS: AnkiAmbossSettings = {
+  enabled: false,
+  showOnQuestion: false,
+  highlightColor: '#0fcad4',
+};
+
+export interface AnkiAmbossCredential {
+  anonId: string;
+  userId: string;
+  token: string;
+  source: 'template' | 'manual';
+  updatedAt: number;
+}
+
+export type AmbossConnectionStatus =
+  | 'disabled'
+  | 'no_credential'
+  | 'ready'
+  | 'loading'
+  | 'auth_expired'
+  | 'offline'
+  | 'error';
+
+export interface AmbossRecognizedPhrase {
+  term: string;
+  phraseGroupId: string;
+  articleId: string;
+  articleTitle: string;
+  anchorId: string | null;
+  sectionTitle: string | null;
+  hasPhraseGroup: boolean;
+}
+
+export interface AmbossDestination {
+  label: string;
+  articleEid: string;
+  anchor: string | null;
+  publicUrl: string | null;
+}
+
+export interface AmbossMediaItem {
+  eid: string;
+  title: string;
+  canonicalUrl: string;
+  aspectRatio?: number | null;
+  copyright?: string | null;
+}
+
+export interface AmbossDefinition {
+  eid: string;
+  title: string;
+  synonyms: string[];
+  abstract: string;
+  translation: string | null;
+  destinations: AmbossDestination[];
+  articleUrl: string | null;
+  media?: AmbossMediaItem[];
+}
+
+export interface AmbossCachedDefinitionEntry {
+  definition: AmbossDefinition;
+  lastAccessedAt: number;
+}
+
+export type AmbossDefinitionCacheMap = Record<string, AmbossCachedDefinitionEntry>;
+
+export interface AmbossMeta {
+  hasTemplateSnippet: boolean;
+  hasManualSnippet: boolean;
+  activeSource: 'template' | 'manual' | null;
+  status: AmbossConnectionStatus;
+  cachedDefinitionsCount?: number;
+}

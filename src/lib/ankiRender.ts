@@ -38,13 +38,19 @@ function coreFieldNames(mode: RichAnkiCard['mode'], textField?: string): Set<str
   return names;
 }
 
-function isProtectedField(mode: RichAnkiCard['mode'], name: string): boolean {
-  if (internalField.test(name.trim())) return true;
-  if (geometryField.test(name.trim()) && !isImageFieldName(name)) return true;
-  if (mode === 'mcq' && /^(?:options|answer)$/i.test(name.trim())) return true;
-  if (mode === 'match' && /^pairs$/i.test(name.trim())) return true;
-  if (mode === 'word' && /^audio$/i.test(name.trim())) return true;
+export function isProtectedNoteField(mode: RichAnkiCard['mode'] | undefined, name: string): boolean {
+  const trimmed = name.trim();
+  if (internalField.test(trimmed)) return true;
+  if (geometryField.test(trimmed) && !isImageFieldName(trimmed)) return true;
+  if (mode === 'mcq' && /^(?:options|answer)$/i.test(trimmed)) return true;
+  if (mode === 'match' && /^pairs$/i.test(trimmed)) return true;
+  if (mode === 'word' && /^audio$/i.test(trimmed)) return true;
+  if (mode === undefined && /^(?:options|answer|pairs|audio)$/i.test(trimmed)) return true;
   return false;
+}
+
+function isProtectedField(mode: RichAnkiCard['mode'], name: string): boolean {
+  return isProtectedNoteField(mode, name);
 }
 
 function collectOrderedFieldNames(note: PcNote, model?: PcModel): string[] {

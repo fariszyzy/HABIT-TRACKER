@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test:anki": "tsx --test src/lib/ankiCloze.test.ts src/lib/ankiOffline.test.ts src/lib/ankiIo.test.ts src/lib/ankiPreview.test.ts src/lib/ankiSchedule.test.ts src/lib/ankiDeckTree.test.ts src/lib/ankiUiPhase2.test.tsx"
+    "test:anki": "tsx --test src/lib/ankiCloze.test.ts src/lib/ankiOffline.test.ts src/lib/ankiIo.test.ts src/lib/ankiPreview.test.ts src/lib/ankiSchedule.test.ts src/lib/ankiDeckTree.test.ts src/lib/ankiUiPhase2.test.tsx src/lib/ankiAmboss.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

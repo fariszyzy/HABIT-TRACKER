@@ -1,9 +1,35 @@
 import {
-  DEFAULT_ANKI_CONFIG, normalizeAnkiFlag, type AnkiBridgeConfig, type AnkiFlag, type CollectionSnapshot, type DriveReservation,
+  DEFAULT_ANKI_AMBOSS_SETTINGS, DEFAULT_ANKI_CONFIG, normalizeAnkiFlag,
+  type AmbossDefinitionCacheMap, type AnkiAmbossCredential, type AnkiAmbossSettings, type AnkiBridgeConfig, type AnkiFlag,
+  type CollectionSnapshot, type DriveReservation,
   type LocalMedia, type NoteCreateEvent, type NoteEditEvent, type PcCard, type PcModel, type PcNote,
   type PendingEvent, type QueuedEvent, type ReviewEvent,
   type ReviewHorizon, type SyncReceipt, type SyncDelta, type ProvisionalSchedule,
 } from '../types/anki';
+
+export const AMBOSS_DEF_CACHE_MAX_ENTRIES = 500;
+
+export function pruneAmbossDefinitionCacheEntries(
+  raw: AmbossDefinitionCacheMap,
+  maxEntries = AMBOSS_DEF_CACHE_MAX_ENTRIES,
+): AmbossDefinitionCacheMap {
+  const valid = Object.entries(raw).filter(([, entry]) => (
+    entry &&
+    typeof entry === 'object' &&
+    entry.definition &&
+    typeof entry.definition === 'object' &&
+    typeof entry.definition.eid === 'string' &&
+    entry.definition.eid.trim().length > 0 &&
+    typeof entry.definition.title === 'string' &&
+    typeof entry.lastAccessedAt === 'number' &&
+    Number.isFinite(entry.lastAccessedAt)
+  ));
+  if (valid.length <= maxEntries) {
+    return Object.fromEntries(valid);
+  }
+  valid.sort((a, b) => b[1].lastAccessedAt - a[1].lastAccessedAt);
+  return Object.fromEntries(valid.slice(0, maxEntries));
+}
 import { toLocalDateKey } from '../utils/habitEngine';
 import { mediaNames } from './ankiMedia';
 
@@ -141,6 +167,103 @@ export class AnkiDb {
       tx.objectStore('settings').delete('bridge-token');
       return true;
     }, 'strict');
+  }
+
+  async getAmbossSettings(profileId: string): Promise<AnkiAmbossSettings> {
+    if (!profileId) return { ...DEFAULT_ANKI_AMBOSS_SETTINGS };
+    return this.run(['settings'], 'readonly', async tx => {
+      const saved = await this.get<Partial<AnkiAmbossSettings>>(tx, 'settings', [profileId, 'amboss-settings']);
+      return {
+        enabled: saved?.enabled === true,
+        showOnQuestion: saved?.showOnQuestion === true,
+        highlightColor: typeof saved?.highlightColor === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(saved.highlightColor)
+          ? saved.highlightColor
+          : DEFAULT_ANKI_AMBOSS_SETTINGS.highlightColor,
+      };
+    });
+  }
+
+  async saveAmbossSettings(profileId: string, changes: Partial<AnkiAmbossSettings>): Promise<AnkiAmbossSettings> {
+    if (!profileId) throw new Error('الملف غير متاح.');
+    return this.run(['settings'], 'readwrite', async tx => {
+      const key = [profileId, 'amboss-settings'];
+      const old = await this.get<Partial<AnkiAmbossSettings>>(tx, 'settings', key);
+      const next: AnkiAmbossSettings = {
+        enabled: changes.enabled ?? (old?.enabled === true),
+        showOnQuestion: changes.showOnQuestion ?? (old?.showOnQuestion === true),
+        highlightColor: typeof changes.highlightColor === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(changes.highlightColor)
+          ? changes.highlightColor
+          : (typeof old?.highlightColor === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(old.highlightColor)
+            ? old.highlightColor
+            : DEFAULT_ANKI_AMBOSS_SETTINGS.highlightColor),
+      };
+      this.put(tx, 'settings', key, next);
+      return next;
+    }, 'strict');
+  }
+
+  async getAmbossCredential(profileId: string): Promise<AnkiAmbossCredential | undefined> {
+    if (!profileId) return undefined;
+    return this.run(['settings'], 'readonly', async tx => {
+      const saved = await this.get<Partial<AnkiAmbossCredential>>(tx, 'settings', [profileId, 'amboss-credential']);
+      if (!saved || typeof saved.anonId !== 'string' || typeof saved.userId !== 'string' || typeof saved.token !== 'string') {
+        return undefined;
+      }
+      if (!saved.anonId.trim() || !saved.userId.trim() || !saved.token.trim()) return undefined;
+      return {
+        anonId: saved.anonId.trim(),
+        userId: saved.userId.trim(),
+        token: saved.token.trim(),
+        source: saved.source === 'template' ? 'template' : 'manual',
+        updatedAt: typeof saved.updatedAt === 'number' && Number.isFinite(saved.updatedAt) ? saved.updatedAt : Date.now(),
+      };
+    });
+  }
+
+  async saveAmbossCredential(profileId: string, credential: AnkiAmbossCredential): Promise<void> {
+    if (!profileId) throw new Error('الملف غير متاح.');
+    await this.run(['settings'], 'readwrite', async tx => {
+      this.put(tx, 'settings', [profileId, 'amboss-credential'], credential);
+    }, 'strict');
+  }
+
+  async clearAmbossCredential(profileId: string): Promise<void> {
+    if (!profileId) return;
+    await this.run(['settings'], 'readwrite', async tx => {
+      tx.objectStore('settings').delete([profileId, 'amboss-credential']);
+      tx.objectStore('settings').delete([profileId, 'amboss-def-cache']);
+    }, 'strict');
+  }
+
+  async getAmbossDefinitionCache(profileId: string): Promise<AmbossDefinitionCacheMap> {
+    if (!profileId) return {};
+    return this.run(['settings'], 'readonly', async tx => {
+      const saved = await this.get<AmbossDefinitionCacheMap>(tx, 'settings', [profileId, 'amboss-def-cache']);
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return {};
+      return pruneAmbossDefinitionCacheEntries(saved, AMBOSS_DEF_CACHE_MAX_ENTRIES);
+    });
+  }
+
+  async saveAmbossDefinitionCache(profileId: string, entries: AmbossDefinitionCacheMap): Promise<void> {
+    if (!profileId) throw new Error('الملف غير متاح.');
+    const bounded = pruneAmbossDefinitionCacheEntries(entries, AMBOSS_DEF_CACHE_MAX_ENTRIES);
+    await this.run(['settings'], 'readwrite', async tx => {
+      this.put(tx, 'settings', [profileId, 'amboss-def-cache'], bounded);
+    }, 'default');
+  }
+
+  async clearAmbossDefinitionCache(profileId: string): Promise<void> {
+    if (!profileId) return;
+    await this.run(['settings'], 'readwrite', async tx => {
+      tx.objectStore('settings').delete([profileId, 'amboss-def-cache']);
+    }, 'strict');
+  }
+
+  async readModels(profileId: string): Promise<PcModel[]> {
+    if (!profileId) return [];
+    return this.run(['models'], 'readonly', async tx =>
+      (await this.entries<PcModel>(tx, 'models', profileId)).map(row => row.value),
+    );
   }
 
   async profiles() {

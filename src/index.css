@@ -797,6 +797,32 @@ html[data-theme='dark'] .anki-primary-canvas {
   border: 1px solid rgba(28, 25, 23, 0.08);
 }
 
+.anki-amboss-eyebrow {
+  color: #0b8a91;
+}
+
+.anki-amboss-lib-link {
+  background-color: rgba(15, 202, 212, 0.14);
+  color: #0a6e75;
+}
+
+.anki-amboss-lib-link:hover {
+  background-color: rgba(15, 202, 212, 0.24);
+}
+
+html[data-theme='dark'] .anki-amboss-eyebrow {
+  color: #46dce4;
+}
+
+html[data-theme='dark'] .anki-amboss-lib-link {
+  background-color: rgba(15, 202, 212, 0.18);
+  color: #7eeef4;
+}
+
+html[data-theme='dark'] .anki-amboss-lib-link:hover {
+  background-color: rgba(15, 202, 212, 0.28);
+}
+
 html[data-theme='dark'] .anki-side-panel {
   background-color: #23201C;
   border-color: rgba(243, 239, 233, 0.09);

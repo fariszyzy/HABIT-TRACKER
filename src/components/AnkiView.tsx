@@ -1,13 +1,14 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, ExternalLink, Flag, Link2, Plus, Search, Settings, SkipForward, SlidersHorizontal, SquarePen, Undo2, X } from 'lucide-react';
 import type { useAnkiStore } from '../hooks/useAnkiStore';
+import { isAmbossTermSavedInHtml, selectAmbossSaveTargetField } from '../lib/ankiAmboss';
 import { formatLastSyncedArabic, stripAnkiHtml } from '../lib/ankiCloze';
 import { ANKI_FLAGS, getAnkiFlagMeta, type AnkiEase, type AnkiFlag, type AnkiReviewCard, type ReviewHorizon } from '../types/anki';
 import type { LectureTopic } from '../types/smle';
 import { AnkiAddNoteModal } from './AnkiAddNoteModal';
 import { AnkiCardEditor } from './AnkiCardEditor';
 import { AnkiDeckPicker } from './AnkiDeckPicker';
-import { AnkiRichCard } from './AnkiRichCard';
+import { AnkiRichCard, type AnkiAmbossFrameConfig } from './AnkiRichCard';
 import {
   AnkiSettingsView,
   ConflictResolver,
@@ -32,6 +33,10 @@ const isEmbeddedIframe = () => {
   try { return window.self !== window.top; }
   catch { return true; }
 };
+
+const isAmbossPopoverPinnedInDom = () =>
+  typeof document !== 'undefined' &&
+  Boolean(document.querySelector('[data-testid="anki-amboss-popover"][data-amboss-pinned="true"]'));
 
 const isEditableTarget = (target: EventTarget | null) => {
   if (typeof document !== 'undefined' && document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return true;
@@ -156,7 +161,7 @@ export function formatDryRunRatingToast(rating: AnkiEase): string {
 
 function ReviewStage({
   card, store, lectures, run, skip, dark, shortcutsDisabled, onNotify, onEditingChange,
-  revealed, revealedClozeIndices, onReveal, onRevealedClozeIndicesChange, onFlagPopoverOpenChange, onLecturePopoverOpenChange,
+  revealed, revealedClozeIndices, onReveal, onRevealedClozeIndicesChange, onFlagPopoverOpenChange, onLecturePopoverOpenChange, onAmbossPopoverOpenChange,
 }: {
   card: AnkiReviewCard;
   store: Store;
@@ -173,13 +178,60 @@ function ReviewStage({
   onRevealedClozeIndicesChange: (next: Set<number>) => void;
   onFlagPopoverOpenChange?: (open: boolean) => void;
   onLecturePopoverOpenChange?: (open: boolean) => void;
+  onAmbossPopoverOpenChange?: (open: boolean) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [richReady, setRichReady] = useState(false);
   const [saving, setSaving] = useState(false);
   const [lecturePopoverOpen, setLecturePopoverOpen] = useState(false);
   const [flagPopoverOpen, setFlagPopoverOpen] = useState(false);
+  const [ambossPopoverOpen, setAmbossPopoverOpen] = useState(false);
   const [lectureSearch, setLectureSearch] = useState('');
+  const ambossSaveTargetField = useMemo(() => {
+    const editableNames = (card.editFields ?? []).map(field => field.name);
+    if (!editableNames.length) return null;
+    const pseudoFields = Object.fromEntries(
+      (card.editFields ?? []).map((field, index) => [field.name, { value: field.value, order: index }]),
+    );
+    return selectAmbossSaveTargetField(
+      { modelName: '', fields: pseudoFields },
+      editableNames,
+      card.rich?.mode,
+    );
+  }, [card.editFields, card.rich?.mode]);
+
+  const checkAmbossTermSaved = useCallback((pgId: string) => {
+    const values: string[] = [];
+    if (card.rich?.fields) values.push(...Object.values(card.rich.fields));
+    if (card.editFields) values.push(...card.editFields.map(field => field.value));
+    return values.some(val => isAmbossTermSavedInHtml(val, pgId));
+  }, [card.rich?.fields, card.editFields]);
+
+  const handleSaveAmbossToCard = useCallback((definition: Parameters<typeof store.saveAmbossDefinitionToCard>[1]) => (
+    store.saveAmbossDefinitionToCard(card.noteId, definition)
+  ), [store.saveAmbossDefinitionToCard, card.noteId]);
+
+  const ambossOverlayBlocked = Boolean(editing || flagPopoverOpen || lecturePopoverOpen || shortcutsDisabled);
+
+  const ambossConfig: AnkiAmbossFrameConfig | undefined =
+    store.profileId && store.ambossSettings
+      ? {
+        profileId: store.profileId,
+        cardId: card.cardId,
+        noteId: card.noteId,
+        saveTargetField: ambossSaveTargetField,
+        isTermSaved: checkAmbossTermSaved,
+        onSaveToCard: handleSaveAmbossToCard,
+        onDefinitionCached: store.scheduleAmbossDefinitionCachePersist,
+        settings: store.ambossSettings,
+        credential: store.ambossCredential,
+        dryRun: store.dryRunMode,
+        previewMode: store.previewMode,
+        online: store.online,
+        overlayBlocked: ambossOverlayBlocked,
+        onStatusChange: store.reportAmbossStatus,
+      }
+      : undefined;
   const lecturePopoverRef = useRef<HTMLDivElement>(null);
   const flagPopoverRef = useRef<HTMLDivElement>(null);
   const flagBtnRef = useRef<HTMLButtonElement>(null);
@@ -306,8 +358,9 @@ function ReviewStage({
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
-      if (editing || shortcutsDisabled || flagPopoverOpen || lecturePopoverOpen) return;
+      if (editing || shortcutsDisabled || flagPopoverOpen || lecturePopoverOpen || ambossPopoverOpen || isAmbossPopoverPinnedInDom()) return;
       const key = event.key.toLowerCase();
+      if (event.shiftKey && (key === 'f' || key === 'd')) return;
       if (event.key === ' ' && available && !revealed) {
         const tag = event.target instanceof Element ? event.target.tagName.toLowerCase() : '';
         if (tag === 'button' || tag === 'a' || tag === 'summary') return;
@@ -316,7 +369,7 @@ function ReviewStage({
       } else if (/^[1-4]$/.test(event.key) && revealed && available) {
         event.preventDefault();
         rate(Number(event.key) as AnkiEase);
-      } else if (key === 'f') {
+      } else if (key === 'f' && !event.shiftKey) {
         event.preventDefault();
         setLecturePopoverOpen(false);
         setFlagPopoverOpen(true);
@@ -592,6 +645,11 @@ function ReviewStage({
                 headerShownInTopBar={Boolean(plainIoHeader)}
                 revealedClozeIndices={revealedClozeIndices}
                 onRevealedClozeIndicesChange={onRevealedClozeIndicesChange}
+                amboss={ambossConfig}
+                onAmbossPopoverOpenChange={open => {
+                  setAmbossPopoverOpen(open);
+                  onAmbossPopoverOpenChange?.(open);
+                }}
               />
             ) : (
               <div
@@ -730,6 +788,7 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
   const [stageEditing, setStageEditing] = useState(false);
   const [flagPopoverOpen, setFlagPopoverOpen] = useState(false);
   const [lecturePopoverOpen, setLecturePopoverOpen] = useState(false);
+  const [ambossPopoverOpen, setAmbossPopoverOpen] = useState(false);
   const [cardRevealState, setCardRevealState] = useState<{ key: string; revealed: boolean; clozeIndices: Set<number> }>({
     key: '',
     revealed: false,
@@ -773,7 +832,7 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
     if (subTab !== 'review' || !canAddNote) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
-      if (filterOpen || deckPickerOpen || addNoteOpen || stageEditing || flagPopoverOpen || lecturePopoverOpen) return;
+      if (filterOpen || deckPickerOpen || addNoteOpen || stageEditing || flagPopoverOpen || lecturePopoverOpen || ambossPopoverOpen || isAmbossPopoverPinnedInDom()) return;
       if (event.key.toLowerCase() === 'a') {
         event.preventDefault();
         setAddNoteOpen(true);
@@ -781,7 +840,7 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [subTab, canAddNote, filterOpen, deckPickerOpen, addNoteOpen, stageEditing, flagPopoverOpen, lecturePopoverOpen]);
+  }, [subTab, canAddNote, filterOpen, deckPickerOpen, addNoteOpen, stageEditing, flagPopoverOpen, lecturePopoverOpen, ambossPopoverOpen]);
   useEffect(() => {
     if (!filterOpen) return;
     const onPointerDown = (event: MouseEvent) => {
@@ -876,7 +935,7 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
     if (subTab !== 'review') return;
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
-      if (filterOpen || deckPickerOpen || addNoteOpen || stageEditing || flagPopoverOpen || lecturePopoverOpen) return;
+      if (filterOpen || deckPickerOpen || addNoteOpen || stageEditing || flagPopoverOpen || lecturePopoverOpen || ambossPopoverOpen || isAmbossPopoverPinnedInDom()) return;
       if (event.key.toLowerCase() === 'z' && canUndo) {
         event.preventDefault();
         handleSmartUndo();
@@ -884,7 +943,7 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [subTab, filterOpen, deckPickerOpen, addNoteOpen, stageEditing, flagPopoverOpen, lecturePopoverOpen, canUndo, handleSmartUndo]);
+  }, [subTab, filterOpen, deckPickerOpen, addNoteOpen, stageEditing, flagPopoverOpen, lecturePopoverOpen, ambossPopoverOpen, canUndo, handleSmartUndo]);
   const previewConflictRow = store.previewMode && previewConflictId
     ? store.profileQueue.find(row => row.event.id === previewConflictId && row.status === 'conflict')
     : undefined;
@@ -1245,6 +1304,7 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
             onEditingChange={setStageEditing}
             onFlagPopoverOpenChange={setFlagPopoverOpen}
             onLecturePopoverOpenChange={setLecturePopoverOpen}
+            onAmbossPopoverOpenChange={setAmbossPopoverOpen}
             revealed={isCardRevealed}
             revealedClozeIndices={partialClozeIndices}
             onReveal={() => setCardRevealState({ key: activeCardKey, revealed: true, clozeIndices: new Set() })}

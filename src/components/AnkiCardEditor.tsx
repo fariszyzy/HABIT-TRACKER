@@ -59,8 +59,13 @@ export interface AnkiCardEditorProps {
  * Resolves Escape key precedence inside AnkiCardEditor when AnkiImageLightbox may be open.
  * Explicit guard prevents Escape from bubbling/falling through to editor dismissal while zoomed.
  */
-export function resolveEditorEscapeAction(lightboxOpen: boolean, isBusy: boolean): 'close-lightbox' | 'close-editor' | 'ignore' {
+export function resolveEditorEscapeAction(
+  lightboxOpen: boolean,
+  isBusy: boolean,
+  ambossPopoverOpen = false,
+): 'close-lightbox' | 'close-editor' | 'ignore' {
   if (lightboxOpen) return 'close-lightbox';
+  if (ambossPopoverOpen) return 'ignore';
   if (isBusy) return 'ignore';
   return 'close-editor';
 }
@@ -127,7 +132,11 @@ export function AnkiCardEditor({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      const action = resolveEditorEscapeAction(lightboxOpenRef.current, isBusyRef.current);
+      const action = resolveEditorEscapeAction(
+        lightboxOpenRef.current,
+        isBusyRef.current,
+        Boolean(document.querySelector('[data-testid="anki-amboss-popover"]')),
+      );
       if (action === 'close-lightbox') {
         event.preventDefault();
         event.stopPropagation();

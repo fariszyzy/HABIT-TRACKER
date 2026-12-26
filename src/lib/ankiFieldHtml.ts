@@ -23,7 +23,7 @@ const IMG_TAG_RE = /<img\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi;
 const SRC_ATTR_RE = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
 const STAGED_MEDIA_SRC_RE = /^ht_[0-9a-f]{64}\.(?:png|jpg|webp|gif)$/i;
 const IMAGE_FIELD_NAME_RE = /^(?:picture|image|photo|diagram|illustration|img)$/i;
-const DANGEROUS_HTML_RE = /<(?:script|iframe|object|embed|template|noscript)\b|\bon(?:error|load|click|mouse\w+|focus|blur|key\w+)\s*=|javascript:|data\s*:\s*(?!image\/)|\{\{(?:c\d+::)?(?:image-occlusion|occlusion):/i;
+const DANGEROUS_HTML_RE = /<(?:script|iframe|object|embed|template|noscript)\b|\bon(?:error|load|click|mouse\w+|focus|blur|key\w+)\s*=|javascript:|\b(?:href|src|xlink:href|action|formaction|poster|data|background|srcset)\s*=\s*(?:"\s*data\s*:\s*(?!image\/)|'\s*data\s*:\s*(?!image\/)|data\s*:\s*(?!image\/))|url\s*\(\s*(?:"\s*data\s*:\s*(?!image\/)|'\s*data\s*:\s*(?!image\/)|data\s*:\s*(?!image\/))|\{\{(?:c\d+::)?(?:image-occlusion|occlusion):/i;
 export const BLOB_SRC_RE = /\bsrc\s*=\s*(?:"\s*blob:|'\s*blob:|blob:)/i;
 const TRAILING_BR_RE = /(?:<br\s*\/?>\s*)$/i;
 const LEADING_BR_RE = /^(?:\s*<br\s*\/?>)+/i;

@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_ANKI_CONFIG, normalizeAnkiFlag, type AnkiBridgeConfig, type AnkiEase, type AnkiFlag, type AnkiReviewCard, type AnkiSyncSnapshot, type LocalMedia,
-  type NoteEditEvent, type QueuedEvent } from '../types/anki';
+import {
+  DEFAULT_ANKI_AMBOSS_SETTINGS, DEFAULT_ANKI_CONFIG, normalizeAnkiFlag,
+  type AmbossConnectionStatus, type AmbossDefinition, type AmbossMeta, type AnkiAmbossCredential, type AnkiAmbossSettings,
+  type AnkiBridgeConfig, type AnkiEase, type AnkiFlag, type AnkiReviewCard, type AnkiSyncSnapshot, type LocalMedia,
+  type NoteEditEvent, type QueuedEvent,
+} from '../types/anki';
 import { toLocalDateKey } from '../utils/habitEngine';
 import { inferSpecialtyFromDeck, validateAnkiBridgeUrl } from '../lib/ankiCloze';
 import { downloadAnkiSnapshot, triggerBridgeDriveIngest, type BridgeDecks } from '../lib/ankiConnect';
@@ -18,6 +22,20 @@ import { downloadExport, emergencyExport } from '../lib/ankiExport';
 import { cacheSnapshotMedia, mediaRef, ownMediaName } from '../lib/ankiMedia';
 import { synchronize } from '../lib/ankiSync';
 import { maxDuration, previewRatingIntervals, provisionalReview } from '../lib/ankiSchedule';
+import {
+  appendAmbossDefinitionToFieldHtml,
+  extractAmbossCredentialFromModels,
+  isAmbossTermSavedInNote,
+  parseAmbossSnippet,
+  selectAmbossSaveTargetField,
+} from '../lib/ankiAmboss';
+import {
+  clearAmbossCache,
+  exportAmbossDefinitionCache,
+  getAmbossDefinitionCacheCount,
+  hydrateAmbossDefinitionCache,
+} from '../lib/ankiAmbossClient';
+import { cardContent } from '../lib/ankiRender';
 import {
   applyDryRunAnswer,
   applyDryRunPreference,
@@ -97,6 +115,15 @@ export function useAnkiStore() {
   const [previewNotice, setPreviewNotice] = useState<string>();
   const [dryRunState, setDryRunState] = useState<DryRunState>();
   const [dryRunNotice, setDryRunNotice] = useState<string>();
+  const [ambossSettings, setAmbossSettings] = useState<AnkiAmbossSettings>(DEFAULT_ANKI_AMBOSS_SETTINGS);
+  const [ambossCredential, setAmbossCredential] = useState<AnkiAmbossCredential | undefined>(undefined);
+  const [ambossHasTemplateSnippet, setAmbossHasTemplateSnippet] = useState(false);
+  const [ambossHasManualSnippet, setAmbossHasManualSnippet] = useState(false);
+  const [ambossStatus, setAmbossStatus] = useState<AmbossConnectionStatus>('disabled');
+  const [ambossCacheCount, setAmbossCacheCount] = useState(0);
+  const ambossGenRef = useRef(0);
+  const ambossSaveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const prevAmbossProfileRef = useRef<string | undefined>(undefined);
   const previewFactory = useRef<typeof import('../lib/ankiPreview') | undefined>(undefined);
   const previewMode = Boolean(previewState);
   const dryRunMode = Boolean(dryRunState);
@@ -254,10 +281,25 @@ export function useAnkiStore() {
     await refresh(db);
   }, [db, refresh, broadcastChanged]);
 
+  const cancelAmbossCachePersist = useCallback(() => {
+    if (ambossSaveTimerRef.current !== undefined) {
+      clearTimeout(ambossSaveTimerRef.current);
+      ambossSaveTimerRef.current = undefined;
+    }
+  }, []);
+
+  useEffect(() => cancelAmbossCachePersist, [cancelAmbossCachePersist]);
+
   const enterPreviewMode = useCallback(async () => {
     const mod = previewFactory.current ?? await import('../lib/ankiPreview');
     previewFactory.current = mod;
     bridgeGenRef.current++;
+    ambossGenRef.current++;
+    cancelAmbossCachePersist();
+    clearAmbossCache();
+    setAmbossCredential(undefined);
+    setAmbossCacheCount(0);
+    setAmbossStatus('disabled');
     dryRunModeRef.current = false;
     setDryRunState(undefined);
     setDryRunNotice(undefined);
@@ -265,30 +307,37 @@ export function useAnkiStore() {
     setError(null);
     previewModeRef.current = true;
     setPreviewState(mod.createPreviewState());
-  }, []);
+  }, [cancelAmbossCachePersist]);
 
   const exitPreviewMode = useCallback(() => {
     previewModeRef.current = false;
+    ambossGenRef.current++;
+    cancelAmbossCachePersist();
+    clearAmbossCache();
+    setAmbossCacheCount(0);
     setPreviewState(undefined);
     setPreviewNotice(undefined);
     setError(null);
-  }, []);
+  }, [cancelAmbossCachePersist]);
 
   const enterDryRunMode = useCallback(() => {
     if (previewModeRef.current || !profileRef.current) return;
     bridgeGenRef.current++;
+    cancelAmbossCachePersist();
+    // Dry-Run keeps already-loaded AMBOSS credential and warm cache read-only in memory.
     setDryRunNotice(undefined);
     setError(null);
     dryRunModeRef.current = true;
     setDryRunState(createDryRunState(profileRef.current, config));
-  }, [config]);
+  }, [config, cancelAmbossCachePersist]);
 
   const exitDryRunMode = useCallback(() => {
     dryRunModeRef.current = false;
+    cancelAmbossCachePersist();
     setDryRunState(undefined);
     setDryRunNotice(undefined);
     setError(null);
-  }, []);
+  }, [cancelAmbossCachePersist]);
 
   const clearDryRunNotice = useCallback(() => {
     setDryRunNotice(undefined);
@@ -359,6 +408,285 @@ export function useAnkiStore() {
   const profileId = activeProfile?.meta?.profileId;
   const collectionId = activeProfile?.meta?.collectionId;
   const settings = activeProfile?.settings ?? DEFAULT_PROFILE_SETTINGS;
+  const realProfileId = profile?.meta?.profileId;
+
+  useEffect(() => {
+    if (prevAmbossProfileRef.current && prevAmbossProfileRef.current !== realProfileId) {
+      ambossGenRef.current++;
+      cancelAmbossCachePersist();
+      clearAmbossCache(prevAmbossProfileRef.current);
+      setAmbossCacheCount(0);
+    }
+    prevAmbossProfileRef.current = realProfileId;
+  }, [realProfileId, cancelAmbossCachePersist]);
+
+  useEffect(() => {
+    // Hard zero-read invariant: NEVER read stored AMBOSS credentials or cache in UI Preview Mode.
+    // Dry-Run allows read-only credential + warm cache reads with ZERO IndexedDB writes.
+    if (previewMode || !db || !realProfileId) {
+      ambossGenRef.current++;
+      cancelAmbossCachePersist();
+      clearAmbossCache();
+      setAmbossCredential(undefined);
+      setAmbossCacheCount(0);
+      setAmbossStatus('disabled');
+      if (previewMode) {
+        setAmbossHasManualSnippet(false);
+        setAmbossHasTemplateSnippet(false);
+      }
+      return;
+    }
+
+    const gen = ++ambossGenRef.current;
+    let canceled = false;
+
+    void (async () => {
+      const [nextSettings, warmCache] = await Promise.all([
+        db.getAmbossSettings(realProfileId),
+        db.getAmbossDefinitionCache(realProfileId),
+      ]);
+      if (canceled || gen !== ambossGenRef.current || previewModeRef.current) return;
+      hydrateAmbossDefinitionCache(realProfileId, warmCache);
+      setAmbossCacheCount(getAmbossDefinitionCacheCount(realProfileId));
+      setAmbossSettings(nextSettings);
+
+      const [manualCred, models] = await Promise.all([
+        db.getAmbossCredential(realProfileId),
+        nextSettings.enabled ? db.readModels(realProfileId) : Promise.resolve([]),
+      ]);
+      if (canceled || gen !== ambossGenRef.current || previewModeRef.current) return;
+
+      const templateCred = nextSettings.enabled
+        ? extractAmbossCredentialFromModels(models)
+        : (profileRef.current?.meta?.profileId === realProfileId
+          ? extractAmbossCredentialFromModels([...profileRef.current.models.values()])
+          : undefined);
+
+      setAmbossHasManualSnippet(Boolean(manualCred));
+      setAmbossHasTemplateSnippet(Boolean(templateCred));
+
+      if (!nextSettings.enabled) {
+        setAmbossCredential(undefined);
+        setAmbossStatus('disabled');
+        return;
+      }
+
+      const activeCred = manualCred ?? templateCred;
+      setAmbossCredential(prev => (
+        prev && activeCred &&
+        prev.anonId === activeCred.anonId &&
+        prev.userId === activeCred.userId &&
+        prev.token === activeCred.token &&
+        prev.source === activeCred.source
+      ) ? prev : activeCred);
+      setAmbossStatus(activeCred ? 'ready' : 'no_credential');
+    })().catch(() => {
+      if (!canceled && gen === ambossGenRef.current) {
+        setAmbossCredential(undefined);
+        setAmbossStatus('error');
+      }
+    });
+
+    return () => {
+      canceled = true;
+    };
+  }, [db, realProfileId, previewMode, profile?.models, cancelAmbossCachePersist]);
+
+  const scheduleAmbossDefinitionCachePersist = useCallback((targetProfileId: string) => {
+    if (!db || !targetProfileId || previewModeRef.current || dryRunModeRef.current) return;
+    setAmbossCacheCount(getAmbossDefinitionCacheCount(targetProfileId));
+    if (ambossSaveTimerRef.current !== undefined) {
+      clearTimeout(ambossSaveTimerRef.current);
+    }
+    const gen = ambossGenRef.current;
+    ambossSaveTimerRef.current = setTimeout(() => {
+      ambossSaveTimerRef.current = undefined;
+      if (
+        gen !== ambossGenRef.current ||
+        targetProfileId !== profileRef.current?.meta?.profileId ||
+        previewModeRef.current ||
+        dryRunModeRef.current
+      ) {
+        return;
+      }
+      const snapshot = exportAmbossDefinitionCache(targetProfileId);
+      void db.saveAmbossDefinitionCache(targetProfileId, snapshot).catch(() => {});
+    }, 900);
+  }, [db]);
+
+  const updateAmbossSettings = useCallback(async (changes: Partial<AnkiAmbossSettings>) => {
+    if (previewModeRef.current) {
+      notifyPreviewDisabled();
+      return;
+    }
+    if (dryRunModeRef.current) {
+      notifyDryRunBlocked();
+      return;
+    }
+    if (!db || !realProfileId) throw new Error(unavailable);
+    const gen = ++ambossGenRef.current;
+    const saved = await db.saveAmbossSettings(realProfileId, changes);
+    if (gen !== ambossGenRef.current || previewModeRef.current || dryRunModeRef.current) return;
+    setAmbossSettings(saved);
+    if (!saved.enabled) {
+      cancelAmbossCachePersist();
+      setAmbossCredential(undefined);
+      setAmbossStatus('disabled');
+      return;
+    }
+    const [manualCred, models] = await Promise.all([
+      db.getAmbossCredential(realProfileId),
+      db.readModels(realProfileId),
+    ]);
+    if (gen !== ambossGenRef.current || previewModeRef.current || dryRunModeRef.current) return;
+    const templateCred = extractAmbossCredentialFromModels(models);
+    setAmbossHasManualSnippet(Boolean(manualCred));
+    setAmbossHasTemplateSnippet(Boolean(templateCred));
+    const activeCred = manualCred ?? templateCred;
+    setAmbossCredential(activeCred);
+    setAmbossStatus(activeCred ? 'ready' : 'no_credential');
+  }, [db, realProfileId, notifyPreviewDisabled, notifyDryRunBlocked, cancelAmbossCachePersist]);
+
+  const saveManualAmbossSnippet = useCallback(async (raw: string): Promise<{ ok: boolean; reason?: string }> => {
+    if (previewModeRef.current) {
+      notifyPreviewDisabled();
+      return { ok: false, reason: PREVIEW_WRITE_DISABLED_NOTICE };
+    }
+    if (dryRunModeRef.current) {
+      notifyDryRunBlocked();
+      return { ok: false, reason: DRY_RUN_WRITE_BLOCKED_NOTICE };
+    }
+    if (!db || !realProfileId) return { ok: false, reason: unavailable };
+    const parsed = parseAmbossSnippet(raw, 'manual');
+    if (!parsed.ok) return { ok: false, reason: parsed.reason };
+    const gen = ++ambossGenRef.current;
+    cancelAmbossCachePersist();
+    clearAmbossCache(realProfileId);
+    setAmbossCacheCount(0);
+    await db.saveAmbossCredential(realProfileId, parsed.credential);
+    await db.clearAmbossDefinitionCache(realProfileId);
+    cancelAmbossCachePersist();
+    clearAmbossCache(realProfileId);
+    setAmbossCacheCount(0);
+    if (gen !== ambossGenRef.current || previewModeRef.current || dryRunModeRef.current) {
+      return { ok: true };
+    }
+    setAmbossHasManualSnippet(true);
+    if (ambossSettings.enabled) {
+      setAmbossCredential(parsed.credential);
+      setAmbossStatus('ready');
+    }
+    return { ok: true };
+  }, [db, realProfileId, ambossSettings.enabled, notifyPreviewDisabled, notifyDryRunBlocked, cancelAmbossCachePersist]);
+
+  const clearManualAmbossCredential = useCallback(async () => {
+    if (previewModeRef.current) {
+      notifyPreviewDisabled();
+      return;
+    }
+    if (dryRunModeRef.current) {
+      notifyDryRunBlocked();
+      return;
+    }
+    if (!db || !realProfileId) throw new Error(unavailable);
+    const gen = ++ambossGenRef.current;
+    cancelAmbossCachePersist();
+    clearAmbossCache(realProfileId);
+    setAmbossCacheCount(0);
+    await db.clearAmbossCredential(realProfileId);
+    cancelAmbossCachePersist();
+    clearAmbossCache(realProfileId);
+    setAmbossCacheCount(0);
+    if (gen !== ambossGenRef.current || previewModeRef.current || dryRunModeRef.current) return;
+    setAmbossHasManualSnippet(false);
+    if (!ambossSettings.enabled) {
+      setAmbossCredential(undefined);
+      setAmbossStatus('disabled');
+      return;
+    }
+    const models = await db.readModels(realProfileId);
+    if (gen !== ambossGenRef.current || previewModeRef.current || dryRunModeRef.current) return;
+    const templateCred = extractAmbossCredentialFromModels(models);
+    setAmbossHasTemplateSnippet(Boolean(templateCred));
+    setAmbossCredential(templateCred);
+    setAmbossStatus(templateCred ? 'ready' : 'no_credential');
+  }, [db, realProfileId, ambossSettings.enabled, notifyPreviewDisabled, notifyDryRunBlocked, cancelAmbossCachePersist]);
+
+  const clearAmbossDefinitionCache = useCallback(async () => {
+    if (previewModeRef.current) {
+      notifyPreviewDisabled();
+      return;
+    }
+    if (dryRunModeRef.current) {
+      notifyDryRunBlocked();
+      return;
+    }
+    if (!db || !realProfileId) throw new Error(unavailable);
+    ambossGenRef.current++;
+    cancelAmbossCachePersist();
+    clearAmbossCache(realProfileId);
+    setAmbossCacheCount(0);
+    await db.clearAmbossDefinitionCache(realProfileId);
+    cancelAmbossCachePersist();
+    clearAmbossCache(realProfileId);
+    setAmbossCacheCount(0);
+  }, [db, realProfileId, notifyPreviewDisabled, notifyDryRunBlocked, cancelAmbossCachePersist]);
+
+  const retryAmbossConnection = useCallback(async () => {
+    if (previewModeRef.current) {
+      notifyPreviewDisabled();
+      return;
+    }
+    if (!db || !realProfileId) return;
+    const [manualCred, models] = await Promise.all([
+      db.getAmbossCredential(realProfileId),
+      db.readModels(realProfileId),
+    ]);
+    if (previewModeRef.current) return;
+    const templateCred = extractAmbossCredentialFromModels(models);
+    setAmbossHasManualSnippet(Boolean(manualCred));
+    setAmbossHasTemplateSnippet(Boolean(templateCred));
+    const activeCred = manualCred ?? templateCred;
+    setAmbossCredential(activeCred);
+    if (!ambossSettings.enabled) {
+      setAmbossStatus('disabled');
+      return;
+    }
+    if (!navigator.onLine) {
+      setAmbossStatus('offline');
+      return;
+    }
+    setAmbossStatus(activeCred ? 'ready' : 'no_credential');
+  }, [db, realProfileId, ambossSettings.enabled, notifyPreviewDisabled]);
+
+  const reportAmbossStatus = useCallback((nextStatus: AmbossConnectionStatus) => {
+    if (previewModeRef.current) return;
+    setAmbossStatus(current => current === nextStatus ? current : nextStatus);
+  }, []);
+
+  const ambossMeta: AmbossMeta = useMemo(() => {
+    if (previewMode) {
+      return {
+        hasTemplateSnippet: false,
+        hasManualSnippet: false,
+        activeSource: null,
+        status: 'disabled',
+        cachedDefinitionsCount: 0,
+      };
+    }
+    const activeSource = ambossHasManualSnippet
+      ? 'manual'
+      : ambossHasTemplateSnippet
+        ? 'template'
+        : null;
+    return {
+      hasTemplateSnippet: ambossHasTemplateSnippet,
+      hasManualSnippet: ambossHasManualSnippet,
+      activeSource,
+      status: !ambossSettings.enabled ? 'disabled' : (!online && ambossStatus !== 'auth_expired' ? 'offline' : ambossStatus),
+      cachedDefinitionsCount: ambossCacheCount,
+    };
+  }, [previewMode, ambossHasManualSnippet, ambossHasTemplateSnippet, ambossSettings.enabled, ambossStatus, online, ambossCacheCount]);
 
   async function download(selection: ProfileSettings = settings, session = bridge.current, includeMedia = true) {
     if (!session || !db) throw new Error('اربط جسر الحاسوب لتنزيل البطاقات.');
@@ -970,6 +1298,85 @@ export function useAnkiStore() {
     return update(local => local.resolveConflict(row, replacement));
   };
 
+  const saveAmbossDefinitionToCard = useCallback(async (
+    noteId: number,
+    definition: AmbossDefinition,
+  ): Promise<{ ok: boolean; fieldName?: string; alreadySaved?: boolean; reason?: string }> => {
+    if (previewModeRef.current) {
+      notifyPreviewDisabled();
+      return { ok: false, reason: PREVIEW_WRITE_DISABLED_NOTICE };
+    }
+    if (dryRunModeRef.current) {
+      notifyDryRunBlocked();
+      return { ok: false, reason: DRY_RUN_WRITE_BLOCKED_NOTICE };
+    }
+    const currentProfile = profileRef.current;
+    if (!db || !currentProfile?.meta?.profileId) {
+      return { ok: false, reason: unavailable };
+    }
+    const note = currentProfile.notes.get(noteId);
+    if (!note) {
+      return { ok: false, reason: 'الملاحظة غير متاحة.' };
+    }
+    const old = currentProfile.edits.get(noteId);
+    const activeOld = old?.baseRevision.note === note.mod ? old : undefined;
+    if (isAmbossTermSavedInNote(note, definition.eid, activeOld)) {
+      return { ok: true, alreadySaved: true };
+    }
+    const sampleCard = currentProfile.cards.find(item => item.note === noteId);
+    const model = currentProfile.models.get(note.modelName);
+    const parsed = sampleCard ? cardContent(sampleCard, note, model, activeOld) : undefined;
+    const editableNames = (parsed?.editFields ?? []).map(field => field.name);
+    const targetField = selectAmbossSaveTargetField(note, editableNames, parsed?.rich?.mode);
+    if (!targetField) {
+      return { ok: false, reason: 'لا يوجد حقل قابل للتعديل' };
+    }
+
+    const currentRaw = activeOld?.fields[targetField] ?? note.fields[targetField]?.value ?? '';
+    const nextHtml = appendAmbossDefinitionToFieldHtml(currentRaw, definition);
+    if (nextHtml === currentRaw) {
+      return { ok: true, alreadySaved: true, fieldName: targetField };
+    }
+    if (!isSafeComposedFieldEdit(currentRaw, nextHtml)) {
+      return { ok: false, reason: 'تعذّر حفظ الشرح بأمان في هذا الحقل.' };
+    }
+
+    const fields: Record<string, string> = Object.create(null);
+    if (activeOld) {
+      for (const [name, value] of Object.entries(activeOld.fields)) {
+        if (Object.hasOwn(note.fields, name) && value !== note.fields[name].value) {
+          fields[name] = value;
+        }
+      }
+    }
+    fields[targetField] = nextHtml;
+
+    const preservedRefs = (activeOld ? activeOld.media_refs : []).filter(ref =>
+      Object.values(fields).some(content => content.includes(ref.name)),
+    );
+    const activeCollectionId = currentProfile.meta.collectionId;
+    const event: NoteEditEvent = {
+      id: operationId(),
+      kind: 'note-edit',
+      profileId: currentProfile.meta.profileId,
+      createdAt: new Date().toISOString(),
+      noteId,
+      baseRevision: { note: note.mod },
+      fields,
+      media_refs: preservedRefs,
+      ...(activeCollectionId ? {
+        collectionId: activeCollectionId,
+        baseFields: Object.fromEntries(Object.keys(fields).map(name => [
+          name,
+          activeOld?.fields[name] ?? note.fields[name]?.value ?? '',
+        ])),
+      } : {}),
+    };
+    void navigator.storage?.persist?.().catch(() => {});
+    await update(local => local.recordEdit(event, activeOld?.id ?? null, []));
+    return { ok: true, fieldName: targetField };
+  }, [db, notifyPreviewDisabled, notifyDryRunBlocked, update]);
+
   const readCardMedia = useCallback((name: string) => {
     if (previewState) return Promise.resolve(previewState.media.get(name));
     return profileId && db ? db.cardMedia(profileId, name) : Promise.resolve(undefined);
@@ -1057,6 +1464,17 @@ export function useAnkiStore() {
     syncWithAnkiDesktop, syncChanges, collectionId,
     previewMode, previewNotice, enterPreviewMode, exitPreviewMode, triggerPreviewConflict,
     dryRunMode: dryRunMatchesProfile, dryRunNotice: dryRunMatchesProfile ? dryRunNotice : undefined, enterDryRunMode, exitDryRunMode, clearDryRunNotice,
+    ambossSettings: previewMode ? DEFAULT_ANKI_AMBOSS_SETTINGS : ambossSettings,
+    ambossCredential: previewMode ? undefined : ambossCredential,
+    ambossMeta,
+    updateAmbossSettings,
+    saveManualAmbossSnippet,
+    clearManualAmbossCredential,
+    clearAmbossDefinitionCache,
+    retryAmbossConnection,
+    scheduleAmbossDefinitionCachePersist,
+    saveAmbossDefinitionToCard,
+    reportAmbossStatus,
     getRatingIntervals,
     updateConfig: (changes: Partial<AnkiBridgeConfig>) => previewMode
       ? updatePreviewProfile(state => ({ ...state, config: { ...state.config, ...changes } }))

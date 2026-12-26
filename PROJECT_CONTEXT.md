@@ -24,6 +24,7 @@
 - Anki: `AnkiCardEditor` exposes editable note fields, collapses empty auxiliary fields, and preserves full-resolution attachments.
 - Anki: Per-field Arabic attach controls accept drag/drop and `Ctrl+V`. Live thumbnails open `AnkiImageLightbox` for zoom.
 - Anki: `AnkiSettingsView` handles profiles, deck scope, sync status, and connection controls.
+- Anki: Controlled AMBOSS hover/tap pop-ups with instant prefetch, local LRU cache, optional front-side toggle, and safe append-only Save-to-Card.
 
 ## Verified Codebase Map
 
@@ -46,6 +47,7 @@
 | `src/components/AnkiRichCard.tsx` | Rich card rendering, media, and interactive review content. |
 | `src/components/AnkiCardEditor.tsx` | Note-field editing and attachment previews. |
 | `src/components/AnkiImageLightbox.tsx` | Enlarged image viewing and zoom. |
+| `src/components/AnkiAmbossPopover.tsx` | Controlled AMBOSS term definition pop-up and Save-to-Card UI. |
 | `src/components/AnkiIoViewer.tsx` | Image Occlusion review. |
 | `src/components/AnkiIoEditor.tsx` | Image Occlusion mask editing. |
 | `src/components/AnkiAddNoteModal.tsx` | New Anki note creation. |
@@ -78,6 +80,8 @@
 | `src/lib/ankiPreview.ts` | In-memory UI Preview fixtures. |
 | `src/lib/ankiDeckTree.ts` | Deck hierarchy, search, and selection helpers. |
 | `src/lib/ankiExport.ts` | Emergency pending-event export. |
+| `src/lib/ankiAmboss.ts` | AMBOSS term parsing, HTML helpers, and safe append-only save logic. |
+| `src/lib/ankiAmbossClient.ts` | AMBOSS API client, prefetching, and local LRU definition cache. |
 | `src/lib/pwaUpdate.ts` | Service worker update checks and shell refresh. |
 | `src/utils/habitEngine.ts` | Calendar math, cadence, logs, streaks, and analytics. |
 | `src/utils/habitIcons.tsx` | Habit icon catalog and resolution. |
@@ -102,6 +106,7 @@
 ## Critical Invariants ("Do Not Break" Guardrails)
 
 - Dry-Run (وضع التجربة) and UI Preview Mode must make zero writes to IndexedDB, the Bridge, or Drive.
+- AMBOSS guardrails: keep `CardFrame` sandbox/CSP untouched, prevent Cloze spoilers and skip `.ht-amboss-saved`, keep Dry-Run read-only with zero writes, make zero external calls in UI Preview, and exclude credential & cache from exports/Drive/Bridge.
 - Preserve full-resolution attachments. Keep the compression toggle removed, validate PNG/GIF magic bytes, and use `ht_<sha256>.<ext>` refs.
 - Persist stable media refs. Keep `blob:` URLs in the display layer and preserve original `<img src="...">`, `{{c1::...}}`, `[sound:...]`, and safe inline HTML through Cloze edits.
 - Protect structural fields from raw text overwrite: `Occlusion`, `I0`, `One by one`, `ankihub_id`, and MCQ/Match/Word Audio fields.

@@ -1,12 +1,79 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Volume2, X } from 'lucide-react';
-import type { RichAnkiCard } from '../types/anki';
+import type {
+  AmbossConnectionStatus,
+  AmbossDefinition,
+  AmbossRecognizedPhrase,
+  AnkiAmbossCredential,
+  AnkiAmbossSettings,
+  RichAnkiCard,
+} from '../types/anki';
+import {
+  type AmbossClearReason,
+  applyAmbossHighlights,
+  clearAmbossHighlights,
+  computeNextAmbossMarkerIndex,
+  extractVisibleCardText,
+  isAmbossReviewShortcutKey,
+  shouldDismissAmbossForClearReason,
+  updateAmbossMarkerStyle,
+} from '../lib/ankiAmboss';
+import {
+  fetchAmbossDefinition,
+  getCachedAmbossDefinition,
+  prefetchAmbossDefinitions,
+  recognizeAmbossPhrases,
+} from '../lib/ankiAmbossClient';
 import { parseAnkiCloze, stripAnkiHtml } from '../lib/ankiCloze';
 import { formatEditedClozeFragment } from '../lib/ankiFieldHtml';
 import { ankiTemplate, createAnkiFrame, escapeAnkiMarkup } from '../lib/ankiFrame';
 import { mediaNames } from '../lib/ankiMedia';
+import { AnkiAmbossPopover, type AmbossAnchorRect } from './AnkiAmbossPopover';
 import { AnkiIoViewer } from './AnkiIoViewer';
 import { AnkiImageLightbox, type LightboxImage } from './AnkiImageLightbox';
+
+export interface AnkiAmbossFrameConfig {
+  profileId: string;
+  cardId: number;
+  noteId?: number;
+  saveTargetField?: string | null;
+  isTermSaved?: (pgId: string) => boolean;
+  onSaveToCard?: (definition: AmbossDefinition) => Promise<{ ok: boolean; fieldName?: string; alreadySaved?: boolean; reason?: string }>;
+  onDefinitionCached?: (profileId: string, definition: AmbossDefinition) => void;
+  settings: AnkiAmbossSettings;
+  credential: AnkiAmbossCredential | undefined;
+  dryRun: boolean;
+  previewMode: boolean;
+  online: boolean;
+  overlayBlocked?: boolean;
+  onStatusChange?: (status: AmbossConnectionStatus) => void;
+}
+
+interface AmbossSelectionPayload {
+  phrase: AmbossRecognizedPhrase;
+  anchorRect: AmbossAnchorRect;
+  markerEl?: HTMLElement;
+  mode: 'hover' | 'click' | 'keyboard';
+  restoreFocus: () => void;
+}
+
+const AMBOSS_HOVER_OPEN_DELAY_MS = 150;
+const AMBOSS_HOVER_CLOSE_GRACE_MS = 220;
+
+function isEditableFrameTarget(target: EventTarget | null): boolean {
+  if (!target || typeof (target as Element).tagName !== 'string') return false;
+  const el = target as HTMLElement;
+  const tag = el.tagName.toLowerCase();
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable;
+}
+
+function getOrderedAmbossFrameIds(map: Map<string, HTMLIFrameElement>): string[] {
+  return [...map.keys()].sort((a, b) => {
+    const rank = (id: string) => (id === 'main' ? 0 : id === 'side' ? 1 : 2);
+    const diff = rank(a) - rank(b);
+    return diff !== 0 ? diff : a.localeCompare(b);
+  });
+}
 
 const ImageLightboxContext = createContext<((image: LightboxImage) => void) | null>(null);
 
@@ -476,25 +543,238 @@ interface ClozeHitbox {
 
 function CardFrame({
   markup, css, dark, media, covered, revealedIndices, hideMasks, requireImage, onReady, onMeasured, onToggleCloze,
+  frameId = 'main', isQuestionSide = false, amboss, onAmbossSelect, onAmbossHoverLeave, onAmbossDismiss,
+  onAmbossOutsideClick, onAmbossEscape, onAmbossCycle, registerFrame,
 }: {
   markup: string; css: string; dark: boolean; media: ReadMedia;
   covered: number; revealedIndices?: ReadonlySet<number>; hideMasks: boolean; requireImage: boolean;
   onReady: (ready: boolean) => void;
   onMeasured?: () => void;
   onToggleCloze?: (index: number) => void;
+  frameId?: string;
+  isQuestionSide?: boolean;
+  amboss?: AnkiAmbossFrameConfig;
+  onAmbossSelect?: (payload: AmbossSelectionPayload) => void;
+  onAmbossHoverLeave?: () => void;
+  onAmbossDismiss?: (doc?: Document | null) => void;
+  onAmbossOutsideClick?: () => void;
+  onAmbossEscape?: () => boolean;
+  onAmbossCycle?: (direction: 'next' | 'prev') => boolean;
+  registerFrame?: (frameId: string, iframe: HTMLIFrameElement | null, phraseLookup?: Map<string, AmbossRecognizedPhrase>) => void;
 }) {
   const iframe = useRef<HTMLIFrameElement>(null);
   const syncSize = useRef<ResizeObserver>(undefined);
   const cleanupDocListeners = useRef<(() => void) | undefined>(undefined);
+  const ambossAbortRef = useRef<AbortController | undefined>(undefined);
+  const ambossPrefetchAbortRef = useRef<AbortController | undefined>(undefined);
+  const ambossDetachRef = useRef<(() => void) | undefined>(undefined);
+  const ambossPhrasesByIdRef = useRef<Map<string, AmbossRecognizedPhrase>>(new Map());
+  const ambossScanSeqRef = useRef(0);
+  const ambossRevealVerRef = useRef(0);
+  const ambossGenKeyRef = useRef('');
+  const ambossDocLoadedRef = useRef(false);
+  const ambossRef = useRef(amboss);
+  ambossRef.current = amboss;
+  const onAmbossSelectRef = useRef(onAmbossSelect);
+  onAmbossSelectRef.current = onAmbossSelect;
+  const onAmbossHoverLeaveRef = useRef(onAmbossHoverLeave);
+  onAmbossHoverLeaveRef.current = onAmbossHoverLeave;
+  const onAmbossDismissRef = useRef(onAmbossDismiss);
+  onAmbossDismissRef.current = onAmbossDismiss;
+  const onAmbossOutsideClickRef = useRef(onAmbossOutsideClick);
+  onAmbossOutsideClickRef.current = onAmbossOutsideClick;
+  const onAmbossEscapeRef = useRef(onAmbossEscape);
+  onAmbossEscapeRef.current = onAmbossEscape;
+  const onAmbossCycleRef = useRef(onAmbossCycle);
+  onAmbossCycleRef.current = onAmbossCycle;
+  const onToggleClozeRef = useRef(onToggleCloze);
+  onToggleClozeRef.current = onToggleCloze;
+  const registerFrameRef = useRef(registerFrame);
+  registerFrameRef.current = registerFrame;
   const openLightbox = useContext(ImageLightboxContext);
   const [src, setSrc] = useState('');
   const [missing, setMissing] = useState(0);
   const [failed, setFailed] = useState(false);
   const [hitboxes, setHitboxes] = useState<ClozeHitbox[]>([]);
 
+  const measureHitboxes = useCallback(() => {
+    const toggle = onToggleClozeRef.current;
+    if (!toggle) {
+      setHitboxes(prev => (prev.length ? [] : prev));
+      return;
+    }
+    const doc = iframe.current?.contentDocument;
+    if (!doc) return;
+    const next: ClozeHitbox[] = [];
+    for (const node of doc.querySelectorAll('[data-ht-cloze]')) {
+      if (node.classList.contains('ht-io-mask')) continue;
+      const index = Number(node.getAttribute('data-ht-cloze'));
+      if (!Number.isFinite(index)) continue;
+      const hidden = node.classList.contains('ht-covered');
+      // If a revealed Cloze contains AMBOSS markers, keep the parent overlay clear so
+      // hover & click reach `.ht-amboss-marker` natively without re-covering the Cloze.
+      const hasAmbossMarkers = !hidden && Boolean(node.querySelector('.ht-amboss-marker'));
+      if (hasAmbossMarkers) {
+        node.setAttribute('data-ht-direct-cloze', '1');
+        continue;
+      }
+      node.removeAttribute('data-ht-direct-cloze');
+      const rects = node.getClientRects();
+      for (const rect of rects) {
+        if (rect.width < 2 || rect.height < 2) continue;
+        next.push({
+          index,
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
+          hidden,
+        });
+      }
+    }
+    setHitboxes(next);
+  }, []);
+
+  const clearFrameAmboss = useCallback((doc?: Document | null, reason: AmbossClearReason = 'rescan') => {
+    ambossScanSeqRef.current += 1;
+    ambossAbortRef.current?.abort();
+    ambossAbortRef.current = undefined;
+    ambossPrefetchAbortRef.current?.abort();
+    ambossPrefetchAbortRef.current = undefined;
+    ambossDetachRef.current?.();
+    ambossDetachRef.current = undefined;
+    ambossPhrasesByIdRef.current.clear();
+    const targetDoc = doc ?? iframe.current?.contentDocument;
+    clearAmbossHighlights(targetDoc);
+    if (reason === 'recover' && targetDoc) {
+      onAmbossDismissRef.current?.(targetDoc);
+    }
+  }, []);
+
+  const runAmbossScan = useCallback((doc: Document) => {
+    clearFrameAmboss(doc, 'rescan');
+    const cfg = ambossRef.current;
+    // Dry-Run allows read-only AMBOSS lookups in memory; UI Preview strictly blocks everything.
+    if (!cfg || !cfg.settings.enabled || cfg.previewMode || !cfg.credential) {
+      return;
+    }
+    if (isQuestionSide && !cfg.settings.showOnQuestion) {
+      return;
+    }
+    const visible = extractVisibleCardText(doc);
+    if (!visible.text) {
+      return;
+    }
+    const seq = ++ambossScanSeqRef.current;
+    const genKey = [
+      cfg.profileId,
+      cfg.cardId,
+      isQuestionSide ? 'q' : 'a',
+      frameId,
+      ++ambossRevealVerRef.current,
+    ].join('|');
+    ambossGenKeyRef.current = genKey;
+    const controller = new AbortController();
+    ambossAbortRef.current = controller;
+    if (cfg.online) cfg.onStatusChange?.('loading');
+
+    void recognizeAmbossPhrases({
+      profileId: cfg.profileId,
+      text: visible.text,
+      credential: cfg.credential,
+      signal: controller.signal,
+      guard: {
+        enabled: cfg.settings.enabled,
+        dryRun: cfg.dryRun,
+        previewMode: cfg.previewMode,
+        online: cfg.online,
+      },
+    }).then(result => {
+      if (
+        seq !== ambossScanSeqRef.current ||
+        controller.signal.aborted ||
+        ambossGenKeyRef.current !== genKey ||
+        iframe.current?.contentDocument !== doc
+      ) {
+        return;
+      }
+      if (result.status === 'aborted') return;
+      if (!result.ok) {
+        ambossRef.current?.onStatusChange?.(result.status);
+        return;
+      }
+      ambossRef.current?.onStatusChange?.('ready');
+      if (!result.phrases.length) return;
+
+      const phraseMap = ambossPhrasesByIdRef.current;
+      phraseMap.clear();
+      for (const p of result.phrases) phraseMap.set(p.phraseGroupId, p);
+
+      ambossDetachRef.current = applyAmbossHighlights(doc, result.phrases, {
+        highlightColor: ambossRef.current?.settings.highlightColor ?? '#0fcad4',
+        onSelect: (phrase, el, mode) => {
+          const frameRect = iframe.current?.getBoundingClientRect();
+          if (!frameRect) return;
+          const markerRect = el.getBoundingClientRect();
+          onAmbossSelectRef.current?.({
+            phrase,
+            mode,
+            markerEl: el,
+            anchorRect: {
+              left: frameRect.left + markerRect.left,
+              top: frameRect.top + markerRect.top,
+              right: frameRect.left + markerRect.right,
+              bottom: frameRect.top + markerRect.bottom,
+              width: markerRect.width,
+              height: markerRect.height,
+            },
+            restoreFocus: () => {
+              if (el?.isConnected) el.focus();
+            },
+          });
+        },
+        onHoverLeave: () => {
+          onAmbossHoverLeaveRef.current?.();
+        },
+      });
+      registerFrameRef.current?.(frameId, iframe.current, phraseMap);
+      requestAnimationFrame(measureHitboxes);
+
+      // Silently prefetch unique phrase definitions for the active visible card/side.
+      const liveCfg = ambossRef.current;
+      if (liveCfg && liveCfg.settings.enabled && !liveCfg.previewMode && liveCfg.credential && liveCfg.online) {
+        const prefetchController = new AbortController();
+        ambossPrefetchAbortRef.current = prefetchController;
+        void prefetchAmbossDefinitions({
+          profileId: liveCfg.profileId,
+          phrases: result.phrases,
+          credential: liveCfg.credential,
+          signal: prefetchController.signal,
+          concurrency: 3,
+          guard: {
+            enabled: liveCfg.settings.enabled,
+            dryRun: liveCfg.dryRun,
+            previewMode: liveCfg.previewMode,
+            online: liveCfg.online,
+          },
+          onDefinitionCached: (pId, def) => {
+            ambossRef.current?.onDefinitionCached?.(pId, def);
+          },
+        });
+      }
+    }).catch(() => {
+      if (seq === ambossScanSeqRef.current && !controller.signal.aborted) {
+        ambossRef.current?.onStatusChange?.('error');
+      }
+    });
+  }, [clearFrameAmboss, frameId, isQuestionSide, measureHitboxes]);
+
   useEffect(() => {
     let canceled = false;
     let dispose: (() => void) | undefined;
+    ambossDocLoadedRef.current = false;
+    clearFrameAmboss(undefined, 'unmount');
+    registerFrameRef.current?.(frameId, null);
     setFailed(false);
     setHitboxes([]);
     const framedCss = css ? css + '\n' + CARD_RESOURCE_CSS : CARD_RESOURCE_CSS;
@@ -512,46 +792,21 @@ function CardFrame({
     });
     return () => {
       canceled = true;
+      ambossDocLoadedRef.current = false;
+      clearFrameAmboss(undefined, 'unmount');
+      registerFrameRef.current?.(frameId, null);
       dispose?.();
       cleanupDocListeners.current?.();
       cleanupDocListeners.current = undefined;
       syncSize.current?.disconnect();
     };
-  }, [markup, css, dark, media, requireImage, onReady]);
-
-  const measureHitboxes = useCallback(() => {
-    if (!onToggleCloze) {
-      setHitboxes(prev => (prev.length ? [] : prev));
-      return;
-    }
-    const doc = iframe.current?.contentDocument;
-    if (!doc) return;
-    const next: ClozeHitbox[] = [];
-    for (const node of doc.querySelectorAll('[data-ht-cloze]')) {
-      if (node.classList.contains('ht-io-mask')) continue;
-      const index = Number(node.getAttribute('data-ht-cloze'));
-      if (!Number.isFinite(index)) continue;
-      const hidden = node.classList.contains('ht-covered');
-      const rects = node.getClientRects();
-      for (const rect of rects) {
-        if (rect.width < 2 || rect.height < 2) continue;
-        next.push({
-          index,
-          left: rect.left,
-          top: rect.top,
-          width: rect.width,
-          height: rect.height,
-          hidden,
-        });
-      }
-    }
-    setHitboxes(next);
-  }, [onToggleCloze]);
+  }, [markup, css, dark, media, requireImage, onReady, clearFrameAmboss, frameId]);
 
   const updateControls = useCallback(() => {
     const doc = iframe.current?.contentDocument;
     if (!doc) return;
     doc.body.classList.toggle('ht-io-hide', hideMasks);
+    let recoveredCloze = false;
     for (const node of doc.querySelectorAll('[data-ht-cloze]')) {
       const index = Number(node.getAttribute('data-ht-cloze'));
       const hidden = revealedIndices ? !revealedIndices.has(index) : index >= covered;
@@ -560,16 +815,40 @@ function CardFrame({
         continue;
       }
       if (node.classList.contains('ht-cloze-front') && !node.classList.contains('ht-cloze-progressive')) continue;
+      const wasHidden = node.classList.contains('ht-covered');
+      if (hidden && !wasHidden) recoveredCloze = true;
       node.classList.toggle('ht-covered', hidden);
       if (hidden) node.setAttribute('aria-hidden', 'true');
       else node.removeAttribute('aria-hidden');
     }
+    if (ambossDocLoadedRef.current) {
+      if (recoveredCloze) {
+        clearFrameAmboss(doc, 'recover');
+      }
+      runAmbossScan(doc);
+    }
     requestAnimationFrame(measureHitboxes);
-  }, [covered, revealedIndices, hideMasks, measureHitboxes]);
+  }, [covered, revealedIndices, hideMasks, measureHitboxes, clearFrameAmboss, runAmbossScan]);
 
   useEffect(() => {
     updateControls();
-  }, [updateControls]);
+  }, [
+    updateControls,
+    amboss?.profileId,
+    amboss?.cardId,
+    amboss?.settings.enabled,
+    amboss?.settings.showOnQuestion,
+    amboss?.credential,
+    amboss?.previewMode,
+    amboss?.online,
+  ]);
+
+  // Update active iframe marker underline color immediately without re-fetching.
+  useEffect(() => {
+    if (amboss?.settings.highlightColor) {
+      updateAmbossMarkerStyle(iframe.current?.contentDocument, amboss.settings.highlightColor);
+    }
+  }, [amboss?.settings.highlightColor]);
 
   return (
     <div>
@@ -580,6 +859,8 @@ function CardFrame({
             onLoad={() => {
               const doc = iframe.current?.contentDocument;
               if (!doc?.body) return;
+              ambossDocLoadedRef.current = true;
+              registerFrameRef.current?.(frameId, iframe.current, ambossPhrasesByIdRef.current);
               cleanupDocListeners.current?.();
               cleanupDocListeners.current = undefined;
               updateControls();
@@ -593,10 +874,69 @@ function CardFrame({
                   img.setAttribute('aria-label', 'تكبير الصورة');
                 }
               }
-              if (openLightbox) {
-                const triggerImage = (event: Event) => {
-                  const rawTarget = event.target as { closest?: (selector: string) => HTMLImageElement | null } | null;
-                  const img = typeof rawTarget?.closest === 'function' ? rawTarget.closest('img') : null;
+
+              const onDocPointerDown = (event: PointerEvent) => {
+                const rawTarget = event.target as { closest?: (selector: string) => Element | null } | null;
+                if (typeof rawTarget?.closest === 'function' && rawTarget.closest('.ht-amboss-marker')) return;
+                onAmbossOutsideClickRef.current?.();
+              };
+
+              const onDocClickDirect = (event: MouseEvent) => {
+                const rawTarget = event.target as { closest?: (selector: string) => Element | null } | null;
+                if (typeof rawTarget?.closest === 'function' && rawTarget.closest('.ht-amboss-marker')) return;
+                if (openLightbox) {
+                  const img = typeof rawTarget?.closest === 'function' ? rawTarget.closest('img') as HTMLImageElement | null : null;
+                  if (img && !img.closest('.ht-io')) {
+                    const imgSrc = img.currentSrc || img.getAttribute('src') || '';
+                    if (imgSrc) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      openLightbox({
+                        src: imgSrc,
+                        alt: img.alt || '',
+                        restoreFocus: () => {
+                          if (img.isConnected) img.focus();
+                        },
+                      });
+                      return;
+                    }
+                  }
+                }
+                const directCloze = typeof rawTarget?.closest === 'function' ? rawTarget.closest('[data-ht-direct-cloze="1"]') : null;
+                if (directCloze && onToggleClozeRef.current) {
+                  const idx = Number(directCloze.getAttribute('data-ht-cloze'));
+                  if (Number.isFinite(idx)) {
+                    event.stopPropagation();
+                    onToggleClozeRef.current(idx);
+                  }
+                }
+              };
+
+              const onDocKeyDownCapture = (event: KeyboardEvent) => {
+                if (event.key === 'Escape') {
+                  if (onAmbossEscapeRef.current?.()) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (typeof event.stopImmediatePropagation === 'function') {
+                      event.stopImmediatePropagation();
+                    }
+                  }
+                  return;
+                }
+                if (event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && !isEditableFrameTarget(event.target)) {
+                  const key = event.key.toLowerCase();
+                  if (key === 'f' || key === 'd') {
+                    if (onAmbossCycleRef.current?.(key === 'f' ? 'next' : 'prev')) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                    }
+                    return;
+                  }
+                }
+                if (openLightbox && (event.key === 'Enter' || event.key === ' ')) {
+                  const rawTarget = event.target as { closest?: (selector: string) => Element | null } | null;
+                  if (typeof rawTarget?.closest === 'function' && rawTarget.closest('.ht-amboss-marker')) return;
+                  const img = typeof rawTarget?.closest === 'function' ? rawTarget.closest('img') as HTMLImageElement | null : null;
                   if (!img || img.closest('.ht-io')) return;
                   const imgSrc = img.currentSrc || img.getAttribute('src') || '';
                   if (!imgSrc) return;
@@ -609,19 +949,17 @@ function CardFrame({
                       if (img.isConnected) img.focus();
                     },
                   });
-                };
-                const onDocClick = (event: MouseEvent) => triggerImage(event);
-                const onDocKeyDown = (event: KeyboardEvent) => {
-                  if (event.key !== 'Enter' && event.key !== ' ') return;
-                  triggerImage(event);
-                };
-                doc.addEventListener('click', onDocClick);
-                doc.addEventListener('keydown', onDocKeyDown);
-                cleanupDocListeners.current = () => {
-                  doc.removeEventListener('click', onDocClick);
-                  doc.removeEventListener('keydown', onDocKeyDown);
-                };
-              }
+                }
+              };
+
+              doc.addEventListener('pointerdown', onDocPointerDown);
+              doc.addEventListener('click', onDocClickDirect);
+              doc.addEventListener('keydown', onDocKeyDownCapture, true);
+              cleanupDocListeners.current = () => {
+                doc.removeEventListener('pointerdown', onDocPointerDown);
+                doc.removeEventListener('click', onDocClickDirect);
+                doc.removeEventListener('keydown', onDocKeyDownCapture, true);
+              };
               syncSize.current?.disconnect();
               const size = () => {
                 if (!iframe.current) return;
@@ -1303,7 +1641,8 @@ function WordCardHeader({
 }
 
 function AnkiResourceTabs({
-  resources, resetKey, css, dark, media, inSidePanel,
+  resources, resetKey, css, dark, media, inSidePanel, amboss, onAmbossSelect, onAmbossHoverLeave, onAmbossDismiss,
+  onAmbossOutsideClick, onAmbossEscape, onAmbossCycle, registerFrame,
 }: {
   resources: CardResourceItem[];
   resetKey: string;
@@ -1311,6 +1650,14 @@ function AnkiResourceTabs({
   dark: boolean;
   media: ReadMedia;
   inSidePanel?: boolean;
+  amboss?: AnkiAmbossFrameConfig;
+  onAmbossSelect?: (payload: AmbossSelectionPayload) => void;
+  onAmbossHoverLeave?: () => void;
+  onAmbossDismiss?: (doc?: Document | null) => void;
+  onAmbossOutsideClick?: () => void;
+  onAmbossEscape?: () => boolean;
+  onAmbossCycle?: (direction: 'next' | 'prev') => boolean;
+  registerFrame?: (frameId: string, iframe: HTMLIFrameElement | null, phraseLookup?: Map<string, AmbossRecognizedPhrase>) => void;
 }) {
   const [activeResourceId, setActiveResourceId] = useState<string>();
   const [openSeq, setOpenSeq] = useState(0);
@@ -1471,6 +1818,16 @@ function AnkiResourceTabs({
             requireImage={false}
             onReady={noopReady.current}
             onMeasured={scrollReadingPanelIntoView}
+            frameId={`resource-${activeResource.id}`}
+            isQuestionSide={false}
+            amboss={amboss}
+            onAmbossSelect={onAmbossSelect}
+            onAmbossHoverLeave={onAmbossHoverLeave}
+            onAmbossDismiss={onAmbossDismiss}
+            onAmbossOutsideClick={onAmbossOutsideClick}
+            onAmbossEscape={onAmbossEscape}
+            onAmbossCycle={onAmbossCycle}
+            registerFrame={registerFrame}
           />
         </div>
       )}
@@ -1478,9 +1835,21 @@ function AnkiResourceTabs({
   );
 }
 
+interface ActiveAmbossPopover {
+  phrase: AmbossRecognizedPhrase;
+  anchorRect: AmbossAnchorRect;
+  markerEl?: HTMLElement;
+  pinned: boolean;
+  status: AmbossConnectionStatus;
+  definition?: AmbossDefinition;
+  error?: string;
+  restoreFocus?: () => void;
+}
+
 export function AnkiRichCard({
   card, revealed, media, dark, onReady, onReveal, headerShownInTopBar,
   revealedClozeIndices, onRevealedClozeIndicesChange,
+  amboss, onAmbossPopoverOpenChange,
 }: {
   card: RichAnkiCard; revealed: boolean; media: ReadMedia; dark: boolean;
   onReady: (ready: boolean) => void;
@@ -1488,16 +1857,331 @@ export function AnkiRichCard({
   headerShownInTopBar?: boolean;
   revealedClozeIndices?: ReadonlySet<number>;
   onRevealedClozeIndicesChange?: (next: Set<number>) => void;
+  amboss?: AnkiAmbossFrameConfig;
+  onAmbossPopoverOpenChange?: (open: boolean) => void;
 }) {
   const [internalRevealedClozes, setInternalRevealedClozes] = useState<Set<number>>(() => new Set());
   const [hideMasks] = useState(false);
   const [typed, setTyped] = useState('');
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
+  const [ambossPopover, setAmbossPopover] = useState<ActiveAmbossPopover | null>(null);
+  const ambossPopoverRef = useRef<ActiveAmbossPopover | null>(null);
+  ambossPopoverRef.current = ambossPopover;
+  const defAbortRef = useRef<AbortController | undefined>(undefined);
+  const defSeqRef = useRef(0);
+  const hoverOpenTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const hoverCloseTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const frameElementsRef = useRef<Map<string, HTMLIFrameElement>>(new Map());
+  const framePhrasesRef = useRef<Map<string, Map<string, AmbossRecognizedPhrase>>>(new Map());
+  const ambossConfigRef = useRef(amboss);
+  ambossConfigRef.current = amboss;
+  const lightboxOpenRef = useRef(false);
+  lightboxOpenRef.current = lightboxImage !== null;
   const pendingRevealIndexRef = useRef<number | undefined>(undefined);
   const progressiveCompleteRef = useRef(false);
   const noopSideReady = useRef(() => {});
   const isControlledClozes = !revealed && revealedClozeIndices !== undefined && onRevealedClozeIndicesChange !== undefined;
   const revealedClozes = isControlledClozes ? revealedClozeIndices : internalRevealedClozes;
+
+  const clearAmbossTimers = useCallback(() => {
+    if (hoverOpenTimerRef.current !== undefined) {
+      clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = undefined;
+    }
+    if (hoverCloseTimerRef.current !== undefined) {
+      clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = undefined;
+    }
+  }, []);
+
+  const dismissAmbossPopover = useCallback(() => {
+    clearAmbossTimers();
+    defSeqRef.current += 1;
+    defAbortRef.current?.abort();
+    defAbortRef.current = undefined;
+    setAmbossPopover(null);
+  }, [clearAmbossTimers]);
+
+  const handleFrameAmbossDismiss = useCallback((doc?: Document | null) => {
+    const current = ambossPopoverRef.current;
+    if (!current) return;
+    if (shouldDismissAmbossForClearReason('recover', current.markerEl, doc)) {
+      dismissAmbossPopover();
+    }
+  }, [dismissAmbossPopover]);
+
+  const restoreFocusToMarker = useCallback((markerEl: HTMLElement | undefined, phraseGroupId: string) => {
+    try {
+      if (markerEl?.isConnected) {
+        markerEl.focus();
+        return;
+      }
+      if (!phraseGroupId) return;
+      for (const id of getOrderedAmbossFrameIds(frameElementsRef.current)) {
+        const doc = frameElementsRef.current.get(id)?.contentDocument;
+        if (!doc) continue;
+        const candidates = doc.querySelectorAll<HTMLElement>('[data-ht-amboss-guid]');
+        for (const el of candidates) {
+          if (
+            el.isConnected &&
+            el.getAttribute('data-ht-amboss-guid') === phraseGroupId &&
+            !el.closest('[aria-hidden="true"], .ht-covered')
+          ) {
+            el.focus();
+            return;
+          }
+        }
+      }
+    } catch {
+      // Skip focus cleanly if the marker is detached or unfocusable.
+    }
+  }, []);
+
+  const registerAmbossFrame = useCallback((
+    id: string,
+    el: HTMLIFrameElement | null,
+    phraseLookup?: Map<string, AmbossRecognizedPhrase>,
+  ) => {
+    if (!el) {
+      frameElementsRef.current.delete(id);
+      framePhrasesRef.current.delete(id);
+      return;
+    }
+    frameElementsRef.current.set(id, el);
+    if (phraseLookup) framePhrasesRef.current.set(id, phraseLookup);
+  }, []);
+
+  const loadAmbossDefinition = useCallback((
+    phrase: AmbossRecognizedPhrase,
+    anchorRect: AmbossAnchorRect,
+    pinned: boolean,
+    restoreFocus?: () => void,
+    markerEl?: HTMLElement,
+  ) => {
+    const cfg = ambossConfigRef.current;
+    // Dry-Run allows read-only AMBOSS lookups in memory; UI Preview strictly blocks everything.
+    if (!cfg || !cfg.settings.enabled || cfg.previewMode || !cfg.credential) return;
+    defSeqRef.current += 1;
+    const seq = defSeqRef.current;
+    defAbortRef.current?.abort();
+    const controller = new AbortController();
+    defAbortRef.current = controller;
+
+    // Serve immediately from warm memory/LRU cache with zero loading spinner flicker.
+    const cachedDef = phrase.hasPhraseGroup ? getCachedAmbossDefinition(cfg.profileId, phrase.phraseGroupId) : undefined;
+    if (cachedDef) {
+      setAmbossPopover({
+        phrase,
+        anchorRect,
+        markerEl,
+        pinned,
+        status: 'ready',
+        definition: cachedDef,
+        restoreFocus,
+      });
+      return;
+    }
+
+    setAmbossPopover({
+      phrase,
+      anchorRect,
+      markerEl,
+      pinned,
+      status: 'loading',
+      restoreFocus,
+    });
+
+    void fetchAmbossDefinition({
+      profileId: cfg.profileId,
+      phrase,
+      credential: cfg.credential,
+      signal: controller.signal,
+      priority: true,
+      guard: {
+        enabled: cfg.settings.enabled,
+        dryRun: cfg.dryRun,
+        previewMode: cfg.previewMode,
+        online: cfg.online,
+      },
+      onDefinitionCached: (pId, def) => {
+        ambossConfigRef.current?.onDefinitionCached?.(pId, def);
+      },
+    }).then(result => {
+      if (seq !== defSeqRef.current || controller.signal.aborted) return;
+      if (result.status === 'aborted') return;
+      if (result.ok && result.definition) {
+        setAmbossPopover(current => current && current.phrase.phraseGroupId === phrase.phraseGroupId
+          ? { ...current, status: 'ready', definition: result.definition, error: undefined }
+          : current);
+      } else {
+        if (result.status === 'auth_expired') {
+          ambossConfigRef.current?.onStatusChange?.('auth_expired');
+        }
+        setAmbossPopover(current => current && current.phrase.phraseGroupId === phrase.phraseGroupId
+          ? { ...current, status: result.status === 'auth_expired' || result.status === 'offline' ? result.status : 'error', error: result.error }
+          : current);
+      }
+    }).catch(() => {
+      if (seq !== defSeqRef.current || controller.signal.aborted) return;
+      setAmbossPopover(current => current && current.phrase.phraseGroupId === phrase.phraseGroupId
+        ? { ...current, status: 'error' }
+        : current);
+    });
+  }, []);
+
+  const scheduleHoverClose = useCallback(() => {
+    if (hoverOpenTimerRef.current !== undefined) {
+      clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = undefined;
+    }
+    const current = ambossPopoverRef.current;
+    if (!current || current.pinned) return;
+    if (hoverCloseTimerRef.current !== undefined) clearTimeout(hoverCloseTimerRef.current);
+    hoverCloseTimerRef.current = setTimeout(() => {
+      hoverCloseTimerRef.current = undefined;
+      if (ambossPopoverRef.current && !ambossPopoverRef.current.pinned) {
+        dismissAmbossPopover();
+      }
+    }, AMBOSS_HOVER_CLOSE_GRACE_MS);
+  }, [dismissAmbossPopover]);
+
+  const cancelHoverClose = useCallback(() => {
+    if (hoverCloseTimerRef.current !== undefined) {
+      clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = undefined;
+    }
+  }, []);
+
+  const handleAmbossSelect = useCallback((payload: AmbossSelectionPayload) => {
+    const pinned = payload.mode === 'click' || payload.mode === 'keyboard';
+    const restoreFocus = () => restoreFocusToMarker(payload.markerEl, payload.phrase.phraseGroupId);
+    if (pinned) {
+      clearAmbossTimers();
+      loadAmbossDefinition(payload.phrase, payload.anchorRect, true, restoreFocus, payload.markerEl);
+      return;
+    }
+    // Hover mode: cancel pending close grace timer.
+    cancelHoverClose();
+    const current = ambossPopoverRef.current;
+    // Never downgrade a pinned popover or re-fetch the exact open term on hover.
+    if (current && (current.pinned || current.phrase.phraseGroupId === payload.phrase.phraseGroupId)) {
+      return;
+    }
+    if (hoverOpenTimerRef.current !== undefined) {
+      clearTimeout(hoverOpenTimerRef.current);
+    }
+    hoverOpenTimerRef.current = setTimeout(() => {
+      hoverOpenTimerRef.current = undefined;
+      if (ambossPopoverRef.current?.pinned) return;
+      loadAmbossDefinition(payload.phrase, payload.anchorRect, false, restoreFocus, payload.markerEl);
+    }, AMBOSS_HOVER_OPEN_DELAY_MS);
+  }, [clearAmbossTimers, cancelHoverClose, loadAmbossDefinition, restoreFocusToMarker]);
+
+  const handleAmbossOutsideClick = useCallback(() => {
+    if (ambossPopoverRef.current) {
+      dismissAmbossPopover();
+    }
+  }, [dismissAmbossPopover]);
+
+  const handleAmbossEscapeFromFrame = useCallback((): boolean => {
+    if (lightboxOpenRef.current || document.querySelector('dialog[open]')) return false;
+    const current = ambossPopoverRef.current;
+    if (!current) return false;
+    dismissAmbossPopover();
+    current.restoreFocus?.();
+    return true;
+  }, [dismissAmbossPopover]);
+
+  const cycleAmbossMarker = useCallback((direction: 'next' | 'prev'): boolean => {
+    const cfg = ambossConfigRef.current;
+    if (!cfg || !cfg.settings.enabled || cfg.previewMode || !cfg.credential || cfg.overlayBlocked || lightboxOpenRef.current) {
+      return false;
+    }
+    const orderedIds = getOrderedAmbossFrameIds(frameElementsRef.current);
+    const items: Array<{ el: HTMLElement; frame: HTMLIFrameElement; phrase: AmbossRecognizedPhrase }> = [];
+    for (const id of orderedIds) {
+      const frame = frameElementsRef.current.get(id);
+      const doc = frame?.contentDocument;
+      if (!frame || !doc) continue;
+      const lookup = framePhrasesRef.current.get(id);
+      for (const node of doc.querySelectorAll<HTMLElement>('.ht-amboss-marker')) {
+        if (!node.isConnected || node.closest('[aria-hidden="true"], .ht-covered')) continue;
+        const pgId = node.getAttribute('data-ht-amboss-guid') ?? '';
+        const term = node.getAttribute('data-ht-amboss-term') ?? node.textContent ?? '';
+        const phrase = lookup?.get(pgId) ?? {
+          term,
+          phraseGroupId: pgId,
+          articleId: '',
+          articleTitle: term,
+          anchorId: null,
+          sectionTitle: null,
+          hasPhraseGroup: Boolean(pgId),
+        };
+        items.push({ el: node, frame, phrase });
+      }
+    }
+    if (!items.length) return false;
+    const currentEl = ambossPopoverRef.current?.markerEl;
+    const currentIndex = currentEl ? items.findIndex(item => item.el === currentEl) : -1;
+    const nextIndex = computeNextAmbossMarkerIndex(currentIndex, items.length, direction);
+    const target = items[nextIndex];
+    if (!target) return false;
+    target.el.scrollIntoView?.({ block: 'nearest' });
+    target.el.focus?.();
+    const frameRect = target.frame.getBoundingClientRect();
+    const markerRect = target.el.getBoundingClientRect();
+    clearAmbossTimers();
+    loadAmbossDefinition(
+      target.phrase,
+      {
+        left: frameRect.left + markerRect.left,
+        top: frameRect.top + markerRect.top,
+        right: frameRect.left + markerRect.right,
+        bottom: frameRect.top + markerRect.bottom,
+        width: markerRect.width,
+        height: markerRect.height,
+      },
+      true,
+      () => restoreFocusToMarker(target.el, target.phrase.phraseGroupId),
+      target.el,
+    );
+    return true;
+  }, [clearAmbossTimers, loadAmbossDefinition, restoreFocusToMarker]);
+
+  useEffect(() => {
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (isEditableFrameTarget(event.target)) return;
+      if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
+      const current = ambossPopoverRef.current;
+      if (current && !current.pinned && isAmbossReviewShortcutKey(event)) {
+        // Dismiss unpinned hover popover without swallowing the review shortcut.
+        dismissAmbossPopover();
+        return;
+      }
+      if (!event.shiftKey || event.metaKey || event.ctrlKey || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (key !== 'f' && key !== 'd') return;
+      if (cycleAmbossMarker(key === 'f' ? 'next' : 'prev')) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    window.addEventListener('keydown', onWindowKeyDown, true);
+    return () => window.removeEventListener('keydown', onWindowKeyDown, true);
+  }, [cycleAmbossMarker, dismissAmbossPopover]);
+
+  useEffect(() => {
+    onAmbossPopoverOpenChange?.(ambossPopover !== null && ambossPopover.pinned);
+  }, [ambossPopover, onAmbossPopoverOpenChange]);
+
+  useEffect(() => {
+    return () => {
+      clearAmbossTimers();
+      onAmbossPopoverOpenChange?.(false);
+      defSeqRef.current += 1;
+      defAbortRef.current?.abort();
+    };
+  }, [clearAmbossTimers, onAmbossPopoverOpenChange]);
 
   const setRevealedClozes = useCallback((updater: Set<number> | ((prev: ReadonlySet<number>) => Set<number>)) => {
     if (isControlledClozes) {
@@ -1509,8 +2193,9 @@ export function AnkiRichCard({
   }, [isControlledClozes, revealedClozeIndices, onRevealedClozeIndicesChange]);
 
   const openLightbox = useCallback((image: LightboxImage) => {
+    dismissAmbossPopover();
     setLightboxImage(image);
-  }, []);
+  }, [dismissAmbossPopover]);
 
   const closeLightbox = useCallback(() => {
     setLightboxImage(null);
@@ -1523,7 +2208,14 @@ export function AnkiRichCard({
 
   useEffect(() => {
     setLightboxImage(null);
-  }, [card, revealed]);
+    dismissAmbossPopover();
+  }, [amboss?.profileId, amboss?.cardId, card.mode, card.ordinal, revealed, dismissAmbossPopover]);
+
+  useEffect(() => {
+    if (!amboss?.settings.enabled || amboss.previewMode || !amboss.credential || amboss.overlayBlocked) {
+      dismissAmbossPopover();
+    }
+  }, [amboss?.settings.enabled, amboss?.previewMode, amboss?.credential, amboss?.overlayBlocked, dismissAmbossPopover]);
 
   useEffect(() => {
     if (card.mode === 'word' && content && !content.html) {
@@ -1531,11 +2223,12 @@ export function AnkiRichCard({
     }
   }, [card.mode, content, onReady]);
 
+  const clozeCount = content?.count ?? 0;
   useEffect(() => {
     if (revealed) {
-      if (progressiveCompleteRef.current && content && content.count > 0) {
+      if (progressiveCompleteRef.current && clozeCount > 0) {
         progressiveCompleteRef.current = false;
-        setInternalRevealedClozes(new Set(Array.from({ length: content.count }, (_, i) => i)));
+        setInternalRevealedClozes(new Set(Array.from({ length: clozeCount }, (_, i) => i)));
       } else if (pendingRevealIndexRef.current !== undefined) {
         const idx = pendingRevealIndexRef.current;
         pendingRevealIndexRef.current = undefined;
@@ -1548,7 +2241,15 @@ export function AnkiRichCard({
       pendingRevealIndexRef.current = undefined;
       setInternalRevealedClozes(new Set());
     }
-  }, [card, revealed, content]);
+  }, [amboss?.cardId, card.mode, card.ordinal, revealed, clozeCount]);
+
+  const prevRevealedClozeSizeRef = useRef(revealedClozes.size);
+  useEffect(() => {
+    if (revealedClozes.size < prevRevealedClozeSizeRef.current) {
+      dismissAmbossPopover();
+    }
+    prevRevealedClozeSizeRef.current = revealedClozes.size;
+  }, [revealedClozes.size, dismissAmbossPopover]);
 
   const handleClozeTap = useCallback((index: number) => {
     if (!revealed) {
@@ -1559,6 +2260,7 @@ export function AnkiRichCard({
           onRevealedClozeIndicesChange?.(new Set());
           onReveal?.();
         } else {
+          if (next.size < revealedClozes.size) dismissAmbossPopover();
           setRevealedClozes(next);
         }
         return;
@@ -1568,13 +2270,14 @@ export function AnkiRichCard({
       return;
     }
     if (!card.oneByOne) return;
+    if (revealedClozes.has(index)) dismissAmbossPopover();
     setInternalRevealedClozes(prev => {
       const next = new Set(prev);
       if (next.has(index)) next.delete(index);
       else next.add(index);
       return next;
     });
-  }, [revealed, card.mode, card.oneByOne, content, revealedClozes, setRevealedClozes, onRevealedClozeIndicesChange, onReveal]);
+  }, [revealed, card.mode, card.oneByOne, content, revealedClozes, setRevealedClozes, onRevealedClozeIndicesChange, onReveal, dismissAmbossPopover]);
 
   useEffect(() => {
     if (card.mode !== 'io' && card.mode !== 'io-one-by-one' && !content) onReady(false);
@@ -1635,6 +2338,16 @@ export function AnkiRichCard({
                 onToggleCloze={clozeInteractive ? handleClozeTap : undefined}
                 hideMasks={hideMasks}
                 requireImage={false}
+                frameId="main"
+                isQuestionSide={!revealed}
+                amboss={amboss}
+                onAmbossSelect={handleAmbossSelect}
+                onAmbossHoverLeave={scheduleHoverClose}
+                onAmbossDismiss={handleFrameAmbossDismiss}
+                onAmbossOutsideClick={handleAmbossOutsideClick}
+                onAmbossEscape={handleAmbossEscapeFromFrame}
+                onAmbossCycle={cycleAmbossMarker}
+                registerFrame={registerAmbossFrame}
               />
             )}
             {content.count > 0 && (
@@ -1659,11 +2372,16 @@ export function AnkiRichCard({
                 <button
                   type="button"
                   className={control}
-                  onClick={() => setRevealedClozes(prev =>
-                    prev.size < content.count
-                      ? new Set(Array.from({ length: content.count }, (_, i) => i))
-                      : new Set(),
-                  )}
+                  onClick={() => {
+                    if (revealedClozes.size >= content.count) {
+                      dismissAmbossPopover();
+                    }
+                    setRevealedClozes(prev =>
+                      prev.size < content.count
+                        ? new Set(Array.from({ length: content.count }, (_, i) => i))
+                        : new Set(),
+                    );
+                  }}
                 >
                   {revealedClozes.size < content.count ? 'إظهار الكل' : 'إخفاء الكل'}
                 </button>
@@ -1721,6 +2439,16 @@ export function AnkiRichCard({
                   hideMasks={false}
                   requireImage={false}
                   onReady={noopSideReady.current}
+                  frameId="side"
+                  isQuestionSide={false}
+                  amboss={amboss}
+                  onAmbossSelect={handleAmbossSelect}
+                  onAmbossHoverLeave={scheduleHoverClose}
+                  onAmbossDismiss={handleFrameAmbossDismiss}
+                  onAmbossOutsideClick={handleAmbossOutsideClick}
+                  onAmbossEscape={handleAmbossEscapeFromFrame}
+                  onAmbossCycle={cycleAmbossMarker}
+                  registerFrame={registerAmbossFrame}
                 />
               </div>
             )}
@@ -1731,10 +2459,40 @@ export function AnkiRichCard({
               dark={dark}
               media={media}
               inSidePanel={false}
+              amboss={amboss}
+              onAmbossSelect={handleAmbossSelect}
+              onAmbossHoverLeave={scheduleHoverClose}
+              onAmbossDismiss={handleFrameAmbossDismiss}
+              onAmbossOutsideClick={handleAmbossOutsideClick}
+              onAmbossEscape={handleAmbossEscapeFromFrame}
+              onAmbossCycle={cycleAmbossMarker}
+              registerFrame={registerAmbossFrame}
             />
           </aside>
         )}
       </div>
+      {ambossPopover && (
+        <AnkiAmbossPopover
+          phrase={ambossPopover.phrase}
+          anchorRect={ambossPopover.anchorRect}
+          status={ambossPopover.status}
+          definition={ambossPopover.definition}
+          error={ambossPopover.error}
+          pinned={ambossPopover.pinned}
+          dryRun={amboss?.dryRun}
+          previewMode={amboss?.previewMode}
+          saveTargetField={amboss?.saveTargetField}
+          alreadySaved={Boolean(
+            ambossPopover.definition && amboss?.isTermSaved?.(ambossPopover.definition.eid),
+          )}
+          onSaveToCard={amboss?.onSaveToCard}
+          onHoverEnter={cancelHoverClose}
+          onHoverLeave={scheduleHoverClose}
+          onRetry={() => loadAmbossDefinition(ambossPopover.phrase, ambossPopover.anchorRect, true, ambossPopover.restoreFocus, ambossPopover.markerEl)}
+          onClose={dismissAmbossPopover}
+          restoreFocus={ambossPopover.restoreFocus}
+        />
+      )}
       <AnkiImageLightbox image={lightboxImage} onClose={closeLightbox} />
     </ImageLightboxContext.Provider>
   );

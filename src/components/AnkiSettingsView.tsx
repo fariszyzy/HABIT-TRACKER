@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Check, Copy, Eye, EyeOff, KeyRound, RefreshCw, Trash2 } from 'lucide-react';
+import { Check, ChevronDown, Copy, Eye, EyeOff, KeyRound, RefreshCw, Trash2 } from 'lucide-react';
 import type { useAnkiStore } from '../hooks/useAnkiStore';
+import { AMBOSS_HIGHLIGHT_COLOR_PRESETS } from '../lib/ankiAmboss';
 import { DEFAULT_PROFILE_SETTINGS, type ProfileSettings } from '../lib/ankiDb';
 import { formatLastSyncedArabic } from '../lib/ankiCloze';
 import type { QueuedEvent, ReviewHorizon } from '../types/anki';
@@ -364,6 +365,11 @@ export function AnkiSettingsView({
   const [selection, setSelection] = useState<ProfileSettings>(DEFAULT_PROFILE_SETTINGS);
   const [includeMedia, setIncludeMedia] = useState(true);
   const [specialtyDeck, setSpecialtyDeck] = useState('');
+  const [ambossSnippetInput, setAmbossSnippetInput] = useState('');
+  const [ambossSnippetError, setAmbossSnippetError] = useState('');
+  const [ambossSnippetSavedMsg, setAmbossSnippetSavedMsg] = useState('');
+  const [ambossHelpOpen, setAmbossHelpOpen] = useState(false);
+  const [ambossManualOpen, setAmbossManualOpen] = useState(false);
   const copyTimerRef = useRef<number | undefined>(undefined);
   const mountedRef = useRef(true);
 
@@ -1130,6 +1136,264 @@ export function AnkiSettingsView({
                 )}
               </div>
             )}
+
+            {/* Card 3C: Full Phase 2 Arabic RTL AMBOSS Settings */}
+            <div className="anki-s-card" data-testid="anki-amboss-settings-card">
+              <div className="anki-s-card-header">
+                <div className="min-w-0">
+                  <h3 className="anki-s-card-title">تلميحات AMBOSS</h3>
+                  <p className="anki-s-card-subtitle">
+                    تمييز المصطلحات الطبية وعرض تعريفات سريعة مع ذاكرة محلية فورية دون تنفيذ أي سكربتات خارجية.
+                  </p>
+                </div>
+                <span
+                  data-testid="anki-amboss-status-badge"
+                  className={
+                    store.ambossMeta?.status === 'auth_expired' || store.ambossMeta?.status === 'error'
+                      ? 'anki-status-pill anki-status-pill-warn'
+                      : store.ambossMeta?.status === 'offline'
+                        ? 'anki-status-pill anki-status-pill-warn'
+                        : store.ambossMeta?.activeSource
+                          ? 'anki-status-pill anki-status-pill-ok'
+                          : 'anki-status-pill anki-status-pill-muted'
+                  }
+                >
+                  <span className="anki-status-dot" aria-hidden="true" />
+                  <span>
+                    {store.ambossMeta?.status === 'auth_expired'
+                      ? 'انتهت صلاحية الربط — أعد المزامنة من أنكي الحاسوب'
+                      : store.ambossMeta?.status === 'offline'
+                        ? 'غير متصل'
+                        : store.ambossMeta?.activeSource === 'manual'
+                          ? 'ربط يدوي'
+                          : store.ambossMeta?.activeSource === 'template'
+                            ? 'تم الاكتشاف تلقائياً من القوالب'
+                            : 'غير مرتبط'}
+                  </span>
+                </span>
+              </div>
+
+              {(store.dryRunMode || store.previewMode) && (
+                <p className="text-xs text-[var(--anki-amber)] bg-[var(--anki-amber-bg)] border border-[var(--anki-amber-border)] rounded-xl px-3 py-2" data-testid="anki-amboss-mode-notice">
+                  {store.dryRunMode
+                    ? 'في وضع التجربة، تبقى التلميحات تعمل للقراءة فقط باستخدام الإعدادات المحفوظة — تغيير الإعدادات أو مسح الذاكرة معطّل.'
+                    : 'معطّل في وضع المعاينة — لا يتم قراءة أو حفظ بيانات AMBOSS أو الاتصال بالخارج.'}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--anki-border)] bg-[var(--anki-surface-subtle)] px-3 py-2 text-xs">
+                <span className="text-[var(--anki-text-muted)] tabular-nums" data-testid="anki-amboss-cache-count">
+                  محفوظ محلياً: {(store.ambossMeta?.cachedDefinitionsCount ?? 0).toLocaleString('en-US')} مصطلح
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {!store.previewMode && (store.ambossMeta?.status === 'auth_expired' || store.ambossMeta?.status === 'error' || store.ambossMeta?.status === 'offline') && (
+                    <button
+                      type="button"
+                      data-testid="anki-amboss-settings-retry-btn"
+                      onClick={() => run(store.retryAmbossConnection)}
+                      className="anki-v3-btn !min-h-7 !px-2.5 !text-xs gap-1"
+                    >
+                      <RefreshCw className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>إعادة المحاولة</span>
+                    </button>
+                  )}
+                  {store.profileId && (store.ambossMeta?.hasManualSnippet || (store.ambossMeta?.cachedDefinitionsCount ?? 0) > 0) && (
+                    <button
+                      type="button"
+                      data-testid="anki-amboss-clear-btn"
+                      disabled={store.dryRunMode || store.previewMode}
+                      onClick={() => {
+                        setAmbossSnippetInput('');
+                        setAmbossSnippetError('');
+                        setAmbossSnippetSavedMsg('');
+                        run(async () => {
+                          if (store.ambossMeta?.hasManualSnippet) {
+                            await store.clearManualAmbossCredential();
+                          } else {
+                            await store.clearAmbossDefinitionCache();
+                          }
+                        });
+                      }}
+                      className="anki-v3-btn anki-v3-btn-danger !min-h-7 !px-2.5 !text-xs gap-1"
+                    >
+                      <Trash2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>{store.ambossMeta?.hasManualSnippet ? 'قطع الربط ومسح الذاكرة' : 'مسح الذاكرة المؤقتة'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="anki-s-rows">
+                <div className="anki-s-row">
+                  <div className="anki-s-row-meta">
+                    <span className="anki-s-row-label">تفعيل تلميحات AMBOSS</span>
+                    <span className="anki-s-row-hint">يعمل افتراضياً بعد إظهار الإجابة فقط لتفادي كشف الحذف.</span>
+                  </div>
+                  <ToggleSwitch
+                    checked={Boolean(store.ambossSettings?.enabled)}
+                    disabled={!store.profileId || store.dryRunMode || store.previewMode}
+                    testId="anki-amboss-enable-toggle"
+                    label="تفعيل تلميحات AMBOSS"
+                    onChange={checked => {
+                      setAmbossSnippetError('');
+                      setAmbossSnippetSavedMsg('');
+                      run(() => store.updateAmbossSettings({ enabled: checked }));
+                    }}
+                  />
+                </div>
+
+                <div className="anki-s-row">
+                  <div className="anki-s-row-meta">
+                    <span className="anki-s-row-label">إظهار التلميحات على الوجه الأمامي للسؤال</span>
+                    <span className="anki-s-row-hint">تبقى الإجابات المخفية في بطاقات الحذف (Cloze) محمية ولن تُرسَل أو تُميَّز أبداً.</span>
+                  </div>
+                  <ToggleSwitch
+                    checked={Boolean(store.ambossSettings?.showOnQuestion)}
+                    disabled={!store.profileId || store.dryRunMode || store.previewMode}
+                    testId="anki-amboss-show-on-question-toggle"
+                    label="إظهار التلميحات على الوجه الأمامي للسؤال"
+                    onChange={checked => {
+                      run(() => store.updateAmbossSettings({ showOnQuestion: checked }));
+                    }}
+                  />
+                </div>
+
+                <div className="anki-s-row flex-wrap">
+                  <div className="anki-s-row-meta">
+                    <span className="anki-s-row-label">لون خط تمييز المصطلحات</span>
+                    <span className="anki-s-row-hint">يتحدّث مباشرة في البطاقات المفتوحة دون إعادة الاتصال.</span>
+                  </div>
+                  <div
+                    role="radiogroup"
+                    aria-label="لون خط تمييز المصطلحات"
+                    data-testid="anki-amboss-color-presets"
+                    className="flex flex-wrap items-center gap-2"
+                  >
+                    {AMBOSS_HIGHLIGHT_COLOR_PRESETS.map(preset => {
+                      const active = (store.ambossSettings?.highlightColor || '#0fcad4').toLowerCase() === preset.color.toLowerCase();
+                      return (
+                        <button
+                          key={preset.color}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          aria-label={preset.label}
+                          title={preset.label}
+                          data-testid={`anki-amboss-color-${preset.color.slice(1)}`}
+                          disabled={!store.profileId || store.dryRunMode || store.previewMode}
+                          onClick={() => run(() => store.updateAmbossSettings({ highlightColor: preset.color }))}
+                          className={`inline-flex h-8 w-8 items-center justify-center rounded-full border-2 transition-transform cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                            active ? 'scale-105 border-[var(--anki-text)] ring-2 ring-[var(--anki-border-strong)]' : 'border-transparent hover:scale-105'
+                          }`}
+                          style={{ backgroundColor: preset.color }}
+                        >
+                          {active && <Check className="h-3.5 w-3.5 text-white drop-shadow" aria-hidden="true" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {store.ambossMeta?.status === 'auth_expired' && !store.previewMode && (
+                <p role="alert" className="text-xs text-[var(--anki-again)] bg-[var(--anki-again-bg)] border border-[var(--anki-again-border)] rounded-xl px-3 py-2">
+                  انتهت صلاحية ربط AMBOSS — قم بالمزامنة من أنكي الحاسوب
+                </p>
+              )}
+
+              {/* Collapsible Setup Instructions & Optional Manual Snippet Fallback */}
+              <div className="space-y-2 pt-2 border-t border-[var(--anki-border)]">
+                <button
+                  type="button"
+                  data-testid="anki-amboss-help-toggle"
+                  aria-expanded={ambossHelpOpen}
+                  onClick={() => setAmbossHelpOpen(open => !open)}
+                  className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs font-semibold text-[var(--anki-text-muted)] hover:bg-[var(--anki-surface-subtle)] hover:text-[var(--anki-text)] cursor-pointer transition-colors"
+                >
+                  <span>طريقة الإعداد من أنكي الحاسوب</span>
+                  <ChevronDown className={`h-4 w-4 shrink-0 transition-transform ${ambossHelpOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+                </button>
+                {ambossHelpOpen && (
+                  <ol className="list-decimal space-y-1.5 rounded-xl border border-[var(--anki-border)] bg-[var(--anki-surface-subtle)] ps-6 pe-3 py-2.5 text-xs leading-relaxed text-[var(--anki-text-muted)]">
+                    <li>افتح إضافة AMBOSS في أنكي الحاسوب.</li>
+                    <li>انتقل إلى <bdi dir="ltr" className="font-semibold text-[var(--anki-text)]">AMBOSS → Settings → Enable Mobile Support</bdi>.</li>
+                    <li>أعد مزامنة البطاقات من جسر الحاسوب وسيتم اكتشاف الربط تلقائياً.</li>
+                  </ol>
+                )}
+
+                {store.profileId && (
+                  <div className="rounded-xl border border-[var(--anki-border)] overflow-hidden">
+                    <button
+                      type="button"
+                      data-testid="anki-amboss-manual-toggle"
+                      aria-expanded={ambossManualOpen}
+                      onClick={() => setAmbossManualOpen(open => !open)}
+                      className="flex w-full items-center justify-between gap-2 px-3 py-2 text-xs font-semibold text-[var(--anki-text-muted)] hover:bg-[var(--anki-surface-subtle)] hover:text-[var(--anki-text)] cursor-pointer transition-colors"
+                    >
+                      <span>ربط يدوي احتياطي (لصق snippet أو data-addon)</span>
+                      <ChevronDown className={`h-4 w-4 shrink-0 transition-transform ${ambossManualOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+                    </button>
+                    {ambossManualOpen && (
+                      <form
+                        className="space-y-2.5 border-t border-[var(--anki-border)] p-3"
+                        onSubmit={event => {
+                          event.preventDefault();
+                          setAmbossSnippetError('');
+                          setAmbossSnippetSavedMsg('');
+                          const raw = ambossSnippetInput;
+                          setAmbossSnippetInput('');
+                          void store.saveManualAmbossSnippet(raw).then(result => {
+                            if (result.ok) {
+                              setAmbossSnippetSavedMsg('تم حفظ بيانات ربط AMBOSS محلياً على هذا الجهاز.');
+                            } else {
+                              setAmbossSnippetError(result.reason || 'تعذّر التحقق من بيانات AMBOSS.');
+                            }
+                          });
+                        }}
+                      >
+                        <Field label="لصق snippet أو قيمة data-addon يدوياً (مقنّع)">
+                          <input
+                            type="password"
+                            dir="ltr"
+                            autoComplete="off"
+                            value={ambossSnippetInput}
+                            disabled={store.dryRunMode || store.previewMode}
+                            placeholder={store.ambossMeta?.hasManualSnippet ? 'محفوظ محلياً — أدخل قيمة جديدة للاستبدال' : 'data-addon أو <script id="amboss-snippet" ...>'}
+                            data-testid="anki-amboss-snippet-input"
+                            onChange={event => {
+                              setAmbossSnippetInput(event.target.value);
+                              setAmbossSnippetError('');
+                              setAmbossSnippetSavedMsg('');
+                            }}
+                            className="anki-v3-input"
+                          />
+                        </Field>
+                        {ambossSnippetError && (
+                          <p role="alert" className="text-xs text-[var(--anki-again)]" data-testid="anki-amboss-snippet-error">
+                            {ambossSnippetError}
+                          </p>
+                        )}
+                        {ambossSnippetSavedMsg && (
+                          <p role="status" className="text-xs text-[var(--anki-good)]" data-testid="anki-amboss-snippet-saved">
+                            {ambossSnippetSavedMsg}
+                          </p>
+                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="submit"
+                            data-testid="anki-amboss-save-btn"
+                            disabled={store.dryRunMode || store.previewMode || !ambossSnippetInput.trim()}
+                            className="anki-v3-btn anki-v3-btn-primary"
+                          >
+                            حفظ
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
           </section>
         )}
 
