@@ -3,6 +3,7 @@ import { Calendar, Check, Download, FileJson, SlidersHorizontal, Upload, X } fro
 import { SmleSettings, SMLE_CONSTRAINTS } from '../types/smle';
 import { addDays, diffDays, formatArabicShortDate } from '../utils/habitEngine';
 import { formatDaysCount } from '../utils/arabicGrammar';
+import { acquireBodyScrollLock } from '../utils/scrollLock';
 import { DatePickerField } from './DatePickerField';
 
 export interface SmleSettingsBaseProps {
@@ -755,6 +756,8 @@ export function SmleSettingsContent({
 }
 
 function SmleSettingsDrawerInner(props: SmleSettingsDrawerProps) {
+  useEffect(() => acquireBodyScrollLock(), []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') props.onClose();

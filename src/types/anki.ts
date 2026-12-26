@@ -306,7 +306,7 @@ export interface AnkiAmbossSettings {
 }
 
 export const DEFAULT_ANKI_AMBOSS_SETTINGS: AnkiAmbossSettings = {
-  enabled: false,
+  enabled: true,
   showOnQuestion: false,
   highlightColor: '#0fcad4',
 };

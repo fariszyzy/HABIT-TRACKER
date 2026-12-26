@@ -1,4 +1,4 @@
-import { Focus, Monitor, Moon, Plus, Sun } from 'lucide-react';
+import { Focus, Plus } from 'lucide-react';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ResolvedTheme, ThemePreference } from '../hooks/useThemeMode';
 
@@ -9,7 +9,7 @@ interface TopBarProps {
   onSelectView: (view: AppView) => void;
   onOpenNewHabit: () => void;
   ankiDueCount?: number;
-  theme: ResolvedTheme;
+  theme?: ResolvedTheme;
   themePreference?: ThemePreference;
   onSelectTheme?: (preference: ThemePreference) => void;
   onToggleTheme?: () => void;
@@ -25,37 +25,15 @@ const NAV_ITEMS: { id: AppView; label: string }[] = [
   { id: 'settings', label: 'الإعدادات' },
 ];
 
-const THEME_OPTIONS: { id: ThemePreference; label: string; ariaLabel: string; Icon: typeof Sun }[] = [
-  { id: 'light', label: 'فاتح', ariaLabel: 'المظهر الفاتح', Icon: Sun },
-  { id: 'dark', label: 'داكن', ariaLabel: 'المظهر الداكن', Icon: Moon },
-  { id: 'system', label: 'النظام', ariaLabel: 'اتّباع مظهر النظام', Icon: Monitor },
-];
-
 export function TopBar({
   activeView,
   onSelectView,
   onOpenNewHabit,
   ankiDueCount = 0,
-  theme,
-  themePreference,
-  onSelectTheme,
-  onToggleTheme,
   focusMode = false,
   onToggleFocusMode,
 }: TopBarProps) {
   if (focusMode) return null;
-
-  const activePreference: ThemePreference = themePreference ?? theme;
-
-  const handleSelectPreference = (next: ThemePreference) => {
-    if (onSelectTheme) {
-      onSelectTheme(next);
-      return;
-    }
-    if (onToggleTheme && next !== theme && next !== 'system') {
-      onToggleTheme();
-    }
-  };
 
   return (
     <header className="sticky top-0 z-30 bg-[#F6F3EE]/90 backdrop-blur-md border-b border-[#1C1917]/[0.06]">
@@ -122,7 +100,7 @@ export function TopBar({
           })}
         </nav>
 
-        {/* Zone 3: Focus Mode Toggle + 3-Way Theme Switch + Install Prompt + Primary Action */}
+        {/* Zone 3: Focus Mode Toggle + Install Prompt + Primary Action */}
         <div className="flex items-center gap-1.5 lg:gap-2 shrink-0 min-w-0">
           {onToggleFocusMode && (
             <button
@@ -138,32 +116,6 @@ export function TopBar({
               <span className="hidden xl:inline">وضع التركيز</span>
             </button>
           )}
-
-          <div
-            role="group"
-            aria-label="المظهر"
-            data-testid="topbar-theme-switch"
-            className="theme-seg inline-flex items-center shrink-0"
-          >
-            {THEME_OPTIONS.map(({ id, label, ariaLabel, Icon }) => {
-              const pressed = activePreference === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  data-testid={`topbar-theme-${id}`}
-                  aria-pressed={pressed}
-                  aria-label={ariaLabel}
-                  title={label}
-                  onClick={() => handleSelectPreference(id)}
-                  className="theme-seg-btn inline-flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer"
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span className="hidden lg:inline">{label}</span>
-                </button>
-              );
-            })}
-          </div>
 
           <PWAInstallButton variant="compact" />
           <button

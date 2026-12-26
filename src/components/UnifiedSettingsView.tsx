@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Bell,
+  BellPlus,
   BookOpen,
   Cloud,
   Download,
@@ -192,7 +193,7 @@ function GeneralSettingsSection({
           <div className="anki-s-row">
             <div className="anki-s-row-meta">
               <span className="anki-s-row-label">مظهر إيقاع</span>
-              <span className="anki-s-row-hint">متزامن مباشرة مع زر المظهر في الشريط العلوي.</span>
+              <span className="anki-s-row-hint">اختر بين المظهر الفاتح أو الداكن أو اتّباع مظهر النظام.</span>
             </div>
             <div className="anki-s-row-control">
               <div
@@ -353,12 +354,39 @@ function HabitRemindersCard({
   const [permission, setPermission] = useState<NotificationState>(() => readNotificationState());
   const [busyId, setBusyId] = useState<string | null>(null);
   const [draftTimes, setDraftTimes] = useState<Record<string, string>>({});
+  const [editingIds, setEditingIds] = useState<Record<string, boolean>>({});
   const latestDraftRef = useRef<Record<string, string>>({});
+  const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setPermission(readNotificationState());
   }, []);
+
+  const openTimeEditor = (habitId: string) => {
+    setEditingIds((prev) => ({ ...prev, [habitId]: true }));
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        const input = inputRefs.current[habitId];
+        if (!input) return;
+        input.focus();
+        try {
+          (input as HTMLInputElement & { showPicker?: () => void }).showPicker?.();
+        } catch {
+          // Browsers without showPicker or requiring direct gesture fall back to focused input
+        }
+      });
+    }
+  };
+
+  const closeTimeEditor = (habitId: string) => {
+    setEditingIds((prev) => {
+      if (!prev[habitId]) return prev;
+      const next = { ...prev };
+      delete next[habitId];
+      return next;
+    });
+  };
 
   const handleRequestPermission = async () => {
     if (typeof window === 'undefined' || typeof Notification === 'undefined') {
@@ -468,37 +496,63 @@ function HabitRemindersCard({
           {habits.map((habit) => {
             const isBusy = busyId === habit.id;
             const displayedTime = habit.id in draftTimes ? draftTimes[habit.id] : habit.reminderTime;
+            const isEditing = Boolean(editingIds[habit.id]);
+            const showTimeInput = Boolean(displayedTime) || isEditing;
             return (
               <div key={habit.id} className="anki-s-row" data-testid={`settings-reminder-row-${habit.id}`}>
                 <div className="anki-s-row-meta">
                   <span className="anki-s-row-label">{habit.title}</span>
                   <span className="anki-s-row-hint">
                     {displayedTime
-                      ? `تذكير يومي عند ${displayedTime} (اتركه فارغاً لإلغائه).`
-                      : 'دون تذكير — اختر وقتاً لإرسال إشعار عند عدم الإنجاز.'}
+                      ? `تذكير يومي عند ${displayedTime} (اضغط إلغاء لحذفه).`
+                      : 'دون تذكير حالياً — اضغط لإضافة وقت تذكير يومي.'}
                   </span>
                 </div>
                 <div className="anki-s-row-control">
-                  <input
-                    type="time"
-                    dir="ltr"
-                    aria-label={`وقت تذكير ${habit.title}`}
-                    data-testid={`settings-reminder-time-${habit.id}`}
-                    value={displayedTime}
-                    onChange={(event) => void handleChangeTime(habit.id, event.target.value)}
-                    className="anki-v3-input !w-[132px] tabular-nums"
-                  />
-                  {displayedTime && (
+                  {showTimeInput ? (
+                    <>
+                      <input
+                        ref={(el) => {
+                          inputRefs.current[habit.id] = el;
+                        }}
+                        type="time"
+                        dir="ltr"
+                        aria-label={`وقت تذكير ${habit.title}`}
+                        data-testid={`settings-reminder-time-${habit.id}`}
+                        value={displayedTime}
+                        onChange={(event) => {
+                          const nextVal = event.target.value;
+                          void handleChangeTime(habit.id, nextVal);
+                          if (!nextVal) closeTimeEditor(habit.id);
+                        }}
+                        className="anki-v3-input !w-[132px] tabular-nums"
+                      />
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        aria-label={displayedTime ? `إلغاء تذكير ${habit.title}` : `إغلاق اختيار وقت ${habit.title}`}
+                        data-testid={displayedTime ? `settings-reminder-clear-${habit.id}` : `settings-reminder-cancel-${habit.id}`}
+                        onClick={() => {
+                          closeTimeEditor(habit.id);
+                          if (displayedTime) void handleChangeTime(habit.id, '');
+                        }}
+                        className="anki-v3-btn !min-h-10 !px-3 !text-xs"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>إلغاء</span>
+                      </button>
+                    </>
+                  ) : (
                     <button
                       type="button"
                       disabled={isBusy}
-                      aria-label={`إلغاء تذكير ${habit.title}`}
-                      data-testid={`settings-reminder-clear-${habit.id}`}
-                      onClick={() => void handleChangeTime(habit.id, '')}
-                      className="anki-v3-btn !min-h-10 !px-3 !text-xs"
+                      aria-label={`إضافة تذكير لعادة ${habit.title}`}
+                      data-testid={`settings-reminder-add-${habit.id}`}
+                      onClick={() => openTimeEditor(habit.id)}
+                      className="anki-v3-btn !min-h-10 !px-3.5 !text-xs gap-1.5"
                     >
-                      <X className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>إلغاء</span>
+                      <BellPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>إضافة تذكير</span>
                     </button>
                   )}
                 </div>

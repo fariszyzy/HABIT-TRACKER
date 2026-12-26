@@ -545,7 +545,7 @@ describe('Phase 2 Anki UI components', () => {
     assert.match(allHtml, /data-testid="anki-preview-settings-exit-btn"/);
   });
 
-  it('TopBar renders 3-way segmented theme switch and pure Focus Mode hides entire header bar', () => {
+  it('TopBar omits theme switch (lives in Settings) and pure Focus Mode hides entire header bar', () => {
     const normalHtml = renderToStaticMarkup(
       <TopBar
         activeView="anki"
@@ -564,10 +564,7 @@ describe('Phase 2 Anki UI components', () => {
     assert.match(normalHtml, /aria-label="إضافة عادة جديدة"/);
     assert.match(normalHtml, /data-testid="topbar-anki-due-badge"[^>]*>12</);
     assert.match(normalHtml, /data-testid="topbar-focus-toggle"[^>]*aria-pressed="false"/);
-    assert.match(normalHtml, /data-testid="topbar-theme-switch"/);
-    assert.match(normalHtml, /data-testid="topbar-theme-light"[^>]*aria-pressed="false"/);
-    assert.match(normalHtml, /data-testid="topbar-theme-dark"[^>]*aria-pressed="false"/);
-    assert.match(normalHtml, /data-testid="topbar-theme-system"[^>]*aria-pressed="true"/);
+    assert.doesNotMatch(normalHtml, /data-testid="topbar-theme-switch"/);
 
     const focusedHtml = renderToStaticMarkup(
       <TopBar

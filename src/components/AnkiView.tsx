@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Check, ExternalLink, Flag, Link2, Plus, Search, Settings, SkipForward, SlidersHorizontal, SquarePen, Undo2, X } from 'lucide-react';
+import { Check, ExternalLink, Flag, Link2, Pencil, Plus, Search, Settings, SkipForward, SlidersHorizontal, Undo2, X } from 'lucide-react';
 import type { useAnkiStore } from '../hooks/useAnkiStore';
 import { isAmbossTermSavedInHtml, selectAmbossSaveTargetField } from '../lib/ankiAmboss';
 import { formatLastSyncedArabic, stripAnkiHtml } from '../lib/ankiCloze';
@@ -540,7 +540,7 @@ function ReviewStage({
               title="تعديل البطاقة محلياً (E)"
               onClick={startEdit}
             >
-              <SquarePen className="w-3.5 h-3.5 shrink-0 opacity-75" aria-hidden="true" />
+              <Pencil className="w-3.5 h-3.5 shrink-0 opacity-75" aria-hidden="true" />
               <span>تعديل محلياً</span>
             </button>
           )}
@@ -1015,7 +1015,7 @@ export function AnkiView({
   };
 
   return (
-    <div className="mx-auto max-w-[1160px] pt-2.5 sm:pt-3 pb-20 text-[#1C1917] space-y-2.5" dir="rtl">
+    <div className="anki-page text-[#1C1917] space-y-2.5" dir="rtl">
       {!focusMode && store.previewMode && (
         <aside
           data-testid="anki-preview-banner"
@@ -1045,9 +1045,9 @@ export function AnkiView({
         <ConflictResolver row={previewConflictRow} store={store} close={() => setPreviewConflictId(undefined)} />
       )}
       {!focusMode && (
-      <header className="anki-view-header flex flex-wrap items-center justify-between gap-3 px-1 pb-1">
+      <header className="anki-view-header">
         <div className="flex flex-wrap items-center gap-3 min-w-0">
-          <h1 className="font-display text-xl sm:text-2xl font-bold leading-tight text-[var(--anki-text)]">مراجعة أنكي</h1>
+          <h1 className="anki-page-title">مراجعة أنكي</h1>
           {showHeaderQuickPill && (
             <button
               type="button"

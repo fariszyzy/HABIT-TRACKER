@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Pencil } from 'lucide-react';
 import {
   ARABIC_WEEKDAYS,
   DayNotesMap,
@@ -16,6 +17,9 @@ import {
   parseDateKeyUTC,
 } from '../utils/habitEngine';
 import { resolveHabitIcon } from '../utils/habitIcons';
+import { acquireBodyScrollLock } from '../utils/scrollLock';
+import { AutoGrowTextarea } from './AutoGrowTextarea';
+import { QuitShieldIcon } from './QuitShieldIcon';
 
 export interface DayDetailDrawerProps {
   dateKey: string | null;
@@ -71,6 +75,8 @@ function DayDetailDrawerContent({
       }
     };
   }, []);
+
+  useEffect(() => acquireBodyScrollLock(), []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -168,7 +174,7 @@ function DayDetailDrawerContent({
               aria-pressed={isDone}
               onClick={() => onToggleDay(habit.id, dateKey)}
             >
-              {isDone ? (isQuit ? '🛡️' : '✓') : isFrozen ? '❄️' : '+'}
+              {isDone ? (isQuit ? <QuitShieldIcon className="w-4 h-4" filled /> : '✓') : isFrozen ? '❄️' : '+'}
             </button>
             <div className="min-w-0">
               <div className="ht-dh-title">{habit.title}</div>
@@ -213,7 +219,7 @@ function DayDetailDrawerContent({
                 title="تعديل"
                 onClick={() => onEditHabit(habit)}
               >
-                ✎
+                <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             )}
           </div>
@@ -221,12 +227,17 @@ function DayDetailDrawerContent({
 
         {openUpdateId === habit.id && (
           <div className="ht-inline-update">
-            <input
-              type="text"
+            <AutoGrowTextarea
+              singleLine
+              minHeight={34}
+              maxHeight={160}
               data-testid={`day-drawer-note-input-${habit.id}`}
               maxLength={HABIT_CONSTRAINTS.logNoteMaxLength}
               value={updateDraft}
               onChange={(e) => setUpdateDraft(e.target.value)}
+              onEnterSubmit={() => {
+                if (!savingNote) void handleSaveHabitUpdate(habit.id);
+              }}
               placeholder="أضف تحديثاً قصيراً لهذا اليوم..."
             />
             <button
@@ -362,9 +373,11 @@ function DayDetailDrawerContent({
               </span>
             </summary>
             <div className="ht-journal-acc-body">
-              <textarea
+              <AutoGrowTextarea
                 id="drawer-day-note"
                 data-testid="day-journal-textarea"
+                minHeight={84}
+                maxHeight={320}
                 maxLength={HABIT_CONSTRAINTS.dayNoteMaxLength}
                 value={dayDraft}
                 onChange={(e) => {

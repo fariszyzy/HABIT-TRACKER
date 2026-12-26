@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Pencil } from 'lucide-react';
 import {
   ARABIC_WEEKDAYS,
   CellStatus,
@@ -19,6 +20,7 @@ import {
   getHabitLifecycleState,
 } from '../utils/habitEngine';
 import { resolveHabitIcon } from '../utils/habitIcons';
+import { QuitShieldIcon } from './QuitShieldIcon';
 
 export type HabitMatrixFilter = 'all' | 'pending' | 'today' | 'build' | 'quit';
 export type HabitMatrixSort = 'priority' | 'rate' | 'freq';
@@ -190,8 +192,6 @@ export function HabitMatrixBoard({
   currentWeekStats,
   logs,
   excuses,
-  logNotes,
-  dayNotes,
   todayKey,
   linkedSmleHabitId,
   smleProgress,
@@ -275,12 +275,6 @@ export function HabitMatrixBoard({
     () => (shouldGroup ? groupMatrixHabitsByToday(displayList, weekStats, todayKey) : []),
     [shouldGroup, displayList, weekStats, todayKey]
   );
-
-  const hasNoteForDate = (dateKey: string): boolean => {
-    if (dayNotes[dateKey]?.trim()) return true;
-    const suffix = `_${dateKey}`;
-    return Object.entries(logNotes).some(([k, v]) => k.endsWith(suffix) && v.trim().length > 0);
-  };
 
   const filterTabs: { id: HabitMatrixFilter; label: string; count: number }[] = [
     { id: 'all', label: 'الكل', count: counts.all },
@@ -369,7 +363,7 @@ export function HabitMatrixBoard({
                 title="منجزة — اضغط للتراجع"
                 onClick={() => onToggleDay(habit.id, dk)}
               >
-                {isQuit ? '🛡️' : '✓'}
+                {isQuit ? <QuitShieldIcon className="w-[18px] h-[18px]" filled /> : '✓'}
               </button>
             );
           } else if (status === 'due_today' || status === 'missed') {
@@ -464,7 +458,7 @@ export function HabitMatrixBoard({
             title="تعديل العادة"
             onClick={() => onEditHabit(habit)}
           >
-            ✎
+            <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -589,7 +583,6 @@ export function HabitMatrixBoard({
               {weekStats.days.map((day) => {
                 const dayMeta = ARABIC_WEEKDAYS[day.weekdayIndex];
                 const dayNum = Number(day.dateKey.slice(8, 10));
-                const hasNote = hasNoteForDate(day.dateKey);
                 return (
                   <button
                     key={day.dateKey}
@@ -600,14 +593,7 @@ export function HabitMatrixBoard({
                     onClick={() => onInspectDay(day.dateKey)}
                   >
                     <span className="dname">{dayMeta.short}</span>
-                    <span className="dnum">
-                      {hasNote && (
-                        <span data-testid={`day-note-dot-${day.dateKey}`} aria-label="يوجد مذكرة">
-                          📝
-                        </span>
-                      )}
-                      {day.isToday ? `اليوم ${dayNum}` : dayNum}
-                    </span>
+                    <span className="dnum">{dayNum}</span>
                   </button>
                 );
               })}
@@ -775,7 +761,8 @@ export function HabitMatrixBoard({
                   className="ht-btn-sec !h-[34px] !text-xs"
                   onClick={() => onEditHabit(habit)}
                 >
-                  ✎ تعديل
+                  <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>تعديل</span>
                 </button>
               </section>
             );

@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import type { useAnkiStore } from '../hooks/useAnkiStore';
+import { AutoGrowTextarea } from './AutoGrowTextarea';
 
 const AnkiIoEditor = lazy(() => import('./AnkiIoEditor').then(m => ({ default: m.AnkiIoEditor })));
 
@@ -90,7 +91,7 @@ export function AnkiAddNoteModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-black/50 backdrop-blur-xs"
+      className="anki-modal-backdrop fixed z-50 flex items-center justify-center p-3 sm:p-5 bg-black/50 backdrop-blur-xs"
       onClick={event => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -103,7 +104,7 @@ export function AnkiAddNoteModal({
         aria-modal="true"
         aria-labelledby="anki-add-note-title"
         data-testid="anki-add-note-modal"
-        className="anki-modal-surface flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl outline-none"
+        className="anki-modal-surface flex w-full max-w-2xl flex-col overflow-hidden rounded-3xl outline-none"
       >
         <header className="anki-modal-header flex shrink-0 items-center justify-between gap-3 border-b border-[var(--anki-border)] px-4 sm:px-5 py-3.5">
           <h2 id="anki-add-note-title" className="font-display text-base sm:text-lg font-bold text-[var(--anki-text)]">
@@ -230,11 +231,13 @@ export function AnkiAddNoteModal({
             >
               {model?.fields.map((name, index) => (
                 <ModalField label={name} key={`${model.id}-${name}`}>
-                  <textarea
+                  <AutoGrowTextarea
                     name={name}
                     dir="auto"
                     className="anki-v3-input"
                     rows={3}
+                    minHeight={76}
+                    maxHeight={300}
                     required={index === 0}
                     disabled={submitting || store.dryRunMode}
                   />

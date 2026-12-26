@@ -159,10 +159,11 @@ describe('Phase 4 Habits Weekly Rhythm Matrix UI', () => {
     assert.match(html, /الأولوية اليوم/);
     assert.doesNotMatch(html, /<select\b/);
 
-    // 7 day headers rendered once + Today pill + note icon on Sunday
+    // 7 day headers rendered once + Today pill without 'اليوم' prefix or note emoji span
     assert.equal((html.match(/data-testid="matrix-head-day-/g) ?? []).length, 7);
-    assert.match(html, /اليوم 25/);
-    assert.match(html, /day-note-dot-2026-12-20/);
+    assert.match(html, /data-testid="matrix-head-day-2026-12-25"[^>]*is-today[^>]*>[\s\S]*?<span class="dnum">25<\/span>/);
+    assert.doesNotMatch(html, /اليوم 25/);
+    assert.doesNotMatch(html, /day-note-dot-2026-12-20/);
 
     // Priority groups
     assert.match(html, /متبقية اليوم \(2\)/);

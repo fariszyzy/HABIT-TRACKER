@@ -33,11 +33,13 @@ import {
   computeElapsedWeekStats,
   getWeekStartKey,
 } from './utils/habitEngine';
+import { useKeyboardViewportSync } from './utils/keyboardViewport';
 
 const AnkiView = lazy(() => import('./components/AnkiView').then(module => ({ default: module.AnkiView })));
 const SMLE_HABIT_INIT_KEY = 'iqa_smle_habit_init_v1';
 
 export default function App() {
+  useKeyboardViewportSync();
   const store = useHabitStore();
   const smle = useSmleStore(store.user, store.authReady, store.todayKey);
   const anki = useAnkiStore();

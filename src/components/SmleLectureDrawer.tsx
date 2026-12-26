@@ -14,6 +14,8 @@ import {
 } from '../lib/fsrs';
 import { formatReviewCount } from '../utils/arabicGrammar';
 import { formatArabicShortDate } from '../utils/habitEngine';
+import { acquireBodyScrollLock } from '../utils/scrollLock';
+import { AutoGrowTextarea } from './AutoGrowTextarea';
 
 interface SmleLectureDrawerProps {
   open: boolean;
@@ -128,6 +130,8 @@ function SmleLectureDrawerInner({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+
+  useEffect(() => acquireBodyScrollLock(), []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -320,8 +324,8 @@ function SmleLectureDrawerInner({
               </label>
 
               {useCustomSpecialty ? (
-                <input
-                  type="text"
+                <AutoGrowTextarea
+                  singleLine
                   dir="auto"
                   maxLength={SMLE_CONSTRAINTS.specialtyMaxLength}
                   value={customSpecialty}
@@ -361,11 +365,12 @@ function SmleLectureDrawerInner({
                       {bulkLineCount} محاضرة
                     </span>
                   </label>
-                  <textarea
+                  <AutoGrowTextarea
                     id="smle-bulk-input"
                     data-testid="smle-bulk-input"
                     dir="ltr"
-                    style={{ minHeight: 170 }}
+                    minHeight={160}
+                    maxHeight={360}
                     value={bulkText}
                     onChange={(e) => setBulkText(e.target.value)}
                     placeholder={`Acute Coronary Syndrome (STEMI/NSTEMI)\nAtrial Fibrillation & Anticoagulation\nCommunity-Acquired Pneumonia\nChronic Kidney Disease & Electrolytes`}
@@ -405,10 +410,10 @@ function SmleLectureDrawerInner({
                   <label htmlFor="smle-title-input">
                     <span>عنوان المحاضرة / الموضوع الطبي</span>
                   </label>
-                  <input
+                  <AutoGrowTextarea
                     id="smle-title-input"
                     data-testid="smle-title-input"
-                    type="text"
+                    singleLine
                     dir="auto"
                     required
                     maxLength={SMLE_CONSTRAINTS.titleMaxLength}
@@ -432,10 +437,12 @@ function SmleLectureDrawerInner({
                       تُخفى تلقائياً أثناء التسميع
                     </span>
                   </label>
-                  <textarea
+                  <AutoGrowTextarea
                     id="smle-notes-input"
                     dir="auto"
-                    rows={5}
+                    rows={4}
+                    minHeight={108}
+                    maxHeight={360}
                     maxLength={SMLE_CONSTRAINTS.highYieldNotesMaxLength}
                     value={highYieldNotes}
                     onChange={(e) => setHighYieldNotes(e.target.value)}
@@ -448,14 +455,15 @@ function SmleLectureDrawerInner({
                   <label htmlFor="smle-link-input">
                     <span>رابط الشرائح أو الملاحظات — Obsidian / Notion / Drive</span>
                   </label>
-                  <input
+                  <AutoGrowTextarea
                     id="smle-link-input"
-                    type="text"
+                    singleLine
                     dir="ltr"
                     maxLength={SMLE_CONSTRAINTS.resourceLinkMaxLength}
                     value={resourceLink}
                     onChange={(e) => setResourceLink(e.target.value)}
                     placeholder="https://... or obsidian://open?vault=SMLE&file=..."
+                    className="break-all"
                   />
                 </div>
 

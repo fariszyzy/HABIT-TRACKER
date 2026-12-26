@@ -1464,7 +1464,7 @@ export function useAnkiStore() {
     syncWithAnkiDesktop, syncChanges, collectionId,
     previewMode, previewNotice, enterPreviewMode, exitPreviewMode, triggerPreviewConflict,
     dryRunMode: dryRunMatchesProfile, dryRunNotice: dryRunMatchesProfile ? dryRunNotice : undefined, enterDryRunMode, exitDryRunMode, clearDryRunNotice,
-    ambossSettings: previewMode ? DEFAULT_ANKI_AMBOSS_SETTINGS : ambossSettings,
+    ambossSettings: previewMode ? { ...DEFAULT_ANKI_AMBOSS_SETTINGS, enabled: false } : ambossSettings,
     ambossCredential: previewMode ? undefined : ambossCredential,
     ambossMeta,
     updateAmbossSettings,

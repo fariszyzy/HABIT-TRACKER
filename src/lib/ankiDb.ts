@@ -174,7 +174,7 @@ export class AnkiDb {
     return this.run(['settings'], 'readonly', async tx => {
       const saved = await this.get<Partial<AnkiAmbossSettings>>(tx, 'settings', [profileId, 'amboss-settings']);
       return {
-        enabled: saved?.enabled === true,
+        enabled: typeof saved?.enabled === 'boolean' ? saved.enabled : DEFAULT_ANKI_AMBOSS_SETTINGS.enabled,
         showOnQuestion: saved?.showOnQuestion === true,
         highlightColor: typeof saved?.highlightColor === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(saved.highlightColor)
           ? saved.highlightColor
@@ -188,8 +188,9 @@ export class AnkiDb {
     return this.run(['settings'], 'readwrite', async tx => {
       const key = [profileId, 'amboss-settings'];
       const old = await this.get<Partial<AnkiAmbossSettings>>(tx, 'settings', key);
+      const oldEnabled = typeof old?.enabled === 'boolean' ? old.enabled : DEFAULT_ANKI_AMBOSS_SETTINGS.enabled;
       const next: AnkiAmbossSettings = {
-        enabled: changes.enabled ?? (old?.enabled === true),
+        enabled: changes.enabled ?? oldEnabled,
         showOnQuestion: changes.showOnQuestion ?? (old?.showOnQuestion === true),
         highlightColor: typeof changes.highlightColor === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(changes.highlightColor)
           ? changes.highlightColor

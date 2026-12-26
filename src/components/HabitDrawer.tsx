@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Archive, Trash2 } from 'lucide-react';
+import { Archive, Target, Trash2 } from 'lucide-react';
 import {
   ARABIC_WEEKDAYS,
   CadenceType,
@@ -25,7 +25,10 @@ import {
   IconCategory,
   resolveHabitIcon,
 } from '../utils/habitIcons';
+import { acquireBodyScrollLock } from '../utils/scrollLock';
+import { AutoGrowTextarea } from './AutoGrowTextarea';
 import { DatePickerField } from './DatePickerField';
+import { QuitShieldIcon } from './QuitShieldIcon';
 
 export interface HabitDrawerProps {
   open: boolean;
@@ -93,6 +96,8 @@ function HabitDrawerInner({
   const [notifPerm, setNotifPerm] = useState<NotificationPermission>(
     notifSupported ? Notification.permission : 'denied'
   );
+
+  useEffect(() => acquireBodyScrollLock(), []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -361,7 +366,8 @@ function HabitDrawerInner({
               className={form.habitType === 'build' ? 'active' : ''}
               onClick={() => handleHabitTypeChange('build')}
             >
-              🎯 بناء عادة
+              <Target className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>بناء عادة</span>
             </button>
             <button
               type="button"
@@ -370,7 +376,8 @@ function HabitDrawerInner({
               className={form.habitType === 'quit' ? 'active' : ''}
               onClick={() => handleHabitTypeChange('quit')}
             >
-              🛡️ قطع عادة (امتناع)
+              <QuitShieldIcon className="w-4 h-4 shrink-0" />
+              <span>قطع عادة (امتناع)</span>
             </button>
           </div>
 
@@ -389,9 +396,9 @@ function HabitDrawerInner({
               >
                 <SelectedIcon className="w-5 h-5" strokeWidth={2} />
               </button>
-              <input
+              <AutoGrowTextarea
                 id="habit-title-input"
-                type="text"
+                singleLine
                 className="ht-name-in"
                 data-testid="habit-title-input"
                 maxLength={HABIT_CONSTRAINTS.titleMaxLength}
@@ -838,15 +845,16 @@ function HabitDrawerInner({
               </span>
             </summary>
             <div className="ht-opt-acc-body">
-              <input
+              <AutoGrowTextarea
                 id="habit-note-input"
                 data-testid="habit-note-input"
-                type="text"
+                singleLine
+                minHeight={38}
                 maxLength={HABIT_CONSTRAINTS.noteMaxLength}
                 value={form.note}
                 onChange={(e) => setForm((prev) => ({ ...prev, note: e.target.value }))}
                 placeholder="تفاصيل سريعة تساعدك على الالتزام..."
-                className="ht-name-in !h-[38px] !text-[13px]"
+                className="ht-name-in !text-[13px]"
               />
             </div>
           </details>

@@ -10,6 +10,7 @@ import {
 } from '../lib/ankiFieldHtml';
 import { prepareAttachmentWithMeta } from '../lib/ankiMedia';
 import { AnkiImageLightbox, type LightboxImage } from './AnkiImageLightbox';
+import { AutoGrowTextarea } from './AutoGrowTextarea';
 
 export interface NewAttachmentEntry {
   media: LocalMedia;
@@ -447,16 +448,18 @@ export function AnkiCardEditor({
 
         {/* Editable Text Area (skipped by default for pure image fields) */}
         {showTextarea && (
-          <textarea
+          <AutoGrowTextarea
             id={`anki-edit-input-${field.name}`}
             data-testid={`anki-edit-textarea-${field.name}`}
             dir="auto"
             rows={field.name === 'Text' || field.name === 'Extra' || field.name === 'Back Extra' || field.name === 'Lecture Notes' ? 4 : 3}
+            minHeight={76}
+            maxHeight={380}
             value={draft[field.name] ?? ''}
             disabled={isBusy}
             placeholder={field.hasRichHtml ? 'محتوى الحقل (يدعم تنسيق HTML و{{c1::...}} و[sound:...])' : 'اكتب نص الحقل أو الصق صورة بـ Ctrl+V…'}
             onChange={event => setDraft(current => ({ ...current, [field.name]: event.target.value }))}
-            className="anki-v3-input !min-h-[76px] resize-y text-sm leading-relaxed"
+            className="anki-v3-input !min-h-[76px] text-sm leading-relaxed"
           />
         )}
 

@@ -193,7 +193,7 @@ function makeUnifiedProps(
 }
 
 describe('Phase 3 Unified Settings Window', () => {
-  it('1. TopBar replaces المزامنة with الإعدادات while preserving 3-way theme toggle and focus toggle', () => {
+  it('1. TopBar replaces المزامنة with الإعدادات while omitting theme toggle (kept in Settings) and preserving focus toggle', () => {
     const html = renderToStaticMarkup(
       <TopBar
         activeView="settings"
@@ -209,7 +209,7 @@ describe('Phase 3 Unified Settings Window', () => {
 
     assert.match(html, />الإعدادات</);
     assert.doesNotMatch(html, />المزامنة</);
-    assert.match(html, /data-testid="topbar-theme-system"[^>]*aria-pressed="true"/);
+    assert.doesNotMatch(html, /data-testid="topbar-theme-switch"/);
     assert.match(html, /data-testid="topbar-focus-toggle"/);
   });
 
@@ -236,7 +236,16 @@ describe('Phase 3 Unified Settings Window', () => {
   });
 
   it('3. renders Habits & Reminders category with embedded SyncView (no duplicate PWA cards) and real reminder inputs', () => {
-    const html = renderToStaticMarkup(<UnifiedSettingsView {...makeUnifiedProps('habits')} />);
+    const html = renderToStaticMarkup(
+      <UnifiedSettingsView
+        {...makeUnifiedProps('habits', {
+          habits: [
+            makeHabit(),
+            { ...makeHabit(), id: 'hab_2', title: 'شرب 2 لتر ماء', reminderTime: '' },
+          ],
+        })}
+      />
+    );
 
     assert.match(html, /data-testid="settings-section-habits"/);
     assert.match(html, /الوضع المحلي النشط/);
@@ -247,6 +256,10 @@ describe('Phase 3 Unified Settings Window', () => {
     assert.match(reminderInput[0], /dir="ltr"/);
     assert.match(reminderInput[0], /value="19:30"/);
     assert.match(html, /data-testid="settings-reminder-clear-hab_1"/);
+    // Habit without reminder shows clean add-reminder button instead of blank time input
+    assert.match(html, /data-testid="settings-reminder-add-hab_2"/);
+    assert.match(html, /إضافة تذكير/);
+    assert.doesNotMatch(html, /data-testid="settings-reminder-time-hab_2"/);
     // Zero duplicate PWA cards inside Habits category
     assert.doesNotMatch(html, /تحديث نسخة التطبيق/);
     assert.doesNotMatch(html, /تثبيت «إيقاع» على الشاشة الرئيسية/);
@@ -315,6 +328,7 @@ describe('Phase 3 Unified Settings Window', () => {
           returnTarget: 'smle',
           ankiStore: makeAnkiStoreStub({
             previewMode: true,
+            ambossSettings: { ...DEFAULT_ANKI_AMBOSS_SETTINGS, enabled: false },
             ambossMeta: {
               hasTemplateSnippet: false,
               hasManualSnippet: false,
@@ -327,11 +341,13 @@ describe('Phase 3 Unified Settings Window', () => {
       />
     );
 
+    assert.equal(DEFAULT_ANKI_AMBOSS_SETTINGS.enabled, true);
     assert.match(previewHtml, /العودة لمراجعة SMLE/);
     assert.match(previewHtml, /data-testid="anki-preview-banner"/);
     const prevEnable = previewHtml.match(/<input[^>]*data-testid="anki-amboss-enable-toggle"[^>]*>/);
     assert.ok(prevEnable, 'AMBOSS enable toggle should render in preview mode');
     assert.match(prevEnable[0], /disabled=""/);
+    assert.doesNotMatch(prevEnable[0], /checked=""/);
     assert.match(previewHtml, /معطّل في وضع المعاينة/);
   });
 });
