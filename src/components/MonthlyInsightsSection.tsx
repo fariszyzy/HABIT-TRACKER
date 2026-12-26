@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Flame, TrendingDown, TrendingUp, Trophy } from 'lucide-react';
-import { ARABIC_WEEKDAYS, Habit, HabitExcusesMap, HabitLogsMap } from '../types/habit';
-import { formatDaysCount, formatLoggedAchievements } from '../utils/arabicGrammar';
+import { CalendarDays, ChartNoAxesColumnIncreasing, ChevronLeft, ChevronRight } from 'lucide-react';
+import { ARABIC_MONTHS, ARABIC_WEEKDAYS, Habit, HabitExcusesMap, HabitLogsMap, MonthlyDayCell } from '../types/habit';
+import { formatArabicCount, formatDaysCount, formatScheduledRatioPhrase } from '../utils/arabicGrammar';
 import { computeMonthlyAnalytics, formatArabicShortDate, parseDateKeyUTC } from '../utils/habitEngine';
 import { resolveHabitIcon } from '../utils/habitIcons';
 
@@ -13,235 +13,191 @@ interface MonthlyInsightsSectionProps {
   onInspectDay: (dateKey: string) => void;
 }
 
-const HEATMAP_STYLES: Record<0 | 1 | 2 | 3 | 4, string> = {
-  0: 'bg-[#F5F2EC] text-[#A8A29E]',
-  1: 'bg-[#F6E4D1] text-[#8C5B2E]',
-  2: 'bg-[#E6C59E] text-[#5C3A1B]',
-  3: 'bg-[#6CB894] text-white',
-  4: 'bg-[#0F8A5F] text-white font-semibold',
+const DAY_LABELS = {
+  empty: 'بلا تسجيل', done: 'مكتمل', partial: 'جزئي',
+  frozen: 'مجمّد', missed: 'فائت', future: 'قادم', today: 'اليوم',
 };
 
+function dayState(cell: MonthlyDayCell) {
+  if (cell.isFuture) return 'future';
+  if (cell.completedCount > 0) {
+    return cell.completedCount === cell.scheduledCount ? 'done' : 'partial';
+  }
+  if (cell.excusedCount > 0) return 'frozen';
+  if (cell.scheduledCount > 0 && !cell.isToday) return 'missed';
+  return 'empty';
+}
+
+function describeDay(cell: MonthlyDayCell) {
+  const state = dayState(cell);
+  const counts = cell.scheduledCount > 0 ? formatScheduledRatioPhrase(cell.completedCount, cell.scheduledCount) : '';
+  return [formatArabicShortDate(cell.dateKey), DAY_LABELS[state], counts].filter(Boolean).join(' · ');
+}
+
 export function MonthlyInsightsSection({
-  habits,
-  logs,
-  excuses,
-  todayKey,
-  onInspectDay,
+  habits, logs, excuses, todayKey, onInspectDay,
 }: MonthlyInsightsSectionProps) {
-  const todayDt = parseDateKeyUTC(todayKey);
   const [monthOffset, setMonthOffset] = useState(0);
-
-  const { viewYear, viewMonth } = useMemo(() => {
-    const dt = new Date(Date.UTC(todayDt.getUTCFullYear(), todayDt.getUTCMonth() + monthOffset, 1));
-    return { viewYear: dt.getUTCFullYear(), viewMonth: dt.getUTCMonth() };
-  }, [todayDt, monthOffset]);
-
+  const [pinnedDate, setPinnedDate] = useState(todayKey);
+  const [hoveredDate, setHoveredDate] = useState<string | null>(null);
+  const [focusedDate, setFocusedDate] = useState<string | null>(null);
+  const today = parseDateKeyUTC(todayKey);
+  const month = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + monthOffset, 1));
+  const viewYear = month.getUTCFullYear();
+  const viewMonth = month.getUTCMonth();
   const analytics = useMemo(
     () => computeMonthlyAnalytics(habits, logs, excuses, viewYear, viewMonth, todayKey),
     [habits, logs, excuses, viewYear, viewMonth, todayKey]
   );
+  const {
+    monthPercentage, totalCompleted, totalScheduled, weekOverWeekDelta: delta,
+    bestWeekRange, currentWeekPct, previousWeekPct, habitStreaks, days,
+  } = analytics;
+  const percentage = monthPercentage ?? 0;
+  const longest = habitStreaks.reduce((best, streak) => Math.max(best, streak.longestStreak), 0);
+  const topHabitStreaks = useMemo(
+    () =>
+      habitStreaks
+        .map((entry, index) => ({ entry, index }))
+        .sort((a, b) => {
+          if (b.entry.currentStreak !== a.entry.currentStreak) {
+            return b.entry.currentStreak - a.entry.currentStreak;
+          }
+          if (b.entry.longestStreak !== a.entry.longestStreak) {
+            return b.entry.longestStreak - a.entry.longestStreak;
+          }
+          return a.index - b.index;
+        })
+        .slice(0, 4)
+        .map(({ entry }) => entry),
+    [habitStreaks]
+  );
+  let headline = 'إيقاعك هذا الأسبوع';
+  if (habits.length === 0) headline = 'خطوة صغيرة تبدأ بها عاداتك';
+  else if (delta !== null && delta > 0) headline = 'أسبوعك أفضل من السابق';
+  else if (delta === 0) headline = 'حافظت على إيقاعك';
 
-  const delta = analytics.weekOverWeekDelta;
+  let comparison = 'ستظهر المقارنة بعد تسجيل أسبوعين';
+  if (delta === 0) comparison = 'نفس نسبة الأسبوع الماضي';
+  else if (delta !== null) comparison = 'الفرق عن الأسبوع الماضي ' + (delta > 0 ? '+' : '−') + Math.abs(delta) + ' نقطة مئوية';
+
+  const taskTotal = formatArabicCount(totalScheduled, {
+    zero: '0 مهمة', one: 'مهمة واحدة', two: 'مهمتين',
+    few: 'مهام', many: 'مهمةً', other: 'مهمة',
+  });
+  const displayedDay = days.find((cell) => cell.dateKey === (hoveredDate ?? focusedDate ?? pinnedDate));
+  const changeMonth = (offset: number) => {
+    setHoveredDate(null);
+    setFocusedDate(null);
+    setMonthOffset(offset);
+  };
 
   return (
-    <section className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#1C1917]/[0.08] pb-3">
-        <div>
-          <h2 className="font-display text-lg font-bold text-[#1C1917]">
-            النظرة الشهرية وسلاسل الالتزام
-          </h2>
-          <p className="text-xs text-[#78716C] mt-0.5">
-            اضغط على أي يوم في الخريطة الشهرية لاستعراض عاداته وملاحظاته.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setMonthOffset((m) => m - 1)}
-            aria-label="الشهر السابق"
-            className="w-9 h-9 rounded-xl bg-white border border-[#1C1917]/[0.08] text-[#57534E] hover:text-[#1C1917] inline-flex items-center justify-center cursor-pointer"
-          >
-            <ChevronRight className="w-4 h-4" />
+    <section className="tl-month">
+      <div className="tl-between">
+        <h2 className="font-display">ملخص الشهر</h2>
+        <div className="tl-month-nav">
+          <button type="button" onClick={() => changeMonth(monthOffset - 1)} aria-label="الشهر السابق">
+            <ChevronRight aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            onClick={() => setMonthOffset(0)}
-            className="h-9 px-3.5 rounded-xl bg-white border border-[#1C1917]/[0.08] text-xs font-semibold text-[#1C1917] whitespace-nowrap cursor-pointer"
-          >
+          <button type="button" onClick={() => changeMonth(0)} title="العودة إلى الشهر الحالي">
             {analytics.monthLabel}
           </button>
-          <button
-            type="button"
-            disabled={monthOffset >= 0}
-            onClick={() => setMonthOffset((m) => Math.min(0, m + 1))}
-            aria-label="الشهر القادم"
-            className="w-9 h-9 rounded-xl bg-white border border-[#1C1917]/[0.08] text-[#57534E] hover:text-[#1C1917] inline-flex items-center justify-center cursor-pointer disabled:opacity-35 disabled:cursor-default"
-          >
-            <ChevronLeft className="w-4 h-4" />
+          <button type="button" onClick={() => changeMonth(monthOffset + 1)} disabled={monthOffset === 0} aria-label="الشهر القادم">
+            <ChevronLeft aria-hidden="true" />
           </button>
         </div>
       </div>
 
-      {/* 3 Compact Editorial Metric Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="card-editorial rounded-2xl p-4 space-y-1">
-          <div className="text-xs text-[#78716C]">التزام {analytics.monthLabel}</div>
-          <div className="font-display text-2xl font-bold text-[#1C1917] tabular-nums">
-            {analytics.monthPercentage !== null ? `${analytics.monthPercentage}%` : '—'}
-          </div>
-          <div className="text-xs text-[#78716C]">
-            {formatLoggedAchievements(analytics.totalCompleted)}
-          </div>
-        </div>
-
-        <div className="card-editorial rounded-2xl p-4 space-y-1">
-          <div className="text-xs text-[#78716C] flex items-center gap-1.5">
-            <Trophy className="w-3.5 h-3.5 text-[#D9820B]" aria-hidden="true" />
-            <span>أفضل أسبوع في الشهر</span>
-          </div>
-          <div className="font-display text-2xl font-bold text-[#0F8A5F] tabular-nums">
-            {analytics.bestWeekPercentage !== null ? `${analytics.bestWeekPercentage}%` : '—'}
-          </div>
-          <div className="text-xs text-[#78716C] truncate">
-            {analytics.bestWeekRange || 'لا توجد بيانات كافية بعد'}
-          </div>
-        </div>
-
-        <div className="card-editorial rounded-2xl p-4 space-y-1">
-          <div className="text-xs text-[#78716C]">مقارنة بالأسبوع الماضي</div>
-          <div className="font-display text-2xl font-bold tabular-nums flex items-center gap-1.5">
-            {delta !== null ? (
-              <>
-                <span className={delta >= 0 ? 'text-[#0F8A5F]' : 'text-[#C53520]'}>
-                  {delta > 0 ? `+${delta}%` : `${delta}%`}
-                </span>
-                {delta >= 0 ? (
-                  <TrendingUp className="w-4 h-4 text-[#0F8A5F]" aria-hidden="true" />
-                ) : (
-                  <TrendingDown className="w-4 h-4 text-[#C53520]" aria-hidden="true" />
-                )}
-              </>
-            ) : (
-              <span className="text-[#1C1917]">
-                {analytics.currentWeekPct !== null ? `${analytics.currentWeekPct}%` : '—'}
-              </span>
+      <div className="tl-panel tl-rhythm">
+        <div className="tl-ring" role="meter" aria-label="التزام الشهر" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percentage}>
+          <svg viewBox="0 0 110 110" fill="none" strokeWidth="8" aria-hidden="true">
+            <circle className="tl-ring-track" cx="55" cy="55" r="48" />
+            {percentage > 0 && (
+              <circle className="tl-ring-fill" cx="55" cy="55" r="48" pathLength="100"
+                strokeLinecap="round" strokeDasharray={percentage + ' 100'} transform="rotate(-90 55 55)" />
             )}
-          </div>
-          <div className="text-xs text-[#78716C]">
-            {analytics.previousWeekPct !== null
-              ? `الأسبوع السابق كان ${analytics.previousWeekPct}%`
-              : 'أسبوعك الأول في التسجيل'}
+          </svg>
+          <b dir="ltr">{percentage}%</b>
+        </div>
+        <div className="tl-rhythm-copy">
+          <h3 className="font-display tl-green">{headline}</h3>
+          <p>{totalScheduled > 0 ? 'أنجزت ' + totalCompleted + ' من أصل ' + taskTotal + ' في ' + ARABIC_MONTHS[viewMonth] : 'لا توجد مهام مستحقة في هذا الشهر.'}</p>
+          <small>{comparison}{longest > 0 && (' · أطول سلسلة لديك ' + formatDaysCount(longest))}</small>
+        </div>
+        <div className="tl-rhythm-stats">
+          <div><small>أفضل أسبوع</small><strong>{bestWeekRange ?? '—'}</strong></div>
+          <div>
+            <small>التزام الأسبوع</small>
+            <strong className="tl-green">{currentWeekPct === null ? '—' : <bdi dir="ltr">{currentWeekPct}%</bdi>}</strong>
+            {previousWeekPct !== null && <small>مقابل <bdi dir="ltr">{previousWeekPct}%</bdi> الأسبوع السابق</small>}
           </div>
         </div>
       </div>
 
-      {/* Heatmap Calendar + Habit Streak Leaderboard */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Monthly Heatmap Grid */}
-        <div className="lg:col-span-7 card-editorial rounded-2xl p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-display text-sm font-bold text-[#1C1917]">
-              خريطة الالتزام اليومية
-            </span>
-            <div className="flex items-center gap-1.5 text-[10px] text-[#78716C]">
-              <span>أقل</span>
-              {([0, 1, 2, 3, 4] as const).map((lvl) => (
-                <span
-                  key={lvl}
-                  className={`w-3 h-3 rounded-[4px] ${HEATMAP_STYLES[lvl]}`}
-                  aria-hidden="true"
-                />
-              ))}
-              <span>100%</span>
-            </div>
+      <div className="tl-month-grid">
+        <section className="tl-panel" aria-labelledby="tl-calendar-heading">
+          <div className="tl-between">
+            <h2 id="tl-calendar-heading" className="font-display">خريطة الالتزام اليومية</h2>
+            <CalendarDays className="tl-section-icon" aria-hidden="true" />
           </div>
-
-          <div className="grid grid-cols-7 gap-1.5 text-center">
-            {ARABIC_WEEKDAYS.map((d) => (
-              <div key={d.index} className="text-[11px] font-medium text-[#A8A29E] pb-1">
-                {d.short}
-              </div>
-            ))}
-
-            {Array.from({ length: analytics.leadingEmptySlots }).map((_, idx) => (
-              <div key={`empty-${idx}`} aria-hidden="true" />
-            ))}
-
-            {analytics.days.map((cell) => (
+          <div className="tl-calendar">
+            {ARABIC_WEEKDAYS.map((day) => <small key={day.index}>{day.short}</small>)}
+            {Array.from({ length: analytics.leadingEmptySlots }, (_, i) => <span key={i} aria-hidden="true" />)}
+            {days.map((cell) => (
               <button
                 key={cell.dateKey}
                 type="button"
-                onClick={() => onInspectDay(cell.dateKey)}
-                title={`${formatArabicShortDate(cell.dateKey)}${
-                  cell.percentage !== null ? ` · ${cell.percentage}% (${cell.completedCount}/${cell.scheduledCount})` : ''
-                }`}
-                className={`h-10 rounded-xl text-xs font-mono tabular-nums flex flex-col items-center justify-center transition-transform hover:scale-[1.04] cursor-pointer ${
-                  cell.isFuture
-                    ? 'bg-[#FAF8F4] text-[#D6D0C6]'
-                    : HEATMAP_STYLES[cell.intensity]
-                } ${cell.isToday ? 'ring-2 ring-[#1C1917] ring-offset-1' : ''}`}
+                className="tl-day"
+                data-state={dayState(cell)}
+                data-date={cell.dateKey}
+                aria-current={cell.isToday ? 'date' : undefined}
+                aria-label={describeDay(cell)}
+                onMouseEnter={() => setHoveredDate(cell.dateKey)}
+                onMouseLeave={() => setHoveredDate(null)}
+                onFocus={() => setFocusedDate(cell.dateKey)}
+                onBlur={() => setFocusedDate(null)}
+                onClick={() => {
+                  setPinnedDate(cell.dateKey);
+                  onInspectDay(cell.dateKey);
+                }}
               >
-                <span>{cell.dayNumber}</span>
+                {cell.dayNumber}
               </button>
             ))}
           </div>
-        </div>
-
-        {/* Streaks Per Habit */}
-        <div className="lg:col-span-5 card-editorial rounded-2xl p-5 space-y-3.5">
-          <div className="flex items-center justify-between">
-            <span className="font-display text-sm font-bold text-[#1C1917]">
-              أطول سلاسل الالتزام
-            </span>
-            <Flame className="w-4 h-4 text-[#D9820B]" aria-hidden="true" />
+          <div className="tl-legend">
+            {Object.entries(DAY_LABELS).map(([state, label]) => (
+              <span key={state}><i data-state={state} aria-hidden="true" />{label}</span>
+            ))}
           </div>
+          <div className="tl-dayinfo" role="status">
+            <CalendarDays aria-hidden="true" />
+            {displayedDay ? describeDay(displayedDay) : 'اختر يومًا لعرض تفاصيله.'}
+          </div>
+        </section>
 
-          {analytics.habitStreaks.length === 0 ? (
-            <p className="text-xs text-[#78716C] py-4">
-              أضف عاداتك وسجّل إنجازاتك لتظهر سلاسل التزامك هنا.
-            </p>
-          ) : (
-            <div className="space-y-2.5 max-h-[360px] overflow-y-auto pl-1">
-              {analytics.habitStreaks.map(({ habit, currentStreak, longestStreak, totalCompleted }) => {
-                const Icon = resolveHabitIcon(habit.icon, habit.habitType);
-                return (
-                  <div
-                    key={habit.id}
-                    className="flex items-center justify-between gap-3 rounded-xl bg-[#FAF8F4] px-3 py-2.5 border border-[#1C1917]/[0.05]"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span
-                        className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-                        style={{ backgroundColor: `${habit.color}1C`, color: habit.color }}
-                        aria-hidden="true"
-                      >
-                        <Icon className="w-4 h-4" />
-                      </span>
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-[#1C1917] truncate">
-                          {habit.title}
-                        </div>
-                        <div className="text-[11px] text-[#78716C]">
-                          {formatLoggedAchievements(totalCompleted)}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="text-left shrink-0">
-                      <div className="text-xs font-semibold text-[#1C1917] tabular-nums">
-                        الحالية: {formatDaysCount(currentStreak)}
-                      </div>
-                      <div className="text-[11px] text-[#A68460] tabular-nums">
-                        الأطول: {formatDaysCount(longestStreak)}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        <section className="tl-panel">
+          <div className="tl-between">
+            <h2 className="font-display">أقوى سلاسل الالتزام</h2>
+            <ChartNoAxesColumnIncreasing className="tl-section-icon" aria-hidden="true" />
+          </div>
+          {topHabitStreaks.length === 0 && <p className="tl-empty">تظهر سلاسل التزامك هنا بعد إضافة عاداتك.</p>}
+          {topHabitStreaks.map(({ habit, currentStreak, longestStreak }) => {
+            const Icon = resolveHabitIcon(habit.icon, habit.habitType);
+            const width = longestStreak > 0 ? (currentStreak / longestStreak) * 100 : 0;
+            return (
+              <div className="tl-streak" key={habit.id}>
+                <div className="tl-between">
+                  <b className="tl-identity"><Icon aria-hidden="true" />{habit.title}</b>
+                  <strong className="tl-green">{formatDaysCount(currentStreak)}</strong>
+                </div>
+                <div className="tl-streak-track" aria-hidden="true"><span style={{ width: width + '%' }} /></div>
+                <small>أطول سلسلة · {formatDaysCount(longestStreak)}</small>
+              </div>
+            );
+          })}
+        </section>
       </div>
     </section>
   );

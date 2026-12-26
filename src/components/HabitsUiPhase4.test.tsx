@@ -11,6 +11,8 @@ import {
 import { formatHeroSubtext, WeeklyHeroSummary } from './WeeklyHeroSummary.tsx';
 import { DayDetailDrawer } from './DayDetailDrawer.tsx';
 import { HabitDrawer } from './HabitDrawer.tsx';
+import { TimelineView } from './TimelineView.tsx';
+import { MonthlyInsightsSection } from './MonthlyInsightsSection.tsx';
 import { resolveEditorEscapeAction } from './AnkiCardEditor.tsx';
 import { computeElapsedWeekStats, getWeekStartKey, makeLogKey } from '../utils/habitEngine.ts';
 import { createDeterministicSeedData } from '../utils/seedData.ts';
@@ -402,5 +404,111 @@ describe('Phase 4 Habits Weekly Rhythm Matrix UI', () => {
       />
     );
     assert.match(html, /data-testid="habit-interval-days-input"[^>]*value="3"/);
+  });
+});
+
+describe('Phase 2 Timeline', () => {
+  it('renders a safe empty month and the real monthly rate and weekly narrative', () => {
+    const props = { todayKey: TODAY, excuses: {}, onInspectDay: () => {} };
+    const empty = renderToStaticMarkup(<MonthlyInsightsSection {...props} habits={[]} logs={{}} />);
+    assert.match(empty, /ملخص الشهر/);
+    assert.match(empty, /role="meter"[^>]+aria-valuenow="0"/);
+    assert.match(empty, /لا توجد مهام مستحقة في هذا الشهر/);
+    assert.match(empty, /class="tl-day" data-state="empty"/);
+    assert.match(empty, /خريطة الالتزام اليومية/);
+    assert.doesNotMatch(empty, /NaN/);
+
+    const { habits } = makeSeedWithSmleAndFreeze();
+    const habit = { ...habits[0], startDate: '2026-12-23', cadenceType: 'daily' } as const;
+    const html = renderToStaticMarkup(
+      <MonthlyInsightsSection
+        {...props}
+        habits={[habit]}
+        logs={{ [makeLogKey(habit.id, TODAY)]: true }}
+        excuses={{ [makeLogKey(habit.id, '2026-12-24')]: true }}
+      />
+    );
+    assert.match(html, /aria-valuenow="50"/);
+    assert.match(html, /إيقاعك هذا الأسبوع/);
+    assert.match(html, /أنجزت 1 من أصل مهمتين في ديسمبر/);
+    assert.match(html, /data-state="done" data-date="2026-12-25"/);
+    assert.match(html, /data-state="frozen" data-date="2026-12-24"/);
+    assert.match(html, /data-state="missed" data-date="2026-12-23"/);
+    assert.match(html, /data-state="future" data-date="2026-12-26"/);
+  });
+
+  it('renders mutually exclusive rails and all populated ledger groups with their action controls', () => {
+    const { habits } = makeSeedWithSmleAndFreeze();
+    const ongoing: Habit = { ...habits[0], title: 'عادة مستمرة للاختبار', startDate: '2026-12-01' };
+    const active: Habit = { ...ongoing, id: 'active', title: 'تحدٍ نشط', endDate: '2026-12-30' };
+    const upcoming: Habit = { ...active, id: 'upcoming', title: 'تحدٍ قادم', startDate: '2026-12-27' };
+    const finished: Habit = { ...active, id: 'finished', title: 'تحدٍ منتهٍ', endDate: '2026-12-22' };
+    const archived: Habit = { ...ongoing, id: 'archived', title: 'عادة مؤرشفة', archived: true };
+    const props = {
+      logs: {}, excuses: {}, todayKey: TODAY,
+      onEdit: () => {}, onArchive: () => {}, onRestoreArchived: () => {},
+      onDeleteArchived: () => {}, onInspectDay: () => {}, onOpenNewHabit: () => {},
+    };
+    const html = renderToStaticMarkup(
+      <TimelineView {...props} habits={[ongoing, active, upcoming, finished]} archivedHabits={[archived]} />
+    );
+    const activeSection = html.match(/data-schedule="active".*?<\/section>/s)?.[0] ?? '';
+    const upcomingSection = html.match(/data-schedule="upcoming".*?<\/section>/s)?.[0] ?? '';
+    assert.match(activeSection, /تحدٍ نشط.*?class="tl-rail".*?اليوم/s);
+    assert.doesNotMatch(activeSection, /تحدٍ قادم/);
+    assert.match(upcomingSection, /تحدٍ قادم.*?تبدأ بعد يومين.*?class="tl-rail"/s);
+    assert.doesNotMatch(upcomingSection, /تحدٍ نشط/);
+    assert.match(html, /المجموعة.*?العادة.*?الفترة والإنجاز.*?الإجراء/s);
+    assert.match(html, /data-group="ongoing".*?عادات مستمرة بلا نهاية/s);
+    assert.match(html, /data-group="finished".*?عادات ومشاريع منتهية/s);
+    assert.match(html, /data-group="archived".*?الأرشيف/s);
+    assert.match(html, /تعديل عادة عادة مستمرة للاختبار/);
+    assert.match(html, /أرشفة عادة تحدٍ منتهٍ/);
+    assert.match(html, /استعادة عادة عادة مؤرشفة من الأرشيف/);
+    assert.doesNotMatch(html, /<details\b/);
+
+    const empty = renderToStaticMarkup(<TimelineView {...props} habits={[]} archivedHabits={[]} />);
+    assert.doesNotMatch(empty, /data-group=|data-schedule=/);
+    assert.match(empty, /ستظهر هنا عاداتك المستمرة والمنتهية والمؤرشفة/);
+  });
+
+  it('caps أقوى سلاسل الالتزام to the top 4 habits sorted by current streak then best streak', () => {
+    const { habits } = makeSeedWithSmleAndFreeze();
+    const base: Habit = { ...habits[0], cadenceType: 'daily', startDate: '2026-12-01' };
+    const sixHabits: Habit[] = [
+      { ...base, id: 'h1', title: 'Habit One' },
+      { ...base, id: 'h2', title: 'Habit Two' },
+      { ...base, id: 'h3', title: 'Habit Three' },
+      { ...base, id: 'h4', title: 'Habit Four' },
+      { ...base, id: 'h5', title: 'Habit Five' },
+      { ...base, id: 'h6', title: 'Habit Six' },
+    ];
+    const streakLogs: Record<string, boolean> = {};
+    const addDaysBack = (id: string, count: number, offset = 0) => {
+      for (let i = 0; i < count; i++) {
+        const day = 25 - offset - i;
+        streakLogs[makeLogKey(id, `2026-12-${String(day).padStart(2, '0')}`)] = true;
+      }
+    };
+    addDaysBack('h1', 1); // current 1, longest 1
+    addDaysBack('h2', 6); // current 6, longest 6
+    addDaysBack('h3', 3); // current 3, longest 3
+    addDaysBack('h4', 5); // current 5, longest 5
+    addDaysBack('h5', 2); // current 2, longest 2
+    addDaysBack('h5', 8, 5); // extra older streak so longest is higher while current stays 2
+    addDaysBack('h6', 4); // current 4, longest 4
+
+    const html = renderToStaticMarkup(
+      <MonthlyInsightsSection
+        habits={sixHabits}
+        logs={streakLogs}
+        excuses={{}}
+        todayKey={TODAY}
+        onInspectDay={() => {}}
+      />
+    );
+    const streakMatches = [...html.matchAll(/class="tl-streak"[\s\S]*?<b class="tl-identity">[\s\S]*?<\/svg>([^<]+)<\/b>/g)].map(m => m[1]);
+    assert.equal(streakMatches.length, 4);
+    assert.deepEqual(streakMatches, ['Habit Two', 'Habit Four', 'Habit Six', 'Habit Three']);
   });
 });

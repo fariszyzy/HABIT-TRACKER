@@ -83,7 +83,7 @@ describe('Phase 3 SMLE Review UI overhaul', () => {
     assert.match(html, /متبقي/);
     assert.match(html, /730 يوماً/);
     assert.match(html, /data-testid="smle-add-lecture-btn"/);
-    assert.match(html, /data-testid="smle-settings-btn"/);
+    assert.doesNotMatch(html, /data-testid="smle-settings-btn"/);
 
     // Ensure AnkiDailyCard ("بطاقات اليوم") and bulky old hero box are completely gone
     assert.doesNotMatch(html, /بطاقات اليوم/);

@@ -3,7 +3,8 @@
 ## Project Overview & Design Language
 
 - Personal Arabic RTL PWA using React 19, TypeScript, Vite, and Tailwind v4.
-- Light surface `#f6f3ed` and dark surface `#141413` in `src/index.css`.
+- Light surface `#f6f3ed` and dark surface `#202120` (with `#2b2c2b` cards, `#262726` nested surfaces, and `#353633` tiles/table headers) in `src/index.css`; 3-way theme toggle (`فاتح` / `داكن` / `النظام`) in `useThemeMode.ts` and `TopBar.tsx` with zero-flash boot in `index.html`.
+- Pure Focus Mode (`وضع التركيز`) hides TopBar and page chrome, leaving only focused content plus floating `إنهاء التركيز`.
 - Desktop, iPad, and mobile target: 0 px page-level horizontal overflow. Measure after layout changes.
 - `src/App.tsx` wires the three tabs, their stores, the linked SMLE habit, and the dismissible Drive alert.
 - `src/main.tsx` boots React. `vite.config.ts` configures the installable PWA and production assets.
@@ -20,11 +21,11 @@
 - SMLE: `SmleLectureDrawer` combines Single and Bulk add. `SmleRetrievalModal` handles rating and review details.
 - SMLE: `SmleSettingsDrawer` provides the LTR Desired Retention slider and JSON export/import. Keep the header focused on SMLE.
 - Anki: Basic, Cloze/AnKing Cloze, Word with audio, Image Occlusion, MCQ, and Match.
-- Anki: Progressive multi-cloze reveal, two-stage Undo (`Z`), Dry-Run (وضع التجربة) in تصفية, and flags `0–7` (zero clears).
+- Anki: Multi-Cloze / `One by one` Answer Reveal defaults to uncovered blanks (Question side strictly covered), opaque `surfaceBg` + end-of-`<body>` override + `neutralizeNearBlackWrappers` + matching `<meta name="color-scheme">` in `ankiFrame.ts` / `AnkiRichCard.tsx` (eliminating `#121212` boxes while preserving `.cloze`, `<mark>`, colored mnemonics, and dark `<th>` tables), RTL `<select>` chevron spacing, two-stage Undo (`Z`), Dry-Run (وضع التجربة) in تصفية, and flags `0–7` (zero clears).
 - Anki: `AnkiCardEditor` exposes editable note fields, collapses empty auxiliary fields, and preserves full-resolution attachments.
 - Anki: Per-field Arabic attach controls accept drag/drop and `Ctrl+V`. Live thumbnails open `AnkiImageLightbox` for zoom.
 - Anki: `AnkiSettingsView` handles profiles, deck scope, sync status, and connection controls.
-- Anki: Controlled AMBOSS hover/tap pop-ups with instant prefetch, local LRU cache, optional front-side toggle, and safe append-only Save-to-Card.
+- Anki: Controlled AMBOSS hover/tap pop-ups with instant prefetch, local LRU cache, optional front-side toggle, full-width diagram framing + click-to-zoom `AnkiImageLightbox` (`referrerPolicy="no-referrer"`), and safe append-only Save-to-Card.
 
 ## Verified Codebase Map
 
@@ -35,8 +36,9 @@
 | `src/components/HabitMatrixBoard.tsx` | Weekly matrix, filters, ordering, and upcoming strip. |
 | `src/components/DayDetailDrawer.tsx` | Daily habit actions, freeze, and journal. |
 | `src/components/HabitDrawer.tsx` | Habit form, cadence controls, and rhythm preview. |
-| `src/components/TimelineView.tsx` | Habit timelines and duration progress. |
-| `src/components/MonthlyInsightsSection.tsx` | Monthly habit analytics presentation. |
+| `src/components/TimelineView.tsx` | Redesigned timelines with active/upcoming horizontal rails and open margin-grouped ledger (**Option 03 — التصنيف في الهامش**, zero collapsed `<details>`). |
+| `src/components/MonthlyInsightsSection.tsx` | Monthly rhythm ring banner, graphite dark calendar heatmap, and flat top-4 `أقوى سلاسل الالتزام` rows. |
+| `src/components/UnifiedSettingsView.tsx` | Unified 4-category settings (`عام والمظهر`, `العادات والتذكيرات`, `مراجعة SMLE`, `أنكي و AMBOSS`); replaces standalone `المزامنة` tab in `TopBar` with contextual deep-links from Anki, SMLE, and Drive alert. |
 | `src/components/SyncView.tsx` | Habit cloud sign-in and local data migration UI. |
 | `src/components/SmleView.tsx` | Lecture queue, priority display, goal, and exam countdown. |
 | `src/components/SmleLectureDrawer.tsx` | Lecture create/edit and bulk title parsing. |
@@ -73,7 +75,7 @@
 | `src/lib/ankiFieldHtml.ts` | Editor HTML parsing, reconstruction, and safe edit validation. |
 | `src/lib/ankiCloze.ts` | Cloze parsing and lecture-to-card summaries. |
 | `src/lib/ankiRender.ts` | Card content and note model interpretation. |
-| `src/lib/ankiFrame.ts` | Sandboxed Anki template rendering and media resolution. |
+| `src/lib/ankiFrame.ts` | Sandboxed Anki template rendering, opaque `surfaceBg`, `neutralizeNearBlackWrappers`, matching `<meta name="color-scheme">`, and media resolution. |
 | `src/lib/ankiIo.ts` | Native and Closet Image Occlusion parsing and geometry. |
 | `src/lib/ankiSchedule.ts` | Provisional offline reviews and interval previews. |
 | `src/lib/ankiStoreHelpers.ts` | Review card composition, reconnect, and Dry-Run state. |
@@ -111,6 +113,8 @@
 - Persist stable media refs. Keep `blob:` URLs in the display layer and preserve original `<img src="...">`, `{{c1::...}}`, `[sound:...]`, and safe inline HTML through Cloze edits.
 - Protect structural fields from raw text overwrite: `Occlusion`, `I0`, `One by one`, `ankihub_id`, and MCQ/Match/Word Audio fields.
 - Suppress review shortcuts while Edit, Flag, Filter, or Lecture Link is open. Capture-phase `Escape` closes `AnkiImageLightbox` before `AnkiCardEditor`.
+- Hidden-mounted `AnkiView` (`isActive={false}`) must suspend listeners, clear overlays, and re-measure `CardFrame` on reactivation to prevent hidden-tab regressions.
+- Keep `ankiFrame.ts` opaque `surfaceBg` and `<meta name="color-scheme">` matched (with `neutralizeNearBlackWrappers` and end-of-`<body>` override) to eliminate `#121212` boxes while preserving `.cloze`, `<mark>`, colored mnemonics, and dark `<th>` tables.
 - Bulk SMLE add preserves leading numbers in medical titles (`22q11.2`, `5-Alpha`, `1st Trimester`), deduplicates case-insensitively, and reports the 100-item cap.
 - Habits Today filters use `currentWeekStats` when navigating past or future weeks. Keep active habits out of the upcoming strip.
 - Mount fresh inner forms when `SmleLectureDrawer`, `SmleSettingsDrawer`, `DayDetailDrawer`, or `HabitDrawer` opens.

@@ -9,7 +9,6 @@ import {
   Play,
   Plus,
   Search,
-  Settings,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -68,6 +67,7 @@ export interface SmleViewProps {
   onEnsureLinkedHabit: () => Promise<void>;
   onExportBackup: () => string;
   onImportBackup: (rawJson: string) => Promise<string>;
+  onOpenSettings?: () => void;
 }
 
 const BAND_META: Record<
@@ -281,6 +281,7 @@ export function SmleView({
   onEnsureLinkedHabit,
   onExportBackup,
   onImportBackup,
+  onOpenSettings,
 }: SmleViewProps) {
   const [statusFilter, setStatusFilter] = useState<SmleStatusFilter>('all');
   const [selectedSpecialty, setSelectedSpecialty] = useState<string>('ALL');
@@ -343,6 +344,14 @@ export function SmleView({
   );
   const goalReached = retrievedToday >= settings.dailyLectureGoal;
   const countdown = formatExamCountdownParts(todayKey, settings.examDate);
+
+  const openSettings = () => {
+    if (onOpenSettings) {
+      onOpenSettings();
+    } else {
+      setSettingsOpen(true);
+    }
+  };
 
   const openSingleAdd = () => {
     setEditingLecture(null);
@@ -591,7 +600,7 @@ export function SmleView({
 
             <button
               type="button"
-              onClick={() => setSettingsOpen(true)}
+              onClick={openSettings}
               data-testid="smle-exam-countdown"
               className="smle-meta-pill"
               title="تعديل تاريخ اختبار SMLE"
@@ -621,16 +630,6 @@ export function SmleView({
           >
             <Plus className="w-4 h-4" aria-hidden="true" />
             <span>إضافة محاضرة</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            data-testid="smle-settings-btn"
-            aria-label="إعدادات SMLE و FSRS"
-            className="smle-btn-sec"
-          >
-            <Settings className="w-4 h-4" aria-hidden="true" />
-            <span>الإعدادات</span>
           </button>
         </div>
       </section>

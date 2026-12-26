@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AnkiAddNoteModal } from '../components/AnkiAddNoteModal.tsx';
@@ -14,6 +16,7 @@ import {
   createWordAudioController,
   markupFor,
   pickSpeechVoice,
+  resolveSafeAmbossLightboxImage,
   type WordAudioElementLike,
 } from '../components/AnkiRichCard.tsx';
 import { maskBridgeUrl } from '../components/AnkiSettingsView.tsx';
@@ -26,6 +29,24 @@ import {
   resolveUndoAction,
 } from '../components/AnkiView.tsx';
 import { TopBar } from '../components/TopBar.tsx';
+import {
+  DARK_THEME_COLOR,
+  LIGHT_THEME_COLOR,
+  applyResolvedTheme,
+  parseStoredThemePreference,
+  resolveThemePreference,
+} from '../hooks/useThemeMode.ts';
+import {
+  ANKI_FRAME_CSP,
+  ANKI_FRAME_POST_MODEL_OVERRIDE_CSS,
+  buildPostBodySurfaceOverrideCss,
+  createAnkiFrame,
+  isNearBlackBackground,
+  neutralizeNearBlackWrappers,
+  sanitizeAnkiSurfaceBg,
+} from './ankiFrame.ts';
+import { isSafeAmbossMediaUrl } from './ankiAmboss.ts';
+import { resolveEditorEscapeAction } from '../components/AnkiCardEditor.tsx';
 import { ANKI_FLAGS, DEFAULT_ANKI_CONFIG, getAnkiFlagMeta, normalizeAnkiFlag, type AnkiReviewCard, type NoteEditEvent, type PcCard, type PcModel, type PcNote, type QueuedEvent, type RichAnkiCard } from '../types/anki.ts';
 import type { useAnkiStore } from '../hooks/useAnkiStore.ts';
 import {
@@ -524,7 +545,7 @@ describe('Phase 2 Anki UI components', () => {
     assert.match(allHtml, /data-testid="anki-preview-settings-exit-btn"/);
   });
 
-  it('TopBar Focus Mode hides nav links and new-habit button while keeping controls visible', () => {
+  it('TopBar renders 3-way segmented theme switch and pure Focus Mode hides entire header bar', () => {
     const normalHtml = renderToStaticMarkup(
       <TopBar
         activeView="anki"
@@ -532,7 +553,8 @@ describe('Phase 2 Anki UI components', () => {
         onOpenNewHabit={() => {}}
         ankiDueCount={12}
         theme="light"
-        onToggleTheme={() => {}}
+        themePreference="system"
+        onSelectTheme={() => {}}
         focusMode={false}
         onToggleFocusMode={() => {}}
       />,
@@ -542,7 +564,10 @@ describe('Phase 2 Anki UI components', () => {
     assert.match(normalHtml, /aria-label="إضافة عادة جديدة"/);
     assert.match(normalHtml, /data-testid="topbar-anki-due-badge"[^>]*>12</);
     assert.match(normalHtml, /data-testid="topbar-focus-toggle"[^>]*aria-pressed="false"/);
-    assert.match(normalHtml, /data-testid="topbar-theme-toggle"/);
+    assert.match(normalHtml, /data-testid="topbar-theme-switch"/);
+    assert.match(normalHtml, /data-testid="topbar-theme-light"[^>]*aria-pressed="false"/);
+    assert.match(normalHtml, /data-testid="topbar-theme-dark"[^>]*aria-pressed="false"/);
+    assert.match(normalHtml, /data-testid="topbar-theme-system"[^>]*aria-pressed="true"/);
 
     const focusedHtml = renderToStaticMarkup(
       <TopBar
@@ -551,17 +576,13 @@ describe('Phase 2 Anki UI components', () => {
         onOpenNewHabit={() => {}}
         ankiDueCount={12}
         theme="dark"
-        onToggleTheme={() => {}}
+        themePreference="dark"
+        onSelectTheme={() => {}}
         focusMode
         onToggleFocusMode={() => {}}
       />,
     );
-    assert.doesNotMatch(focusedHtml, /aria-label="التنقل الرئيسي"/);
-    assert.doesNotMatch(focusedHtml, /aria-label="التنقل للجوال"/);
-    assert.doesNotMatch(focusedHtml, /aria-label="إضافة عادة جديدة"/);
-    assert.match(focusedHtml, /إيقاع/);
-    assert.match(focusedHtml, /data-testid="topbar-focus-toggle"[^>]*aria-pressed="true"/);
-    assert.match(focusedHtml, /data-testid="topbar-theme-toggle"/);
+    assert.equal(focusedHtml, '');
   });
 
   it('maskBridgeUrl masks hostnames safely across tailnet, IP, and invalid inputs', () => {
@@ -1351,5 +1372,432 @@ describe('Phase 2 Anki UI components', () => {
     assert.equal(imageOnly.rich?.editedCloze, undefined);
     assert.equal(imageOnly.rich?.clozeAttachments, `<br><img src="${stagedName}">`);
     assert.match(imageOnly.rich?.question ?? '', /<b>Furosemide<\/b>/);
+  });
+});
+
+describe('Phase 1 Redesign: 3-Way Theme, Pure Focus, Graphite Dark Frame, Cloze Reveal & AMBOSS Media', () => {
+  it('supports light/dark/system preferences with legacy backward compatibility and theme-color sync', () => {
+    assert.equal(parseStoredThemePreference('light'), 'light');
+    assert.equal(parseStoredThemePreference('dark'), 'dark');
+    assert.equal(parseStoredThemePreference('system'), 'system');
+    assert.equal(parseStoredThemePreference(null), 'system');
+    assert.equal(parseStoredThemePreference('sepia'), 'system');
+
+    assert.equal(resolveThemePreference('light', true), 'light');
+    assert.equal(resolveThemePreference('dark', false), 'dark');
+    assert.equal(resolveThemePreference('system', true), 'dark');
+    assert.equal(resolveThemePreference('system', false), 'light');
+
+    const attrs = new Map<string, string>();
+    const metaAttrs = new Map<string, string>();
+    const fakeDoc = {
+      documentElement: { setAttribute: (k: string, v: string) => attrs.set(k, v) },
+      querySelector: (sel: string) => (sel.includes('theme-color') ? { setAttribute: (k: string, v: string) => metaAttrs.set(k, v) } : null),
+    } as unknown as Document;
+
+    applyResolvedTheme('dark', fakeDoc);
+    assert.equal(attrs.get('data-theme'), 'dark');
+    assert.equal(metaAttrs.get('content'), DARK_THEME_COLOR);
+    assert.equal(DARK_THEME_COLOR, '#202120');
+
+    applyResolvedTheme('light', fakeDoc);
+    assert.equal(attrs.get('data-theme'), 'light');
+    assert.equal(metaAttrs.get('content'), LIGHT_THEME_COLOR);
+    assert.equal(LIGHT_THEME_COLOR, '#f6f3ed');
+
+    const indexHtml = readFileSync(resolve('index.html'), 'utf8');
+    assert.ok(indexHtml.includes('iqa_theme_mode_v1'));
+    assert.ok(indexHtml.includes("prefers-color-scheme: dark"));
+    assert.ok(indexHtml.includes('#202120'));
+    assert.ok(indexHtml.includes('#f6f3ed'));
+
+    const hookSource = readFileSync(resolve('src/hooks/useThemeMode.ts'), 'utf8');
+    assert.ok(hookSource.includes("addEventListener('change', onChange)"));
+    assert.ok(hookSource.includes("removeEventListener('change', onChange)"));
+  });
+
+  it('preserves strict Anki frame CSP verbatim and applies graphite dark overrides without black boxes or white th headers', () => {
+    assert.equal(
+      ANKI_FRAME_CSP,
+      "default-src 'none'; img-src blob:; media-src blob:; font-src blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+    );
+    assert.match(ANKI_FRAME_POST_MODEL_OVERRIDE_CSS, /background:transparent!important/);
+    assert.match(ANKI_FRAME_POST_MODEL_OVERRIDE_CSS, /body\.nightMode main\.ht-card :is\(th,thead td\)[^}]*background:#353633!important/);
+    assert.match(ANKI_FRAME_POST_MODEL_OVERRIDE_CSS, /body\.nightMode main\.ht-card :is\(th,thead td\)[^}]*color:#f4f2eb!important/);
+    assert.match(ANKI_FRAME_POST_MODEL_OVERRIDE_CSS, /tbody tr:nth-child\(even\) td[^}]*background:#262726!important/);
+    assert.match(ANKI_FRAME_POST_MODEL_OVERRIDE_CSS, /color:#5ebabb!important/);
+    assert.match(ANKI_FRAME_POST_MODEL_OVERRIDE_CSS, /color:#80d4d3!important/);
+    assert.match(ANKI_FRAME_POST_MODEL_OVERRIDE_CSS, /background:#eef0f3!important/);
+    assert.match(ANKI_FRAME_POST_MODEL_OVERRIDE_CSS, /brightness\(0\.93\) contrast\(1\.03\)/);
+    assert.match(ANKI_FRAME_POST_MODEL_OVERRIDE_CSS, /border-radius:12px!important/);
+
+    const richSource = readFileSync(resolve('src/components/AnkiRichCard.tsx'), 'utf8');
+    assert.ok(richSource.includes('sandbox="allow-same-origin"'));
+  });
+
+  it('keeps multi-Cloze blanks uncovered by default on Answer Reveal while preserving Question-side spoiler safety and recover dismissal', () => {
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const makeClozeNode = (initialHtml: string) => {
+      const attrs = new Map<string, string>();
+      const classes = new Set<string>(['cloze']);
+      let inner = initialHtml;
+      return {
+        get innerHTML() { return inner; },
+        set innerHTML(val: string) { inner = val; },
+        get className() { return [...classes].join(' '); },
+        set className(val: string) { classes.clear(); for (const c of val.split(/\s+/).filter(Boolean)) classes.add(c); },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        classList: {
+          add: (...cs: string[]) => cs.forEach(c => classes.add(c)),
+          remove: (...cs: string[]) => cs.forEach(c => classes.delete(c)),
+          contains: (c: string) => classes.has(c),
+        },
+        toHtml: () => {
+          const attrStr = [...attrs.entries()].map(([k, v]) => ` ${k}="${v}"`).join('');
+          return `<span class="${[...classes].join(' ')}"${attrStr}>${inner}</span>`;
+        },
+      };
+    };
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: {
+        createElement: (tag: string) => {
+          assert.equal(tag, 'template');
+          let raw = '';
+          let nodes: ReturnType<typeof makeClozeNode>[] = [];
+          return {
+            set innerHTML(val: string) {
+              raw = val;
+              nodes = [...val.matchAll(/<span class="cloze">([\s\S]*?)<\/span>/g)].map(m => makeClozeNode(m[1]));
+            },
+            get innerHTML() { return raw; },
+            get content() {
+              const target = {
+                querySelectorAll: (sel: string) => (sel === '.cloze' ? nodes : []),
+                get innerHTML() {
+                  let i = 0;
+                  return raw
+                    .replace(/^<div id="text">|<\/div>$/g, '')
+                    .replace(/<span class="cloze">[\s\S]*?<\/span>/g, () => nodes[i++]?.toHtml() ?? '');
+                },
+              };
+              return {
+                querySelectorAll: (sel: string) => {
+                  if (sel === '#text') return [target];
+                  if (sel === '.cloze') return nodes;
+                  return [];
+                },
+                childNodes: [],
+              };
+            },
+          };
+        },
+      },
+    });
+    try {
+      const multiClozeCard: RichAnkiCard = {
+        mode: 'anking',
+        ordinal: 1,
+        oneByOne: true,
+        question: '<div id="text"><ul><li><span class="cloze">[…]</span></li><li><span class="cloze">[…]</span></li><li><span class="cloze">[…]</span></li></ul></div>',
+        answer: '<div id="text"><ul><li><span class="cloze">Anhedonia</span></li><li><span class="cloze">Insomnia</span></li><li><span class="cloze">Guilt</span></li></ul></div>',
+        css: '',
+        fields: {
+          Text: '<ul><li>{{c1::Anhedonia}}</li><li>{{c1::Insomnia}}</li><li>{{c1::Guilt}}</li></ul>',
+          Extra: 'SIGECAPS',
+          'One by one': 'y',
+        },
+      };
+
+      const answerMarkup = markupFor(multiClozeCard, true);
+      assert.ok(answerMarkup);
+      assert.equal(answerMarkup.count, 3);
+      assert.doesNotMatch(answerMarkup.html, /ht-covered/, 'Answer Reveal must leave all active Cloze blanks uncovered by default');
+      assert.match(answerMarkup.html, /data-ht-cloze="0"/);
+      assert.match(answerMarkup.html, /data-ht-cloze="1"/);
+      assert.match(answerMarkup.html, /data-ht-cloze="2"/);
+      assert.match(answerMarkup.html, /Anhedonia/);
+      assert.match(answerMarkup.html, /Insomnia/);
+      assert.match(answerMarkup.html, /Guilt/);
+
+      const questionMarkup = markupFor(multiClozeCard, false);
+      assert.ok(questionMarkup);
+      assert.equal(questionMarkup.frontCount, 3);
+      assert.match(questionMarkup.html, /ht-covered/);
+      assert.match(questionMarkup.html, /ht-cloze-q/);
+      assert.match(questionMarkup.html, /ht-cloze-a/);
+    } finally {
+      if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument);
+      else Reflect.deleteProperty(globalThis, 'document');
+    }
+
+    // Verify AnkiRichCard initializes revealed clozes to all uncovered and keeps dismissAmbossPopover on recover/hide-all.
+    const richSource = readFileSync(resolve('src/components/AnkiRichCard.tsx'), 'utf8');
+    assert.ok(richSource.includes('clozeCount > 0 ? new Set(Array.from({ length: clozeCount }, (_, i) => i)) : new Set()'));
+    assert.ok(richSource.includes('if (revealedClozes.size >= content.count) {'));
+    assert.ok(richSource.includes('dismissAmbossPopover();'));
+  });
+
+  it('wires AnkiView pure Focus Mode and AMBOSS popover zoom + HTTPS allowlist + 2-step Escape precedence', () => {
+    const ankiViewSource = readFileSync(resolve('src/components/AnkiView.tsx'), 'utf8');
+    assert.ok(ankiViewSource.includes('focusMode = false'));
+    assert.ok(ankiViewSource.includes('{!focusMode && ('));
+
+    const appSource = readFileSync(resolve('src/App.tsx'), 'utf8');
+    assert.ok(appSource.includes('{!focusMode && ('));
+    assert.ok(appSource.includes('data-testid="focus-mode-exit"'));
+    assert.ok(appSource.includes('إنهاء التركيز'));
+
+    // AMBOSS popover keeps HTTPS allowlist strict and uses full-width diagram frames + expand trigger.
+    assert.equal(isSafeAmbossMediaUrl('http://media.amboss.com/x.png'), null);
+    assert.equal(isSafeAmbossMediaUrl('https://evil.example.com/x.png'), null);
+    assert.ok(isSafeAmbossMediaUrl('https://media.amboss.com/media/thumbs/big_1234.jpg'));
+
+    const popoverSource = readFileSync(resolve('src/components/AnkiAmbossPopover.tsx'), 'utf8');
+    assert.ok(popoverSource.includes('anki-amboss-figure'));
+    assert.ok(popoverSource.includes('anki-amboss-media-zoom-btn'));
+    assert.ok(popoverSource.includes('تكبير'));
+    assert.ok(popoverSource.includes("if (document.querySelector('dialog[open]')) return;"));
+
+    const richSource = readFileSync(resolve('src/components/AnkiRichCard.tsx'), 'utf8');
+    assert.ok(richSource.includes('onOpenImage={openAmbossImageLightbox}'));
+    assert.equal(resolveEditorEscapeAction(true, false, true), 'close-lightbox');
+    assert.equal(resolveEditorEscapeAction(false, false, true), 'ignore');
+    assert.equal(resolveEditorEscapeAction(false, false, false), 'close-editor');
+  });
+
+  it('Astra 6.3 Blocker 3: AnkiImageLightbox sets referrerPolicy=no-referrer and validates AMBOSS URLs', () => {
+    const html = renderToStaticMarkup(
+      <AnkiImageLightbox
+        image={{ src: 'https://media-us.amboss.com/media/123.jpg', alt: 'Diagram' }}
+        onClose={() => {}}
+      />,
+    );
+    assert.match(html, /referrerPolicy="no-referrer"/i);
+    assert.deepEqual(
+      resolveSafeAmbossLightboxImage({ src: 'https://media-us.amboss.com/media/123.jpg', alt: 'Diagram' }),
+      { src: 'https://media-us.amboss.com/media/123.jpg', alt: 'Diagram' },
+    );
+    assert.equal(
+      resolveSafeAmbossLightboxImage({ src: 'http://media-us.amboss.com/media/123.jpg', alt: 'Insecure' }),
+      null,
+    );
+    assert.equal(
+      resolveSafeAmbossLightboxImage({ src: 'https://evil.example.com/123.jpg', alt: 'Untrusted' }),
+      null,
+    );
+    assert.equal(
+      resolveSafeAmbossLightboxImage({ src: 'javascript:alert(1)', alt: 'XSS' }),
+      null,
+    );
+  });
+
+  it('Astra 6.3 Medium 1: dark mode CSS preserves cloze child colors, colored mnemonics, and mark highlights', () => {
+    assert.equal(
+      ANKI_FRAME_CSP,
+      "default-src 'none'; img-src blob:; media-src blob:; font-src blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+    );
+    const bgResetMatch = ANKI_FRAME_POST_MODEL_OVERRIDE_CSS.match(
+      /body\.nightMode main\.ht-card :is\(([^)]+)\):not\(\.cloze\)/,
+    );
+    assert.ok(bgResetMatch, 'dark mode background reset rule must exist');
+    assert.ok(!bgResetMatch[1].split(',').includes('mark'), 'mark must keep its highlight background in dark mode');
+
+    const colorForceMatch = ANKI_FRAME_POST_MODEL_OVERRIDE_CSS.match(
+      /body\.nightMode main\.ht-card :is\(([^)]+)\):not\(\.cloze\):not\(\.cloze \*\):not\(\[style\*="color"\]\)/,
+    );
+    assert.ok(colorForceMatch, 'dark mode text color rule must exclude .cloze, .cloze *, and inline color styles');
+    for (const tag of ['strong', 'b', 'em', 'i', 'font']) {
+      assert.ok(!colorForceMatch[1].split(',').includes(tag), `${tag} must not be forced to #f4f2eb!important`);
+    }
+    assert.match(ANKI_FRAME_POST_MODEL_OVERRIDE_CSS, /background:#353633!important/);
+    assert.match(ANKI_FRAME_POST_MODEL_OVERRIDE_CSS, /background:transparent!important/);
+  });
+
+  it('Astra 6.3 Blockers 1-2 & Medium 2-3: isActive guards, visible Focus Escape check, and Reminder input focus safety', () => {
+    const ankiViewSource = readFileSync(resolve('src/components/AnkiView.tsx'), 'utf8');
+    assert.ok(ankiViewSource.includes('setFlagPopoverOpen(false);'));
+    assert.ok(ankiViewSource.includes('setLecturePopoverOpen(false);'));
+    assert.ok(ankiViewSource.includes('isActive={isActive}'));
+    assert.ok(ankiViewSource.includes("document.addEventListener('keydown', onKeyDown, true);"));
+
+    const richSource = readFileSync(resolve('src/components/AnkiRichCard.tsx'), 'utf8');
+    assert.ok(richSource.includes('if (!isActiveRef.current) {'));
+    assert.ok(richSource.includes('if (!isFrameVisible()) return;'));
+    assert.ok(richSource.includes('resolveSafeAmbossLightboxImage(image)'));
+    assert.ok(richSource.includes('if (!isActive) return;'));
+
+    const cardEditorSource = readFileSync(resolve('src/components/AnkiCardEditor.tsx'), 'utf8');
+    assert.ok(cardEditorSource.includes('isActive = true'));
+    assert.ok(cardEditorSource.includes('if (!isActive) return;'));
+
+    const ioEditorSource = readFileSync(resolve('src/components/AnkiIoEditor.tsx'), 'utf8');
+    assert.ok(ioEditorSource.includes('data-testid="anki-io-editor"'));
+    assert.ok(ioEditorSource.includes('if (!isActive || mode !== \'create\') return;'));
+    assert.ok(ioEditorSource.includes('if (!isActive) return;'));
+
+    const ioViewerSource = readFileSync(resolve('src/components/AnkiIoViewer.tsx'), 'utf8');
+    assert.ok(ioViewerSource.includes('if (!isActive || !revealed) return;'));
+
+    const appSource = readFileSync(resolve('src/App.tsx'), 'utf8');
+    assert.ok(appSource.includes('[data-testid="anki-io-editor"]'));
+    assert.ok(appSource.includes("el.closest('.hidden, [aria-hidden=\"true\"]')"));
+    assert.ok(appSource.includes('el.getClientRects().length === 0'));
+
+    const settingsSource = readFileSync(resolve('src/components/UnifiedSettingsView.tsx'), 'utf8');
+    const timeInputBlock = settingsSource.slice(
+      settingsSource.indexOf('type="time"'),
+      settingsSource.indexOf('type="time"') + 360,
+    );
+    assert.ok(!timeInputBlock.includes('disabled={isBusy}'), 'time input must stay enabled during async cloud saves');
+    assert.ok(settingsSource.includes('latestDraftRef'));
+  });
+
+  it('Fix 1 & Fix 4: createAnkiFrame emits matching color-scheme, opaque end-of-body surface override, and preserves CSP', async () => {
+    const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const fakeDoc = {
+      createElement: () => ({
+        _html: '',
+        get innerHTML() { return this._html; },
+        set innerHTML(val: string) { this._html = val; },
+        content: {
+          childNodes: [] as unknown[],
+          querySelectorAll: () => [] as unknown[],
+          ownerDocument: {},
+        },
+      }),
+    };
+    Object.defineProperty(globalThis, 'document', { value: fakeDoc, configurable: true });
+    try {
+      const darkMain = await createAnkiFrame(
+        '',
+        'body.nightMode { background:#121212!important } .card { background:#000!important } #extra { background:#111!important }',
+        true,
+        async () => undefined,
+        '#2b2c2b',
+      );
+      try {
+        assert.match(darkMain.html, /<html style="color-scheme:dark;background-color:#2b2c2b">/);
+        assert.match(darkMain.html, /<meta name="color-scheme" content="dark">/);
+        assert.match(darkMain.html, /:root,html\{color-scheme:dark;background-color:#2b2c2b!important;background-image:none!important\}/);
+        assert.ok(darkMain.html.includes(ANKI_FRAME_CSP));
+        assert.match(darkMain.html, /color:#95d6b3!important/);
+        assert.match(darkMain.html, /background:#353633!important/);
+        assert.match(darkMain.html, /<style id="ht-post-body-override">[^<]*background-color:#2b2c2b!important;background-image:none!important\}<\/style><\/body><\/html>$/);
+        assert.ok(darkMain.html.indexOf('id="ht-post-body-override"') > darkMain.html.indexOf('</main>'));
+        assert.equal(darkMain.html.indexOf('id="ht-post-body-override"') > darkMain.html.indexOf('</head>'), true);
+      } finally {
+        darkMain.dispose();
+      }
+
+      const darkInner = await createAnkiFrame('', '.card { background:#111!important }', true, async () => undefined, '#262726');
+      try {
+        assert.match(darkInner.html, /<html style="color-scheme:dark;background-color:#262726">/);
+        assert.match(darkInner.html, /<meta name="color-scheme" content="dark">/);
+        assert.match(darkInner.html, /<style id="ht-post-body-override">[^<]*background-color:#262726!important;background-image:none!important\}<\/style><\/body><\/html>$/);
+        assert.ok(darkInner.html.includes(ANKI_FRAME_CSP));
+      } finally {
+        darkInner.dispose();
+      }
+
+      const injected = await createAnkiFrame('', '', true, async () => undefined, '#2b2c2b;background:url(evil)');
+      try {
+        assert.equal(sanitizeAnkiSurfaceBg('#2b2c2b;background:url(evil)', true), '#2b2c2b');
+        assert.doesNotMatch(injected.html, /url\(evil\)/);
+        assert.match(injected.html, /id="ht-post-body-override">[^<]*background-color:#2b2c2b!important/);
+      } finally {
+        injected.dispose();
+      }
+
+      const lightFrame = await createAnkiFrame('', '.card { background:#fff }', false, async () => undefined, '#FAF8F4');
+      try {
+        assert.match(lightFrame.html, /<html style="color-scheme:light;background-color:#FAF8F4">/);
+        assert.match(lightFrame.html, /<meta name="color-scheme" content="light">/);
+        assert.match(lightFrame.html, /:root,html\{color-scheme:light;background-color:#FAF8F4!important;background-image:none!important\}/);
+        assert.match(lightFrame.html, /<style id="ht-post-body-override">[^<]*background-color:#FAF8F4!important;background-image:none!important\}<\/style><\/body><\/html>$/);
+        assert.ok(lightFrame.html.includes(ANKI_FRAME_CSP));
+      } finally {
+        lightFrame.dispose();
+      }
+
+      const overrideCss = buildPostBodySurfaceOverrideCss('#2b2c2b');
+      for (const token of [':not(mark)', ':not(th)', ':not(td)', ':not(img)', ':not(.cloze)', ':not(.ht-amboss-marker)', ':not(.anki-choice-correct)', ':not(.anki-choice-wrong)']) {
+        assert.ok(overrideCss.includes(token), `post-body override must exempt ${token}`);
+      }
+    } finally {
+      if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument);
+      else delete (globalThis as { document?: unknown }).document;
+    }
+
+    const ankiViewSource = readFileSync(resolve('src/components/AnkiView.tsx'), 'utf8');
+    assert.ok(!ankiViewSource.includes('anki-subtab-review'));
+    assert.ok(!ankiViewSource.includes('anki-subtab-settings'));
+    assert.ok(!ankiViewSource.includes('anki-seg-control'));
+    assert.ok(ankiViewSource.includes('مراجعة أنكي'));
+  });
+
+  it('neutralizeNearBlackWrappers clears near-black inline wrappers while leaving exempt elements untouched', () => {
+    assert.equal(isNearBlackBackground('rgb(18, 18, 18)'), true);
+    assert.equal(isNearBlackBackground('rgba(17, 17, 17, 0.9)'), true);
+    assert.equal(isNearBlackBackground('rgba(17, 17, 17, 0.15)'), false);
+    assert.equal(isNearBlackBackground('rgb(38, 39, 38)'), false);
+    assert.equal(isNearBlackBackground('rgb(43, 44, 43)'), false);
+    assert.equal(isNearBlackBackground('rgb(41, 62, 52)'), false);
+    assert.equal(isNearBlackBackground('rgb(53, 54, 51)'), false);
+    assert.equal(isNearBlackBackground('transparent'), false);
+
+    type MockEl = {
+      localName: string;
+      bg: string;
+      closestMatch: string | null;
+      applied: Array<[string, string, string]>;
+      style: { setProperty: (prop: string, val: string, priority?: string) => void };
+      closest: (sel: string) => object | null;
+    };
+    const makeEl = (tag: string, bg: string, closestMatch: string | null = null): MockEl => {
+      const applied: Array<[string, string, string]> = [];
+      return {
+        localName: tag,
+        bg,
+        closestMatch,
+        applied,
+        style: { setProperty: (prop, val, priority = '') => { applied.push([prop, val, priority]); } },
+        closest: () => (closestMatch ? {} : null),
+      };
+    };
+
+    const wrapperDiv = makeEl('div', 'rgb(18, 18, 18)');
+    const wrapperAlphaDiv = makeEl('div', 'rgba(17, 17, 17, 0.95)');
+    const safeGraphiteDiv = makeEl('div', 'rgb(43, 44, 43)');
+    const clozeSpan = makeEl('span', 'rgb(17, 17, 17)', '.cloze');
+    const markEl = makeEl('mark', 'rgb(17, 17, 17)');
+    const thEl = makeEl('th', 'rgb(17, 17, 17)');
+    const imgEl = makeEl('img', 'rgb(17, 17, 17)');
+    const codeEl = makeEl('code', 'rgb(17, 17, 17)');
+    const svgChild = makeEl('path', 'rgb(0, 0, 0)', 'svg');
+
+    const mockDoc = {
+      querySelector: (sel: string) => sel === 'main.ht-card' ? {
+        querySelectorAll: () => [wrapperDiv, wrapperAlphaDiv, safeGraphiteDiv, clozeSpan, markEl, thEl, imgEl, codeEl, svgChild],
+      } : null,
+      defaultView: {
+        getComputedStyle: (el: MockEl) => ({ backgroundColor: el.bg }),
+      },
+    } as unknown as Document;
+
+    const cleared = neutralizeNearBlackWrappers(mockDoc);
+    assert.equal(cleared, 2);
+    assert.deepEqual(wrapperDiv.applied, [
+      ['background-color', 'transparent', 'important'],
+      ['background-image', 'none', 'important'],
+    ]);
+    assert.deepEqual(wrapperAlphaDiv.applied, [
+      ['background-color', 'transparent', 'important'],
+      ['background-image', 'none', 'important'],
+    ]);
+    for (const untouched of [safeGraphiteDiv, clozeSpan, markEl, thEl, imgEl, codeEl, svgChild]) {
+      assert.equal(untouched.applied.length, 0, `${untouched.localName} must stay untouched`);
+    }
   });
 });

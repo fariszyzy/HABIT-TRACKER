@@ -58,6 +58,9 @@ interface Props {
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   onJumpToSmle: () => void;
+  onOpenUnifiedSettings?: (section?: AnkiSettingsSection) => void;
+  isActive?: boolean;
+  focusMode?: boolean;
 }
 
 const panel = 'card-editorial rounded-3xl p-4 sm:p-6 space-y-4 min-w-0';
@@ -160,7 +163,7 @@ export function formatDryRunRatingToast(rating: AnkiEase): string {
 }
 
 function ReviewStage({
-  card, store, lectures, run, skip, dark, shortcutsDisabled, onNotify, onEditingChange,
+  card, store, lectures, run, skip, dark, isActive = true, shortcutsDisabled, onNotify, onEditingChange,
   revealed, revealedClozeIndices, onReveal, onRevealedClozeIndicesChange, onFlagPopoverOpenChange, onLecturePopoverOpenChange, onAmbossPopoverOpenChange,
 }: {
   card: AnkiReviewCard;
@@ -169,6 +172,7 @@ function ReviewStage({
   run: Action;
   skip: () => void;
   dark: boolean;
+  isActive?: boolean;
   shortcutsDisabled?: boolean;
   onNotify?: (message: string) => void;
   onEditingChange?: (editing: boolean) => void;
@@ -233,6 +237,7 @@ function ReviewStage({
       }
       : undefined;
   const lecturePopoverRef = useRef<HTMLDivElement>(null);
+  const lectureBtnRef = useRef<HTMLButtonElement>(null);
   const flagPopoverRef = useRef<HTMLDivElement>(null);
   const flagBtnRef = useRef<HTMLButtonElement>(null);
   const start = useRef(performance.now());
@@ -272,25 +277,38 @@ function ReviewStage({
   }, [lecturePopoverOpen, onLecturePopoverOpenChange]);
 
   useEffect(() => {
-    if (!lecturePopoverOpen) return;
+    if (!isActive) {
+      setFlagPopoverOpen(false);
+      setLecturePopoverOpen(false);
+      setAmbossPopoverOpen(false);
+    }
+  }, [isActive]);
+
+  useEffect(() => {
+    if (!isActive || !lecturePopoverOpen) return;
     const onPointerDown = (event: MouseEvent) => {
       if (lecturePopoverRef.current && !lecturePopoverRef.current.contains(event.target as Node)) {
         setLecturePopoverOpen(false);
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setLecturePopoverOpen(false);
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setLecturePopoverOpen(false);
+        lectureBtnRef.current?.focus();
+      }
     };
     document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keydown', onKeyDown, true);
     return () => {
       document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [lecturePopoverOpen]);
+  }, [isActive, lecturePopoverOpen]);
 
   useEffect(() => {
-    if (!flagPopoverOpen) return;
+    if (!isActive || !flagPopoverOpen) return;
     const onPointerDown = (event: MouseEvent) => {
       if (flagPopoverRef.current && !flagPopoverRef.current.contains(event.target as Node)) {
         setFlagPopoverOpen(false);
@@ -310,7 +328,7 @@ function ReviewStage({
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [flagPopoverOpen]);
+  }, [isActive, flagPopoverOpen]);
 
   function reveal() {
     onReveal();
@@ -356,6 +374,7 @@ function ReviewStage({
   }
 
   useEffect(() => {
+    if (!isActive) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
       if (editing || shortcutsDisabled || flagPopoverOpen || lecturePopoverOpen || ambossPopoverOpen || isAmbossPopoverPinnedInDom()) return;
@@ -426,6 +445,7 @@ function ReviewStage({
           {/* Lecture Link Popover */}
           <div className="relative" ref={lecturePopoverRef}>
             <button
+              ref={lectureBtnRef}
               type="button"
               data-testid="anki-link-lecture-btn"
               aria-haspopup="listbox"
@@ -640,6 +660,7 @@ function ReviewStage({
                 revealed={revealed}
                 media={store.readCardMedia}
                 dark={dark}
+                isActive={isActive}
                 onReady={setRichReady}
                 onReveal={() => { if (available && !revealed) reveal(); }}
                 headerShownInTopBar={Boolean(plainIoHeader)}
@@ -735,6 +756,7 @@ function ReviewStage({
           <Suspense fallback={<p className="text-sm">جارٍ تحميل محرّر إخفاء الصور…</p>}>
             <AnkiIoEditor
               mode="edit"
+              isActive={isActive}
               media={store.readCardMedia}
               modelFields={card.ioEdit.modelFields}
               initialImageName={card.ioEdit.imageName}
@@ -756,6 +778,7 @@ function ReviewStage({
       {editing && !card.ioEdit && (
         <AnkiCardEditor
           card={card}
+          isActive={isActive}
           readCardMedia={store.readCardMedia}
           saving={saving}
           onCancel={() => {
@@ -774,7 +797,17 @@ function ReviewStage({
   );
 }
 
-export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, lectures, theme, onJumpToSmle }: Props) {
+export function AnkiView({
+  initialSubTab,
+  initialSettingsSection = 'pc',
+  store,
+  lectures,
+  theme,
+  onJumpToSmle,
+  onOpenUnifiedSettings,
+  isActive = true,
+  focusMode = false,
+}: Props) {
   const [subTab, setSubTab] = useState(initialSubTab);
   const [settingsSection, setSettingsSection] = useState<AnkiSettingsSection>(initialSettingsSection);
   const [error, setError] = useState('');
@@ -826,10 +859,20 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
     setSettingsSection(initialSettingsSection);
   }, [initialSettingsSection]);
   useEffect(() => {
+    if (!isActive) {
+      setFilterOpen(false);
+      setDeckPickerOpen(false);
+      setAddNoteOpen(false);
+      setFlagPopoverOpen(false);
+      setLecturePopoverOpen(false);
+      setAmbossPopoverOpen(false);
+    }
+  }, [isActive]);
+  useEffect(() => {
     if (!canAddNote) setAddNoteOpen(false);
   }, [canAddNote]);
   useEffect(() => {
-    if (subTab !== 'review' || !canAddNote) return;
+    if (!isActive || subTab !== 'review' || !canAddNote) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
       if (filterOpen || deckPickerOpen || addNoteOpen || stageEditing || flagPopoverOpen || lecturePopoverOpen || ambossPopoverOpen || isAmbossPopoverPinnedInDom()) return;
@@ -840,9 +883,9 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [subTab, canAddNote, filterOpen, deckPickerOpen, addNoteOpen, stageEditing, flagPopoverOpen, lecturePopoverOpen, ambossPopoverOpen]);
+  }, [isActive, subTab, canAddNote, filterOpen, deckPickerOpen, addNoteOpen, stageEditing, flagPopoverOpen, lecturePopoverOpen, ambossPopoverOpen]);
   useEffect(() => {
-    if (!filterOpen) return;
+    if (!isActive || !filterOpen) return;
     const onPointerDown = (event: MouseEvent) => {
       if (filterPopoverRef.current && !filterPopoverRef.current.contains(event.target as Node)) {
         setFilterOpen(false);
@@ -862,7 +905,7 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [filterOpen]);
+  }, [isActive, filterOpen]);
   useEffect(() => {
     if (subTab === 'settings' && store.online && !store.previewMode && !store.dryRunMode) void store.prepareDrive();
   }, [subTab, store.prepareDrive, store.online, store.previewMode, store.dryRunMode]);
@@ -932,7 +975,7 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
   }, [undoAction, clearCardReveal, showToast, store.undoReview]);
 
   useEffect(() => {
-    if (subTab !== 'review') return;
+    if (!isActive || subTab !== 'review') return;
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
       if (filterOpen || deckPickerOpen || addNoteOpen || stageEditing || flagPopoverOpen || lecturePopoverOpen || ambossPopoverOpen || isAmbossPopoverPinnedInDom()) return;
@@ -943,7 +986,7 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [subTab, filterOpen, deckPickerOpen, addNoteOpen, stageEditing, flagPopoverOpen, lecturePopoverOpen, ambossPopoverOpen, canUndo, handleSmartUndo]);
+  }, [isActive, subTab, filterOpen, deckPickerOpen, addNoteOpen, stageEditing, flagPopoverOpen, lecturePopoverOpen, ambossPopoverOpen, canUndo, handleSmartUndo]);
   const previewConflictRow = store.previewMode && previewConflictId
     ? store.profileQueue.find(row => row.event.id === previewConflictId && row.status === 'conflict')
     : undefined;
@@ -973,7 +1016,7 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
 
   return (
     <div className="mx-auto max-w-[1160px] pt-2.5 sm:pt-3 pb-20 text-[#1C1917] space-y-2.5" dir="rtl">
-      {store.previewMode && (
+      {!focusMode && store.previewMode && (
         <aside
           data-testid="anki-preview-banner"
           role="region"
@@ -998,32 +1041,13 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
           )}
         </aside>
       )}
-      {previewConflictRow && (
+      {isActive && previewConflictRow && (
         <ConflictResolver row={previewConflictRow} store={store} close={() => setPreviewConflictId(undefined)} />
       )}
+      {!focusMode && (
       <header className="anki-view-header flex flex-wrap items-center justify-between gap-3 px-1 pb-1">
         <div className="flex flex-wrap items-center gap-3 min-w-0">
           <h1 className="font-display text-xl sm:text-2xl font-bold leading-tight text-[var(--anki-text)]">مراجعة أنكي</h1>
-          <nav className="anki-seg-control" aria-label="أقسام أنكي">
-            <button
-              type="button"
-              className={`anki-seg-btn ${subTab === 'review' ? 'anki-seg-btn-active' : ''}`}
-              aria-current={subTab === 'review' ? 'page' : undefined}
-              data-testid="anki-subtab-review"
-              onClick={() => setSubTab('review')}
-            >
-              المراجعة
-            </button>
-            <button
-              type="button"
-              className={`anki-seg-btn ${subTab === 'settings' ? 'anki-seg-btn-active' : ''}`}
-              aria-current={subTab === 'settings' ? 'page' : undefined}
-              data-testid="anki-subtab-settings"
-              onClick={() => { setFilterOpen(false); setSubTab('settings'); }}
-            >
-              الإعدادات
-            </button>
-          </nav>
           {showHeaderQuickPill && (
             <button
               type="button"
@@ -1041,8 +1065,12 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
           data-testid="anki-connection-pill"
           onClick={() => {
             setFilterOpen(false);
-            setSettingsSection('pc');
-            setSubTab('settings');
+            if (onOpenUnifiedSettings) {
+              onOpenUnifiedSettings('pc');
+            } else {
+              setSettingsSection('pc');
+              setSubTab('settings');
+            }
           }}
           className={`anki-status-pill cursor-pointer transition-opacity hover:opacity-85 ${
             isPcConnected ? 'anki-status-pill-ok' : 'anki-status-pill-muted'
@@ -1052,10 +1080,11 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
           <span>{isPcConnected ? 'متصل بالحاسوب' : 'غير متصل'}</span>
         </button>
       </header>
-      {(error || store.snapshot.lastError) && <p role="alert" data-testid="anki-action-error" className="rounded-xl bg-[var(--anki-again-bg)] border border-[var(--anki-again-border)] text-[var(--anki-again)] p-3 text-sm">
+      )}
+      {!focusMode && (error || store.snapshot.lastError) && <p role="alert" data-testid="anki-action-error" className="rounded-xl bg-[var(--anki-again-bg)] border border-[var(--anki-again-border)] text-[var(--anki-again)] p-3 text-sm">
         {error || store.snapshot.lastError}
       </p>}
-      {store.dryRunMode && store.dryRunNotice && (
+      {!focusMode && store.dryRunMode && store.dryRunNotice && (
         <aside
           role="status"
           data-testid="anki-dry-run-notice"
@@ -1077,7 +1106,7 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
       )}
       {subTab === 'review' ? (
         <>
-          {store.previewMode && (
+          {!focusMode && store.previewMode && (
             <nav aria-label="التنقل السريع بين أنواع البطاقات" data-testid="anki-preview-jump-bar"
               className="flex flex-wrap gap-1.5 rounded-2xl border border-[var(--anki-border)] bg-[var(--anki-surface-subtle)] p-1.5">
               {PREVIEW_JUMP_ITEMS.map(item => {
@@ -1109,6 +1138,7 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
               })}
             </nav>
           )}
+          {!focusMode && (
           <div
             data-testid="anki-progress-strip"
             className="anki-progress-strip flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl px-3.5 py-2.5 text-xs"
@@ -1140,7 +1170,8 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
               <span>{formatLastSyncedArabic(store.snapshot.lastSyncedAt)}</span>
             </div>
           </div>
-          {store.profileId && (
+          )}
+          {!focusMode && store.profileId && (
             <div className="space-y-2">
               <div
                 data-testid="anki-review-bar"
@@ -1245,7 +1276,11 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
                             data-testid="anki-filter-settings-btn"
                             onClick={() => {
                               setFilterOpen(false);
-                              setSubTab('settings');
+                              if (onOpenUnifiedSettings) {
+                                onOpenUnifiedSettings('all');
+                              } else {
+                                setSubTab('settings');
+                              }
                             }}
                             className="inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold text-[var(--anki-text-muted)] hover:bg-[var(--anki-surface-inset)] hover:text-[var(--anki-text)] cursor-pointer"
                           >
@@ -1299,7 +1334,8 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
           )}
           {active ? <ReviewStage key={activeCardKey}
             card={active} store={store} lectures={lectures} run={run} dark={theme === 'dark'}
-            shortcutsDisabled={filterOpen || deckPickerOpen || addNoteOpen}
+            isActive={isActive}
+            shortcutsDisabled={!isActive || filterOpen || deckPickerOpen || addNoteOpen}
             onNotify={showToast}
             onEditingChange={setStageEditing}
             onFlagPopoverOpenChange={setFlagPopoverOpen}
@@ -1318,7 +1354,18 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
             : <section className={panel}>
               <p>{store.profileId ? 'لا توجد بطاقات متبقية ضمن النطاق المحدد.' : 'نزّل بطاقاتك من الحاسوب لبدء المراجعة دون اتصال.'}</p>
               <div className="flex flex-wrap gap-2">
-                <button className={button} onClick={() => setSubTab('settings')}>إعداد التنزيل</button>
+                <button
+                  className={button}
+                  onClick={() => {
+                    if (onOpenUnifiedSettings) {
+                      onOpenUnifiedSettings('pc');
+                    } else {
+                      setSubTab('settings');
+                    }
+                  }}
+                >
+                  إعداد التنزيل
+                </button>
                 {skipped.size > 0 && <button className={button} onClick={() => setSkipped(new Set())}>عرض البطاقات المتخطّاة</button>}
                 {showEmptyQuickPill && (
                   <button
@@ -1333,6 +1380,7 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
                 )}
               </div>
             </section>}
+          {!focusMode && (
           <div
             data-testid="anki-below-card-bar"
             className="flex flex-wrap items-center justify-between gap-2 px-1 pt-0.5"
@@ -1371,6 +1419,7 @@ export function AnkiView({ initialSubTab, initialSettingsSection = 'pc', store, 
               <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             </a>
           </div>
+          )}
           {canAddNote && (
             <AnkiAddNoteModal
               key={store.profileId}

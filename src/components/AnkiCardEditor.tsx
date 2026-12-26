@@ -53,6 +53,7 @@ export interface AnkiCardEditorProps {
   ) => Promise<void>;
   onCancel: () => void;
   saving?: boolean;
+  isActive?: boolean;
 }
 
 /**
@@ -82,6 +83,7 @@ export function AnkiCardEditor({
   onSave,
   onCancel,
   saving: externalSaving = false,
+  isActive = true,
 }: AnkiCardEditorProps) {
   const editFields = card.editFields ?? [];
 
@@ -130,6 +132,7 @@ export function AnkiCardEditor({
   // Capture-phase Escape handling with explicit lightboxOpen guard so Escape closes ONLY the lightbox
   // when zooming an image thumbnail, leaving AnkiCardEditor open.
   useEffect(() => {
+    if (!isActive) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       const action = resolveEditorEscapeAction(
@@ -152,7 +155,7 @@ export function AnkiCardEditor({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, []);
+  }, [isActive]);
 
   // Resolve existing <img> sources from IndexedDB / Preview memory / data URLs.
   useEffect(() => {

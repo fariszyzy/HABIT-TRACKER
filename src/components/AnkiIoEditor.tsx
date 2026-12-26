@@ -66,6 +66,7 @@ export function AnkiIoEditor({
   initialFields,
   onSave,
   onCancel,
+  isActive = true,
 }: {
   mode: 'create' | 'edit';
   media: (name: string) => Promise<Blob | undefined>;
@@ -77,6 +78,7 @@ export function AnkiIoEditor({
   initialFields?: Record<string, string>;
   onSave: (payload: AnkiIoEditorSavePayload) => Promise<void>;
   onCancel?: () => void;
+  isActive?: boolean;
 }) {
   const initialParsed = useMemo(() => parseNativeIo(initialOcclusion), [initialOcclusion]);
   const optionalFieldNames = useMemo(
@@ -221,7 +223,7 @@ export function AnkiIoEditor({
 
   // Clipboard paste support (e.g. iPad screenshots) in Create mode
   useEffect(() => {
-    if (mode !== 'create') return;
+    if (!isActive || mode !== 'create') return;
     const onPaste = (event: ClipboardEvent) => {
       const items = event.clipboardData?.items;
       if (!items) return;
@@ -242,6 +244,7 @@ export function AnkiIoEditor({
 
   // External keyboard shortcuts
   useEffect(() => {
+    if (!isActive) return;
     const onKey = (event: KeyboardEvent) => {
       if (isEditableTarget(event.target)) return;
       const key = event.key.toLowerCase();

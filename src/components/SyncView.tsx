@@ -37,6 +37,8 @@ interface SyncViewProps {
   onStartFresh: () => void;
   onExportBackup: () => string;
   onImportBackup: (rawJson: string) => Promise<string>;
+  embedded?: boolean;
+  renderAfterCloudCard?: React.ReactNode;
 }
 
 export function SyncView({
@@ -59,6 +61,8 @@ export function SyncView({
   onStartFresh,
   onExportBackup,
   onImportBackup,
+  embedded = false,
+  renderAfterCloudCard,
 }: SyncViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [confirmFresh, setConfirmFresh] = useState(false);
@@ -138,16 +142,18 @@ export function SyncView({
   };
 
   return (
-    <div className="py-8 sm:py-10 max-w-2xl space-y-6">
-      <div className="space-y-2">
-        <h1 className="font-display text-3xl sm:text-[38px] font-bold text-[#1C1917]">
-          المزامنة والبيانات
-        </h1>
-        <p className="text-sm text-[#78716C] leading-relaxed">
-          تُحفظ عاداتك وملاحظاتك تلقائياً على هذا الجهاز، وعند تسجيل الدخول بحساب Google تُنقل
-          عاداتك المحلية تلقائياً إلى حسابك السحابي وتبقى متزامنة عبر جميع أجهزتك.
-        </p>
-      </div>
+    <div className={embedded ? 'space-y-4 min-w-0' : 'py-8 sm:py-10 max-w-2xl space-y-6'}>
+      {!embedded && (
+        <div className="space-y-2">
+          <h1 className="font-display text-3xl sm:text-[38px] font-bold text-[#1C1917]">
+            المزامنة والبيانات
+          </h1>
+          <p className="text-sm text-[#78716C] leading-relaxed">
+            تُحفظ عاداتك وملاحظاتك تلقائياً على هذا الجهاز، وعند تسجيل الدخول بحساب Google تُنقل
+            عاداتك المحلية تلقائياً إلى حسابك السحابي وتبقى متزامنة عبر جميع أجهزتك.
+          </p>
+        </div>
+      )}
 
       {syncNotice && (
         <div
@@ -331,57 +337,62 @@ export function SyncView({
         </div>
       )}
 
-      {/* PWA Install Card */}
-      <PWAInstallButton variant="card" />
+      {renderAfterCloudCard}
 
-      {/* PWA App Update Card */}
-      <div className="card-editorial rounded-2xl p-6 space-y-4">
-        <div className="flex items-start gap-3.5">
-          <div className="w-11 h-11 rounded-xl bg-[#F6F3EE] text-[#8A6D4F] flex items-center justify-center shrink-0">
-            <RefreshCw className="w-5 h-5" />
+      {/* PWA Install & Update Cards (shown only in standalone SyncView; Unified Settings houses them in General) */}
+      {!embedded && (
+        <>
+          <PWAInstallButton variant="card" />
+
+          <div className="card-editorial rounded-2xl p-6 space-y-4">
+            <div className="flex items-start gap-3.5">
+              <div className="w-11 h-11 rounded-xl bg-[#F6F3EE] text-[#8A6D4F] flex items-center justify-center shrink-0">
+                <RefreshCw className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-bold text-[#1C1917]">
+                  تحديث نسخة التطبيق
+                </h2>
+                <p className="text-xs text-[#78716C] mt-1 leading-relaxed">
+                  يتحقق «إيقاع» تلقائياً من التحديثات عند فتحه. يمكنك هنا فحص التحديثات يدوياً أو
+                  إعادة تحميل الواجهة فوراً دون المساس بعاداتك أو بطاقات أنكي المحفوظة أوفلاين.
+                </p>
+              </div>
+            </div>
+
+            {updateNotice && (
+              <div
+                role="status"
+                className="rounded-xl bg-[#F6F3EE] border border-[#1C1917]/10 px-3.5 py-2.5 text-xs text-[#57534E]"
+              >
+                {updateNotice}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={isCheckingUpdate}
+                onClick={() => void handleCheckUpdate()}
+                className="h-10 px-4 rounded-full bg-[#1C1917] text-white text-xs font-semibold inline-flex items-center gap-2 hover:bg-[#292524] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
+                <span>{isCheckingUpdate ? 'جاري الفحص...' : 'فحص التحديثات'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isCheckingUpdate}
+                onClick={() => void handleForceRefresh()}
+                className="h-10 px-4 rounded-full border border-[#1C1917]/15 bg-white text-[#1C1917] text-xs font-medium inline-flex items-center gap-2 hover:bg-[#F6F3EE] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>إعادة تحميل الواجهة</span>
+              </button>
+            </div>
           </div>
-          <div>
-            <h2 className="font-display text-base font-bold text-[#1C1917]">
-              تحديث نسخة التطبيق
-            </h2>
-            <p className="text-xs text-[#78716C] mt-1 leading-relaxed">
-              يتحقق «إيقاع» تلقائياً من التحديثات عند فتحه. يمكنك هنا فحص التحديثات يدوياً أو
-              إعادة تحميل الواجهة فوراً دون المساس بعاداتك أو بطاقات أنكي المحفوظة أوفلاين.
-            </p>
-          </div>
-        </div>
-
-        {updateNotice && (
-          <div
-            role="status"
-            className="rounded-xl bg-[#F6F3EE] border border-[#1C1917]/10 px-3.5 py-2.5 text-xs text-[#57534E]"
-          >
-            {updateNotice}
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center gap-2.5 pt-1">
-          <button
-            type="button"
-            disabled={isCheckingUpdate}
-            onClick={() => void handleCheckUpdate()}
-            className="h-10 px-4 rounded-full bg-[#1C1917] text-white text-xs font-semibold inline-flex items-center gap-2 hover:bg-[#292524] transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isCheckingUpdate ? 'animate-spin' : ''}`} />
-            <span>{isCheckingUpdate ? 'جاري الفحص...' : 'فحص التحديثات'}</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={isCheckingUpdate}
-            onClick={() => void handleForceRefresh()}
-            className="h-10 px-4 rounded-full border border-[#1C1917]/15 bg-white text-[#1C1917] text-xs font-medium inline-flex items-center gap-2 hover:bg-[#F6F3EE] transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>إعادة تحميل الواجهة</span>
-          </button>
-        </div>
-      </div>
+        </>
+      )}
 
       {/* JSON Backup Export & Import Card */}
       <div className="card-editorial rounded-2xl p-6 space-y-4">

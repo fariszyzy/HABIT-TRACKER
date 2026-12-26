@@ -15,6 +15,7 @@ import {
   computeNextAmbossMarkerIndex,
   extractVisibleCardText,
   isAmbossReviewShortcutKey,
+  isSafeAmbossMediaUrl,
   shouldDismissAmbossForClearReason,
   updateAmbossMarkerStyle,
 } from '../lib/ankiAmboss';
@@ -26,7 +27,15 @@ import {
 } from '../lib/ankiAmbossClient';
 import { parseAnkiCloze, stripAnkiHtml } from '../lib/ankiCloze';
 import { formatEditedClozeFragment } from '../lib/ankiFieldHtml';
-import { ankiTemplate, createAnkiFrame, escapeAnkiMarkup } from '../lib/ankiFrame';
+import {
+  ankiTemplate,
+  buildPostBodySurfaceOverrideCss,
+  createAnkiFrame,
+  escapeAnkiMarkup,
+  neutralizeNearBlackWrappers,
+  parseCssRgba,
+  sanitizeAnkiSurfaceBg,
+} from '../lib/ankiFrame';
 import { mediaNames } from '../lib/ankiMedia';
 import { AnkiAmbossPopover, type AmbossAnchorRect } from './AnkiAmbossPopover';
 import { AnkiIoViewer } from './AnkiIoViewer';
@@ -89,18 +98,9 @@ const choiceControl = 'anki-card-btn flex w-full items-center justify-between ga
 const resultStyle = (correct: boolean) => correct ? ' anki-choice-correct' : ' anki-choice-wrong';
 
 const CARD_RESOURCE_CSS = `
-html {
-  background: transparent !important;
-}
 html:has(body.nightMode),
 html:has(body.night_mode) {
   color-scheme: dark;
-  background: transparent !important;
-}
-body,
-body.nightMode,
-body.night_mode {
-  background: transparent !important;
 }
 .ht-card {
   line-height: 1.72;
@@ -114,7 +114,7 @@ body.night_mode {
 }
 body.nightMode .ht-card hr,
 body.night_mode .ht-card hr {
-  border-top-color: rgba(243, 239, 233, 0.12);
+  border-top-color: #40413e;
 }
 .ht-card .ht-io-header,
 .ht-card .ai-prompt {
@@ -127,7 +127,7 @@ body.nightMode .ht-card .ht-io-header,
 body.nightMode .ht-card .ai-prompt,
 body.night_mode .ht-card .ht-io-header,
 body.night_mode .ht-card .ai-prompt {
-  color: #F5EFE7;
+  color: #f4f2eb;
 }
 .ht-card .extra,
 .ht-card #extra,
@@ -150,7 +150,7 @@ body.night_mode .ht-card .extra,
 body.night_mode .ht-card #extra,
 body.night_mode .ht-card .ai-explanation,
 body.night_mode .ht-card .ai-extra {
-  color: #F5EFE7;
+  color: #f4f2eb;
 }
 .ht-card .word {
   font-size: 22px;
@@ -222,8 +222,8 @@ body.nightMode .ht-card #text .cloze:not(.ht-covered),
 body.nightMode .ht-card .cloze:not(.ht-covered),
 body.night_mode .ht-card #text .cloze:not(.ht-covered),
 body.night_mode .ht-card .cloze:not(.ht-covered) {
-  color: #93C5FD !important;
-  background: rgba(96, 165, 250, 0.16) !important;
+  color: #95d6b3 !important;
+  background: #293e34 !important;
 }
 body .ht-card .cloze.ht-covered,
 body .ht-card .ht-covered {
@@ -242,9 +242,9 @@ body.nightMode .ht-card .ht-covered,
 body.night_mode .ht-card .cloze.ht-covered,
 body.night_mode .ht-card .ht-covered {
   color: transparent !important;
-  background: rgba(201, 164, 123, 0.16) !important;
-  border: 1px solid rgba(201, 164, 123, 0.32);
-  border-bottom: 2px solid #C9A47B;
+  background: rgba(215, 192, 144, 0.11) !important;
+  border: 1px solid #40413e;
+  border-bottom: 2px solid #c6ad7c;
 }
 body .ht-card [data-ht-cloze] {
   cursor: pointer;
@@ -258,8 +258,8 @@ body .ht-card [data-ht-cloze].ht-covered:hover {
 }
 body.nightMode .ht-card [data-ht-cloze].ht-covered:hover,
 body.night_mode .ht-card [data-ht-cloze].ht-covered:hover {
-  background: rgba(201, 164, 123, 0.25) !important;
-  border-color: rgba(201, 164, 123, 0.55);
+  background: rgba(215, 192, 144, 0.19) !important;
+  border-color: #585953;
 }
 body .ht-card [data-ht-cloze]:focus-visible {
   outline: 2px solid #A68460;
@@ -277,10 +277,10 @@ body.nightMode .ht-card .cloze.ht-cloze-progressive.ht-covered,
 body.night_mode .ht-card .cloze.ht-cloze-progressive.ht-covered,
 body.nightMode .ht-card .ht-cloze-progressive.ht-covered,
 body.night_mode .ht-card .ht-cloze-progressive.ht-covered {
-  color: #E5C299 !important;
-  background: rgba(201, 164, 123, 0.16) !important;
-  border: 1px solid rgba(201, 164, 123, 0.32);
-  border-bottom: 2px solid #C9A47B;
+  color: #d9c395 !important;
+  background: rgba(215, 192, 144, 0.11) !important;
+  border: 1px solid #40413e;
+  border-bottom: 2px solid #c6ad7c;
 }
 body .ht-card .cloze.ht-cloze-progressive.ht-covered .ht-cloze-q,
 body .ht-card .cloze.ht-cloze-progressive.ht-covered .ht-cloze-q * {
@@ -295,11 +295,6 @@ body .ht-card .cloze.ht-cloze-progressive:not(.ht-covered) .ht-cloze-q {
 }
 body .ht-card .cloze.ht-cloze-progressive:not(.ht-covered) .ht-cloze-a {
   display: inline;
-}
-body:has(.ht-resource-panel-content),
-body.nightMode:has(.ht-resource-panel-content),
-body.night_mode:has(.ht-resource-panel-content) {
-  background: transparent !important;
 }
 .ht-card:has(.ht-resource-panel-content) {
   padding: 14px 16px;
@@ -320,13 +315,13 @@ body.night_mode:has(.ht-resource-panel-content) {
 .ht-resource-panel-content strong { color: #1C1917; }
 .nightMode .ht-resource-panel-content,
 .night_mode .ht-resource-panel-content {
-  color: #F5EFE7;
+  color: #f4f2eb;
 }
 .nightMode .ht-resource-panel-content b,
 .nightMode .ht-resource-panel-content strong,
 .night_mode .ht-resource-panel-content b,
 .night_mode .ht-resource-panel-content strong {
-  color: #FAF6F0;
+  color: #f4f2eb;
 }
 .ht-resources {
   margin-top: 18px;
@@ -466,62 +461,62 @@ body.night_mode:has(.ht-resource-panel-content) {
 }
 .nightMode .ht-resources,
 .night_mode .ht-resources {
-  border-top-color: rgba(243, 239, 233, 0.10);
+  border-top-color: #40413e;
 }
 .nightMode .ht-card details.ht-resource,
 .nightMode .ht-card details,
 .night_mode .ht-card details.ht-resource,
 .night_mode .ht-card details {
-  background: #1F1D1A;
-  border-color: rgba(243, 239, 233, 0.10);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+  background: #2b2c2b;
+  border-color: #40413e;
+  box-shadow: 0 2px 5px rgba(16, 17, 16, 0.07), 0 5px 16px rgba(16, 17, 16, 0.05);
 }
 .nightMode .ht-card details.ht-resource[open],
 .nightMode .ht-card details[open],
 .night_mode .ht-card details.ht-resource[open],
 .night_mode .ht-card details[open] {
-  border-color: rgba(201, 164, 123, 0.38);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
+  border-color: #585953;
+  box-shadow: 0 2px 8px rgba(16, 17, 16, 0.14);
 }
 .nightMode .ht-card summary.ht-resource-summary,
 .nightMode .ht-card details > summary,
 .night_mode .ht-card summary.ht-resource-summary,
 .night_mode .ht-card details > summary {
-  color: #D6CFC7;
+  color: #bab9b1;
 }
 .nightMode .ht-card summary.ht-resource-summary:hover,
 .nightMode .ht-card details > summary:hover,
 .night_mode .ht-card summary.ht-resource-summary:hover,
 .night_mode .ht-card details > summary:hover {
-  background: #272420;
-  color: #F5EFE7;
+  background: #353633;
+  color: #f4f2eb;
 }
 .nightMode .ht-card details[open] > summary.ht-resource-summary,
 .nightMode .ht-card details[open] > summary,
 .night_mode .ht-card details[open] > summary.ht-resource-summary,
 .night_mode .ht-card details[open] > summary {
-  background: #2C2824;
-  color: #F5EFE7;
-  border-bottom-color: rgba(243, 239, 233, 0.09);
+  background: #353633;
+  color: #f4f2eb;
+  border-bottom-color: #40413e;
 }
 .nightMode .ht-card details[open] > summary.ht-resource-summary::after,
 .nightMode .ht-card details[open] > summary::after,
 .night_mode .ht-card details[open] > summary.ht-resource-summary::after,
 .night_mode .ht-card details[open] > summary::after {
-  border-color: #D4AD82;
+  border-color: #d9c395;
 }
 .nightMode .ht-resource-body,
 .nightMode .ht-card details > :not(summary),
 .night_mode .ht-resource-body,
 .night_mode .ht-card details > :not(summary) {
-  background: #1F1D1A;
-  color: #E7E0D7;
+  background: #262726;
+  color: #f4f2eb;
 }
 .nightMode .ht-resource-body b,
 .nightMode .ht-resource-body strong,
 .night_mode .ht-resource-body b,
 .night_mode .ht-resource-body strong {
-  color: #FAF6F0;
+  color: #f4f2eb;
 }
 @media (prefers-reduced-motion: reduce) {
   .ht-card details,
@@ -541,9 +536,38 @@ interface ClozeHitbox {
   hidden: boolean;
 }
 
+export function resolveSafeAmbossLightboxImage(image: LightboxImage): LightboxImage | null {
+  const safeSrc = isSafeAmbossMediaUrl(image.src);
+  if (!safeSrc) return null;
+  return { ...image, src: safeSrc };
+}
+
+function resolveOpaqueParentBg(host: HTMLElement | null, fallback: string, dark: boolean): string {
+  const safeFallback = sanitizeAnkiSurfaceBg(fallback, dark);
+  if (!host || typeof window === 'undefined') return safeFallback;
+  const rootTheme = host.ownerDocument.documentElement.getAttribute('data-theme');
+  if ((dark && rootTheme !== 'dark') || (!dark && rootTheme === 'dark')) {
+    return safeFallback;
+  }
+  let el: HTMLElement | null = host.parentElement;
+  while (el) {
+    const bg = window.getComputedStyle(el).backgroundColor;
+    const parsed = parseCssRgba(bg);
+    if (parsed && parsed.a >= 0.99) {
+      const lum = (parsed.r + parsed.g + parsed.b) / 3;
+      if ((dark && lum < 140) || (!dark && lum > 140)) {
+        return bg;
+      }
+      return safeFallback;
+    }
+    el = el.parentElement;
+  }
+  return safeFallback;
+}
+
 function CardFrame({
   markup, css, dark, media, covered, revealedIndices, hideMasks, requireImage, onReady, onMeasured, onToggleCloze,
-  frameId = 'main', isQuestionSide = false, amboss, onAmbossSelect, onAmbossHoverLeave, onAmbossDismiss,
+  frameId = 'main', isQuestionSide = false, isActive = true, surfaceBg, amboss, onAmbossSelect, onAmbossHoverLeave, onAmbossDismiss,
   onAmbossOutsideClick, onAmbossEscape, onAmbossCycle, registerFrame,
 }: {
   markup: string; css: string; dark: boolean; media: ReadMedia;
@@ -553,6 +577,8 @@ function CardFrame({
   onToggleCloze?: (index: number) => void;
   frameId?: string;
   isQuestionSide?: boolean;
+  isActive?: boolean;
+  surfaceBg?: string;
   amboss?: AnkiAmbossFrameConfig;
   onAmbossSelect?: (payload: AmbossSelectionPayload) => void;
   onAmbossHoverLeave?: () => void;
@@ -563,7 +589,12 @@ function CardFrame({
   registerFrame?: (frameId: string, iframe: HTMLIFrameElement | null, phraseLookup?: Map<string, AmbossRecognizedPhrase>) => void;
 }) {
   const iframe = useRef<HTMLIFrameElement>(null);
+  const resolvedFallbackBg = sanitizeAnkiSurfaceBg(surfaceBg ?? (dark ? '#2b2c2b' : '#FAF8F4'), dark);
   const syncSize = useRef<ResizeObserver>(undefined);
+  const sizeFrameRef = useRef<(() => void) | undefined>(undefined);
+  const prevIsActiveRef = useRef(isActive);
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
   const cleanupDocListeners = useRef<(() => void) | undefined>(undefined);
   const ambossAbortRef = useRef<AbortController | undefined>(undefined);
   const ambossPrefetchAbortRef = useRef<AbortController | undefined>(undefined);
@@ -597,12 +628,21 @@ function CardFrame({
   const [failed, setFailed] = useState(false);
   const [hitboxes, setHitboxes] = useState<ClozeHitbox[]>([]);
 
+  const isFrameVisible = useCallback(() => {
+    if (!isActiveRef.current) return false;
+    const el = iframe.current;
+    if (!el || el.closest('.hidden')) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }, []);
+
   const measureHitboxes = useCallback(() => {
     const toggle = onToggleClozeRef.current;
     if (!toggle) {
       setHitboxes(prev => (prev.length ? [] : prev));
       return;
     }
+    if (!isFrameVisible()) return;
     const doc = iframe.current?.contentDocument;
     if (!doc) return;
     const next: ClozeHitbox[] = [];
@@ -653,6 +693,9 @@ function CardFrame({
 
   const runAmbossScan = useCallback((doc: Document) => {
     clearFrameAmboss(doc, 'rescan');
+    if (!isActiveRef.current) {
+      return;
+    }
     const cfg = ambossRef.current;
     // Dry-Run allows read-only AMBOSS lookups in memory; UI Preview strictly blocks everything.
     if (!cfg || !cfg.settings.enabled || cfg.previewMode || !cfg.credential) {
@@ -778,7 +821,7 @@ function CardFrame({
     setFailed(false);
     setHitboxes([]);
     const framedCss = css ? css + '\n' + CARD_RESOURCE_CSS : CARD_RESOURCE_CSS;
-    void createAnkiFrame(markup, framedCss, dark, media).then(result => {
+    void createAnkiFrame(markup, framedCss, dark, media, resolvedFallbackBg).then(result => {
       if (canceled) { result.dispose(); return; }
       dispose = result.dispose;
       setSrc(result.html);
@@ -800,7 +843,7 @@ function CardFrame({
       cleanupDocListeners.current = undefined;
       syncSize.current?.disconnect();
     };
-  }, [markup, css, dark, media, requireImage, onReady, clearFrameAmboss, frameId]);
+  }, [markup, css, dark, media, requireImage, onReady, clearFrameAmboss, frameId, resolvedFallbackBg]);
 
   const updateControls = useCallback(() => {
     const doc = iframe.current?.contentDocument;
@@ -825,15 +868,22 @@ function CardFrame({
       if (recoveredCloze) {
         clearFrameAmboss(doc, 'recover');
       }
-      runAmbossScan(doc);
+      if (isActiveRef.current && prevIsActiveRef.current) {
+        runAmbossScan(doc);
+      } else if (!isActiveRef.current) {
+        clearFrameAmboss(doc, 'rescan');
+      }
     }
-    requestAnimationFrame(measureHitboxes);
-  }, [covered, revealedIndices, hideMasks, measureHitboxes, clearFrameAmboss, runAmbossScan]);
+    if (isFrameVisible()) {
+      requestAnimationFrame(measureHitboxes);
+    }
+  }, [covered, revealedIndices, hideMasks, measureHitboxes, clearFrameAmboss, runAmbossScan, isFrameVisible]);
 
   useEffect(() => {
     updateControls();
   }, [
     updateControls,
+    isActive,
     amboss?.profileId,
     amboss?.cardId,
     amboss?.settings.enabled,
@@ -842,6 +892,28 @@ function CardFrame({
     amboss?.previewMode,
     amboss?.online,
   ]);
+
+  useEffect(() => {
+    const wasActive = prevIsActiveRef.current;
+    prevIsActiveRef.current = isActive;
+    if (!wasActive && isActive && ambossDocLoadedRef.current) {
+      const rafId = requestAnimationFrame(() => {
+        const doc = iframe.current?.contentDocument;
+        if (!doc?.body) return;
+        sizeFrameRef.current?.();
+        measureHitboxes();
+        if (ambossRef.current?.settings.highlightColor) {
+          updateAmbossMarkerStyle(doc, ambossRef.current.settings.highlightColor);
+        }
+        const cfg = ambossRef.current;
+        if (cfg && cfg.settings.enabled && !cfg.previewMode && cfg.credential) {
+          runAmbossScan(doc);
+        }
+      });
+      return () => cancelAnimationFrame(rafId);
+    }
+    return undefined;
+  }, [isActive, measureHitboxes, runAmbossScan]);
 
   // Update active iframe marker underline color immediately without re-fetching.
   useEffect(() => {
@@ -855,10 +927,30 @@ function CardFrame({
       {failed ? <p role="alert">تعذّر تجهيز محتوى البطاقة.</p> : src ? (
         <div className="relative">
           <iframe ref={iframe} title="محتوى بطاقة أنكي" sandbox="allow-same-origin" srcDoc={src}
-            className="block w-full min-w-0 rounded-lg bg-transparent" style={{ height: 96, colorScheme: dark ? 'dark' : 'light' }}
+            className="block w-full min-w-0 rounded-lg" style={{ height: 96, colorScheme: dark ? 'dark' : 'light', backgroundColor: resolvedFallbackBg }}
             onLoad={() => {
               const doc = iframe.current?.contentDocument;
               if (!doc?.body) return;
+              const effectiveBg = resolveOpaqueParentBg(iframe.current, resolvedFallbackBg, dark);
+              if (iframe.current) {
+                iframe.current.style.backgroundColor = effectiveBg;
+              }
+              doc.documentElement.style.setProperty('background-color', effectiveBg, 'important');
+              doc.documentElement.style.setProperty('background-image', 'none', 'important');
+              doc.body.style.setProperty('background-color', effectiveBg, 'important');
+              doc.body.style.setProperty('background-image', 'none', 'important');
+              const mainCard = doc.querySelector<HTMLElement>('main.ht-card');
+              if (mainCard) {
+                mainCard.style.setProperty('background-color', effectiveBg, 'important');
+                mainCard.style.setProperty('background-image', 'none', 'important');
+              }
+              const postBodyStyle = doc.getElementById('ht-post-body-override');
+              if (postBodyStyle) {
+                postBodyStyle.textContent = buildPostBodySurfaceOverrideCss(effectiveBg);
+              }
+              if (dark) {
+                neutralizeNearBlackWrappers(doc);
+              }
               ambossDocLoadedRef.current = true;
               registerFrameRef.current?.(frameId, iframe.current, ambossPhrasesByIdRef.current);
               cleanupDocListeners.current?.();
@@ -962,11 +1054,12 @@ function CardFrame({
               };
               syncSize.current?.disconnect();
               const size = () => {
-                if (!iframe.current) return;
+                if (!iframe.current || !isFrameVisible()) return;
                 const height = Math.ceil(Math.max(doc.body.scrollHeight, doc.body.getBoundingClientRect().height));
                 iframe.current.style.height = Math.min(1800, Math.max(48, height + 2)) + 'px';
                 requestAnimationFrame(measureHitboxes);
               };
+              sizeFrameRef.current = size;
               syncSize.current = new ResizeObserver(size);
               syncSize.current.observe(doc.body);
               size();
@@ -1142,7 +1235,6 @@ export function markupFor(card: RichAnkiCard, revealed: boolean) {
       if (revealed && card.oneByOne) {
         clozes.forEach((cloze, index) => {
           cloze.setAttribute('data-ht-cloze', String(index));
-          cloze.classList.add('ht-covered');
         });
         count = clozes.length;
       } else if (!revealed) {
@@ -1641,7 +1733,7 @@ function WordCardHeader({
 }
 
 function AnkiResourceTabs({
-  resources, resetKey, css, dark, media, inSidePanel, amboss, onAmbossSelect, onAmbossHoverLeave, onAmbossDismiss,
+  resources, resetKey, css, dark, media, inSidePanel, isActive = true, surfaceBg, amboss, onAmbossSelect, onAmbossHoverLeave, onAmbossDismiss,
   onAmbossOutsideClick, onAmbossEscape, onAmbossCycle, registerFrame,
 }: {
   resources: CardResourceItem[];
@@ -1650,6 +1742,8 @@ function AnkiResourceTabs({
   dark: boolean;
   media: ReadMedia;
   inSidePanel?: boolean;
+  isActive?: boolean;
+  surfaceBg?: string;
   amboss?: AnkiAmbossFrameConfig;
   onAmbossSelect?: (payload: AmbossSelectionPayload) => void;
   onAmbossHoverLeave?: () => void;
@@ -1820,6 +1914,8 @@ function AnkiResourceTabs({
             onMeasured={scrollReadingPanelIntoView}
             frameId={`resource-${activeResource.id}`}
             isQuestionSide={false}
+            isActive={isActive}
+            surfaceBg={surfaceBg ?? (dark ? '#262726' : '#FFFFFF')}
             amboss={amboss}
             onAmbossSelect={onAmbossSelect}
             onAmbossHoverLeave={onAmbossHoverLeave}
@@ -1847,11 +1943,12 @@ interface ActiveAmbossPopover {
 }
 
 export function AnkiRichCard({
-  card, revealed, media, dark, onReady, onReveal, headerShownInTopBar,
+  card, revealed, media, dark, isActive = true, onReady, onReveal, headerShownInTopBar,
   revealedClozeIndices, onRevealedClozeIndicesChange,
   amboss, onAmbossPopoverOpenChange,
 }: {
   card: RichAnkiCard; revealed: boolean; media: ReadMedia; dark: boolean;
+  isActive?: boolean;
   onReady: (ready: boolean) => void;
   onReveal?: () => void;
   headerShownInTopBar?: boolean;
@@ -2149,6 +2246,7 @@ export function AnkiRichCard({
   }, [clearAmbossTimers, loadAmbossDefinition, restoreFocusToMarker]);
 
   useEffect(() => {
+    if (!isActive) return;
     const onWindowKeyDown = (event: KeyboardEvent) => {
       if (isEditableFrameTarget(event.target)) return;
       if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
@@ -2168,7 +2266,7 @@ export function AnkiRichCard({
     };
     window.addEventListener('keydown', onWindowKeyDown, true);
     return () => window.removeEventListener('keydown', onWindowKeyDown, true);
-  }, [cycleAmbossMarker, dismissAmbossPopover]);
+  }, [isActive, cycleAmbossMarker, dismissAmbossPopover]);
 
   useEffect(() => {
     onAmbossPopoverOpenChange?.(ambossPopover !== null && ambossPopover.pinned);
@@ -2196,6 +2294,21 @@ export function AnkiRichCard({
     dismissAmbossPopover();
     setLightboxImage(image);
   }, [dismissAmbossPopover]);
+
+  const openAmbossImageLightbox = useCallback((image: LightboxImage) => {
+    const safeImage = resolveSafeAmbossLightboxImage(image);
+    if (!safeImage) return;
+    // Keep the AMBOSS popover alive behind the lightbox so the first Escape
+    // closes only AnkiImageLightbox and the second Escape closes AnkiAmbossPopover.
+    setLightboxImage(safeImage);
+  }, []);
+
+  useEffect(() => {
+    if (!isActive) {
+      setLightboxImage(null);
+      dismissAmbossPopover();
+    }
+  }, [isActive, dismissAmbossPopover]);
 
   const closeLightbox = useCallback(() => {
     setLightboxImage(null);
@@ -2226,16 +2339,11 @@ export function AnkiRichCard({
   const clozeCount = content?.count ?? 0;
   useEffect(() => {
     if (revealed) {
-      if (progressiveCompleteRef.current && clozeCount > 0) {
-        progressiveCompleteRef.current = false;
-        setInternalRevealedClozes(new Set(Array.from({ length: clozeCount }, (_, i) => i)));
-      } else if (pendingRevealIndexRef.current !== undefined) {
-        const idx = pendingRevealIndexRef.current;
-        pendingRevealIndexRef.current = undefined;
-        setInternalRevealedClozes(new Set([idx]));
-      } else {
-        setInternalRevealedClozes(new Set());
-      }
+      progressiveCompleteRef.current = false;
+      pendingRevealIndexRef.current = undefined;
+      setInternalRevealedClozes(
+        clozeCount > 0 ? new Set(Array.from({ length: clozeCount }, (_, i) => i)) : new Set(),
+      );
     } else {
       progressiveCompleteRef.current = false;
       pendingRevealIndexRef.current = undefined;
@@ -2291,6 +2399,7 @@ export function AnkiRichCard({
           revealed={revealed}
           media={media}
           dark={dark}
+          isActive={isActive}
           onReady={onReady}
           onReveal={onReveal}
           TextFrame={CardFrame}
@@ -2340,6 +2449,8 @@ export function AnkiRichCard({
                 requireImage={false}
                 frameId="main"
                 isQuestionSide={!revealed}
+                isActive={isActive}
+                surfaceBg={dark ? '#2b2c2b' : '#FAF8F4'}
                 amboss={amboss}
                 onAmbossSelect={handleAmbossSelect}
                 onAmbossHoverLeave={scheduleHoverClose}
@@ -2441,6 +2552,8 @@ export function AnkiRichCard({
                   onReady={noopSideReady.current}
                   frameId="side"
                   isQuestionSide={false}
+                  isActive={isActive}
+                  surfaceBg={content.sideTone === 'answer' ? (dark ? '#293e34' : '#F2FAF6') : (dark ? '#262726' : '#FAF7F2')}
                   amboss={amboss}
                   onAmbossSelect={handleAmbossSelect}
                   onAmbossHoverLeave={scheduleHoverClose}
@@ -2459,6 +2572,8 @@ export function AnkiRichCard({
               dark={dark}
               media={media}
               inSidePanel={false}
+              isActive={isActive}
+              surfaceBg={dark ? '#262726' : '#FFFFFF'}
               amboss={amboss}
               onAmbossSelect={handleAmbossSelect}
               onAmbossHoverLeave={scheduleHoverClose}
@@ -2486,6 +2601,7 @@ export function AnkiRichCard({
             ambossPopover.definition && amboss?.isTermSaved?.(ambossPopover.definition.eid),
           )}
           onSaveToCard={amboss?.onSaveToCard}
+          onOpenImage={openAmbossImageLightbox}
           onHoverEnter={cancelHoverClose}
           onHoverLeave={scheduleHoverClose}
           onRetry={() => loadAmbossDefinition(ambossPopover.phrase, ambossPopover.anchorRect, true, ambossPopover.restoreFocus, ambossPopover.markerEl)}

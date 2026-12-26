@@ -171,10 +171,11 @@ export function AnkiImageLightbox({ image, onClose }: AnkiImageLightboxProps) {
           <img
             src={image.src}
             alt={image.alt}
+            referrerPolicy="no-referrer"
             data-testid="anki-lightbox-image"
             draggable={false}
             onClick={() => setZoom(z => (z === 1 ? 2 : 1))}
-            className={`max-h-[85vh] max-w-[95vw] rounded-xl object-contain shadow-2xl transition-transform duration-150 ${
+            className={`anki-lightbox-img max-h-[85vh] max-w-[95vw] rounded-xl object-contain shadow-2xl transition-transform duration-150 ${
               zoom > 1 ? 'cursor-zoom-out' : 'cursor-zoom-in'
             }`}
             style={{

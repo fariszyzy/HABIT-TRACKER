@@ -345,6 +345,7 @@ interface AnkiSettingsViewProps {
   onOpenPreview: () => void;
   onClosePreview: () => void;
   onJumpToSmle: () => void;
+  embedded?: boolean;
 }
 
 export function AnkiSettingsView({
@@ -356,6 +357,7 @@ export function AnkiSettingsView({
   onOpenPreview,
   onClosePreview,
   onJumpToSmle,
+  embedded = false,
 }: AnkiSettingsViewProps) {
   const [editedUrl, setEditedUrl] = useState<string>();
   const [token, setToken] = useState('');
@@ -454,8 +456,26 @@ export function AnkiSettingsView({
       : { className: 'anki-status-pill anki-status-pill-muted', label: 'غير متصل' };
 
   return (
-    <div className="anki-settings-shell" data-testid="anki-settings-shell">
-      <nav className="anki-settings-nav" aria-label="أقسام الإعدادات" data-testid="anki-settings-nav">
+    <div
+      className={embedded ? 'anki-settings-shell anki-settings-embedded' : 'anki-settings-shell'}
+      data-testid="anki-settings-shell"
+    >
+      <nav
+        className={embedded ? 'anki-settings-nav anki-settings-subpills' : 'anki-settings-nav'}
+        aria-label={embedded ? 'أقسام أنكي و AMBOSS' : 'أقسام الإعدادات'}
+        data-testid="anki-settings-nav"
+      >
+        {embedded && (
+          <button
+            type="button"
+            data-testid="anki-settings-nav-all"
+            aria-current={section === 'all' ? 'page' : undefined}
+            onClick={() => onSectionChange('all')}
+            className={`anki-settings-nav-item ${section === 'all' ? 'anki-settings-nav-item-active' : ''}`}
+          >
+            <span>الكل</span>
+          </button>
+        )}
         {navItems.map(item => {
           const active = section === item.id;
           return (
@@ -472,16 +492,20 @@ export function AnkiSettingsView({
             </button>
           );
         })}
-        <div className="anki-settings-nav-divider" aria-hidden="true" />
-        <button
-          type="button"
-          data-testid="anki-settings-nav-all"
-          aria-current={section === 'all' ? 'page' : undefined}
-          onClick={() => onSectionChange('all')}
-          className={`anki-settings-nav-item ${section === 'all' ? 'anki-settings-nav-item-active' : ''}`}
-        >
-          <span>عرض جميع الإعدادات</span>
-        </button>
+        {!embedded && (
+          <>
+            <div className="anki-settings-nav-divider" aria-hidden="true" />
+            <button
+              type="button"
+              data-testid="anki-settings-nav-all"
+              aria-current={section === 'all' ? 'page' : undefined}
+              onClick={() => onSectionChange('all')}
+              className={`anki-settings-nav-item ${section === 'all' ? 'anki-settings-nav-item-active' : ''}`}
+            >
+              <span>عرض جميع الإعدادات</span>
+            </button>
+          </>
+        )}
       </nav>
 
       <div className="anki-settings-main">

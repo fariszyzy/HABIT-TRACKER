@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { BookmarkCheck, BookmarkPlus, Check, ExternalLink, Loader2, RefreshCw, X } from 'lucide-react';
+import { BookmarkCheck, BookmarkPlus, Check, ExternalLink, Loader2, Maximize2, RefreshCw, X } from 'lucide-react';
 import type { AmbossConnectionStatus, AmbossDefinition, AmbossRecognizedPhrase } from '../types/anki';
 import { isSafeAmbossMediaUrl, isSafeAmbossUrl } from '../lib/ankiAmboss';
 import {
@@ -30,6 +30,7 @@ export interface AnkiAmbossPopoverProps {
   saveTargetField?: string | null;
   alreadySaved?: boolean;
   onSaveToCard?: (definition: AmbossDefinition) => Promise<{ ok: boolean; fieldName?: string; alreadySaved?: boolean; reason?: string }>;
+  onOpenImage?: (image: { src: string; alt: string; restoreFocus?: () => void }) => void;
   onHoverEnter?: () => void;
   onHoverLeave?: () => void;
   onRetry: () => void;
@@ -37,8 +38,8 @@ export interface AnkiAmbossPopoverProps {
   restoreFocus?: () => void;
 }
 
-const POPOVER_WIDTH = 368;
-const POPOVER_MAX_HEIGHT = 400;
+const POPOVER_WIDTH = 420;
+const POPOVER_MAX_HEIGHT = 520;
 const VIEWPORT_MARGIN = 8;
 const ANCHOR_GAP = 8;
 const NARROW_BREAKPOINT = 640;
@@ -163,6 +164,7 @@ export function AnkiAmbossPopover({
   saveTargetField = null,
   alreadySaved = false,
   onSaveToCard,
+  onOpenImage,
   onHoverEnter,
   onHoverLeave,
   onRetry,
@@ -271,8 +273,8 @@ export function AnkiAmbossPopover({
   };
 
   const dialogClasses = isSheet
-    ? 'fixed inset-x-0 bottom-0 z-[55] flex w-full max-w-full flex-col overflow-hidden rounded-t-2xl border-t border-[var(--anki-border-strong)] bg-[var(--anki-bg)] text-[var(--anki-text)] shadow-2xl pb-[env(safe-area-inset-bottom)]'
-    : 'fixed z-[55] flex flex-col overflow-hidden rounded-2xl border border-[var(--anki-border-strong)] bg-[var(--anki-bg)] text-[var(--anki-text)] shadow-2xl max-w-[calc(100vw-16px)]';
+    ? 'fixed inset-x-0 bottom-0 z-[55] flex w-full max-w-full flex-col overflow-hidden rounded-t-2xl border-t border-[var(--anki-border-strong)] bg-[var(--anki-surface)] text-[var(--anki-text)] shadow-2xl pb-[env(safe-area-inset-bottom)]'
+    : 'fixed z-[55] flex flex-col overflow-hidden rounded-2xl border border-[var(--anki-border-strong)] bg-[var(--anki-surface)] text-[var(--anki-text)] shadow-2xl max-w-[calc(100vw-16px)]';
 
   const dialogStyle = isSheet
     ? { maxHeight: layout.maxHeight }
@@ -313,11 +315,11 @@ export function AnkiAmbossPopover({
         style={dialogStyle}
       >
         {isSheet && (
-          <div className="shrink-0 flex justify-center pt-2 pb-1 bg-[var(--anki-surface)]" aria-hidden="true">
+          <div className="shrink-0 flex justify-center pt-2 pb-1 bg-[var(--anki-surface-subtle)]" aria-hidden="true">
             <span className="h-1 w-10 rounded-full bg-[var(--anki-border-strong)]" />
           </div>
         )}
-        <div className="shrink-0 flex items-center justify-between gap-2 border-b border-[var(--anki-border)] bg-[var(--anki-surface)] px-3.5 py-2.5">
+        <div className="shrink-0 flex items-center justify-between gap-2 border-b border-[var(--anki-border)] bg-[var(--anki-surface-subtle)] px-3.5 py-2.5">
           <div className="min-w-0">
             <p className="anki-amboss-eyebrow text-[10px] font-bold uppercase tracking-wider">AMBOSS</p>
             <h3 className="truncate text-sm font-bold text-[var(--anki-text)]">{title}</h3>
@@ -396,30 +398,70 @@ export function AnkiAmbossPopover({
 
               {safeMedia.length > 0 && (
                 <div
-                  className={`grid gap-2 pt-1 ${safeMedia.length === 2 ? 'grid-cols-2' : 'grid-cols-1'}`}
+                  className="grid grid-cols-1 gap-2.5 pt-1"
                   data-testid="anki-amboss-media-strip"
                 >
                   {safeMedia.map(item => (
                     <figure
                       key={item.eid}
-                      className="overflow-hidden rounded-xl border border-[var(--anki-border)] bg-[var(--anki-surface-subtle)]"
+                      className="anki-amboss-figure relative overflow-hidden rounded-xl border border-[var(--anki-border-strong)] bg-[#eef0f3]"
                     >
-                      <img
-                        src={item.canonicalUrl}
-                        alt={item.title}
-                        loading="lazy"
-                        referrerPolicy="no-referrer"
-                        onError={() => {
-                          setFailedMedia(prev => {
-                            const next = new Set(prev);
-                            next.add(item.canonicalUrl);
-                            return next;
+                      <button
+                        type="button"
+                        data-testid="anki-amboss-media-zoom-trigger"
+                        aria-label={item.title ? `تكبير الصورة: ${item.title}` : 'تكبير الصورة'}
+                        disabled={!onOpenImage}
+                        onClick={event => {
+                          if (!onOpenImage) return;
+                          const trigger = event.currentTarget;
+                          onOpenImage({
+                            src: item.canonicalUrl,
+                            alt: item.title || title,
+                            restoreFocus: () => {
+                              if (trigger.isConnected) trigger.focus();
+                            },
                           });
                         }}
-                        className="max-h-28 w-full object-contain bg-[var(--anki-surface-inset)]"
-                      />
+                        className="block w-full border-0 bg-transparent p-0 cursor-zoom-in disabled:cursor-default focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--anki-teal,#80d4d3)]"
+                      >
+                        <img
+                          src={item.canonicalUrl}
+                          alt={item.title}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          onError={() => {
+                            setFailedMedia(prev => {
+                              const next = new Set(prev);
+                              next.add(item.canonicalUrl);
+                              return next;
+                            });
+                          }}
+                          className="anki-amboss-figure-img block w-full h-auto"
+                        />
+                      </button>
+                      {onOpenImage && (
+                        <button
+                          type="button"
+                          data-testid="anki-amboss-media-zoom-btn"
+                          aria-label={item.title ? `تكبير: ${item.title}` : 'تكبير الصورة'}
+                          onClick={event => {
+                            const btn = event.currentTarget;
+                            onOpenImage({
+                              src: item.canonicalUrl,
+                              alt: item.title || title,
+                              restoreFocus: () => {
+                                if (btn.isConnected) btn.focus();
+                              },
+                            });
+                          }}
+                          className="anki-amboss-expand-btn absolute top-2 right-2 inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium cursor-pointer"
+                        >
+                          <Maximize2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>تكبير</span>
+                        </button>
+                      )}
                       {item.title && (
-                        <figcaption className="truncate px-2 py-1 text-[10px] text-[var(--anki-text-muted)]">
+                        <figcaption className="border-t border-[var(--anki-border)] bg-[var(--anki-surface-subtle)] px-2.5 py-1.5 text-[11px] text-[var(--anki-text-muted)]">
                           {item.title}
                         </figcaption>
                       )}
@@ -439,7 +481,7 @@ export function AnkiAmbossPopover({
                             href={destUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex max-w-full items-center gap-1 font-medium text-[#0c9ea6] hover:underline"
+                            className="anki-amboss-dest-link inline-flex max-w-full items-center gap-1 font-medium hover:underline"
                           >
                             <span className="truncate">{dest.label}</span>
                             <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -468,7 +510,7 @@ export function AnkiAmbossPopover({
         </div>
 
         {showFooter && (
-          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--anki-border)] bg-[var(--anki-surface)] px-3.5 py-2">
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--anki-border)] bg-[var(--anki-surface-subtle)] px-3.5 py-2">
             <div className="min-w-0" dir="rtl">
               {onSaveToCard && (
                 isSaved ? (

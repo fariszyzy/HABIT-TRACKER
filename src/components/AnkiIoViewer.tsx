@@ -8,6 +8,8 @@ type ReadMedia = (name: string) => Promise<Blob | undefined>;
 type FrameComponent = React.ComponentType<{
   markup: string; css: string; dark: boolean; media: ReadMedia;
   covered: number; hideMasks: boolean; requireImage: boolean; onReady: (ready: boolean) => void;
+  isActive?: boolean;
+  surfaceBg?: string;
 }>;
 type ResourceTabsComponent = React.ComponentType<{
   resources: CardResourceItem[];
@@ -16,6 +18,8 @@ type ResourceTabsComponent = React.ComponentType<{
   dark: boolean;
   media: ReadMedia;
   inSidePanel?: boolean;
+  isActive?: boolean;
+  surfaceBg?: string;
 }>;
 
 const floatingIconBtn = 'inline-flex h-7 w-7 items-center justify-center rounded-full text-current hover:bg-[#1C1917]/8 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-default';
@@ -30,7 +34,7 @@ export const isEditableTarget = (target: EventTarget | null) => {
 };
 
 export function AnkiIoViewer({
-  card, revealed, media, dark, onReady, onReveal, TextFrame, ResourceTabs, headerShownInTopBar,
+  card, revealed, media, dark, onReady, onReveal, TextFrame, ResourceTabs, headerShownInTopBar, isActive = true,
 }: {
   card: RichAnkiCard;
   revealed: boolean;
@@ -41,6 +45,7 @@ export function AnkiIoViewer({
   TextFrame: FrameComponent;
   ResourceTabs?: ResourceTabsComponent;
   headerShownInTopBar?: boolean;
+  isActive?: boolean;
 }) {
   const isOneByOne = card.mode === 'io-one-by-one';
   const imageName = useMemo(() => extractIoImageName(card.fields.Image), [card.fields.Image]);
@@ -170,7 +175,7 @@ export function AnkiIoViewer({
   };
 
   useEffect(() => {
-    if (!revealed) return;
+    if (!isActive || !revealed) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
       const key = event.key.toLowerCase();
@@ -359,7 +364,8 @@ export function AnkiIoViewer({
         {headerHtml && !headerShownInTopBar && (
           <div className="shrink-0 mb-2">
             <TextFrame markup={headerHtml} css={card.css} dark={dark} media={media}
-              covered={0} hideMasks={false} requireImage={false} onReady={noopReady.current} />
+              covered={0} hideMasks={false} requireImage={false} onReady={noopReady.current} isActive={isActive}
+              surfaceBg={dark ? '#2b2c2b' : '#FFFFFF'} />
           </div>
         )}
 
@@ -674,7 +680,8 @@ export function AnkiIoViewer({
                 EXTRA
               </div>
               <TextFrame markup={backExtraHtml} css={card.css} dark={dark} media={media}
-                covered={0} hideMasks={false} requireImage={false} onReady={noopReady.current} />
+                covered={0} hideMasks={false} requireImage={false} onReady={noopReady.current} isActive={isActive}
+                surfaceBg={dark ? '#262726' : '#FAF7F2'} />
             </div>
           )}
 
@@ -686,6 +693,8 @@ export function AnkiIoViewer({
               dark={dark}
               media={media}
               inSidePanel
+              isActive={isActive}
+              surfaceBg={dark ? '#262726' : '#FFFFFF'}
             />
           )}
         </aside>
