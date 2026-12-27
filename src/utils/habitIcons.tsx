@@ -77,7 +77,7 @@ export const HABIT_ICON_OPTIONS: HabitIconOption[] = [
   { id: 'brain', labelAr: 'تأمل وتركيز', category: 'fitness', Icon: Brain },
 
   // Quit / Abstain Habits
-  { id: 'shield-check', labelAr: 'امتناع وحماية', category: 'quit', Icon: ShieldCheck },
+  { id: 'shield-check', labelAr: 'ترك وحماية', category: 'quit', Icon: ShieldCheck },
   { id: 'ban', labelAr: 'قطع ومنع', category: 'quit', Icon: Ban },
   { id: 'candy-off', labelAr: 'قطع السكر', category: 'quit', Icon: CandyOff },
   { id: 'cigarette-off', labelAr: 'ترك التدخين', category: 'quit', Icon: CigaretteOff },

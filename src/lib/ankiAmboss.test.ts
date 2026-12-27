@@ -1546,6 +1546,39 @@ describe('Track C: iPadOS Touch Activation, Self-Dismiss Guard & VisualViewport 
     assert.ok(zoomed.top !== undefined && zoomed.top >= 268);
     assert.equal(zoomed.bottom, undefined);
 
+    // iPad virtual keyboard open: layout innerHeight=820, visualViewport.height=400, offsetTop=0, anchor rect.top=350
+    const keyboardOpen = computeAmbossPopoverLayout(
+      { left: 200, top: 350, right: 320, bottom: 374, width: 120, height: 24 },
+      1024,
+      400,
+      0,
+      0,
+      820,
+    );
+    assert.equal(keyboardOpen.mode, 'floating');
+    assert.equal(keyboardOpen.placeAbove, true);
+    assert.equal(keyboardOpen.top, undefined);
+    assert.equal(keyboardOpen.bottom, 478);
+    const renderedBottom = 820 - (keyboardOpen.bottom ?? 0);
+    const renderedTop = renderedBottom - keyboardOpen.maxHeight;
+    assert.ok(renderedTop >= 0 && renderedBottom <= 400, `Expected [${renderedTop}, ${renderedBottom}] inside [0, 400]`);
+    assert.equal(renderedBottom, 350 - 8);
+
+    // Anchor pushed below the shrunk visual viewport still clamps above keyboard inside [0, 400]
+    const anchorUnderKeyboard = computeAmbossPopoverLayout(
+      { left: 200, top: 460, right: 320, bottom: 484, width: 120, height: 24 },
+      1024,
+      400,
+      0,
+      0,
+      820,
+    );
+    assert.equal(anchorUnderKeyboard.mode, 'floating');
+    assert.equal(anchorUnderKeyboard.placeAbove, true);
+    const clampedBottom = 820 - (anchorUnderKeyboard.bottom ?? 0);
+    const clampedTop = clampedBottom - anchorUnderKeyboard.maxHeight;
+    assert.ok(clampedTop >= 0 && clampedBottom <= 400, `Expected [${clampedTop}, ${clampedBottom}] inside [0, 400]`);
+
     // Suspend shortcut '!' dismisses unpinned hover popovers consistently
     assert.equal(isAmbossReviewShortcutKey({ key: '!', shiftKey: true }), true);
 

@@ -39,11 +39,14 @@ import {
 } from '../utils/smleSeedData.ts';
 import {
   DEMO_HABITS_CLEARED_KEY,
+  getAutomaticHabitMigration,
   loadLocalHabitsState,
   LOCAL_HABITS_KEY,
 } from '../hooks/useHabitStore.ts';
 import {
+  applyLectureUpdate,
   DEMO_LECTURES_CLEARED_KEY,
+  getAutomaticSmleMigration,
   loadLocalSmleState,
   LOCAL_SMLE_LECTURES_KEY,
 } from '../hooks/useSmleStore.ts';
@@ -484,6 +487,33 @@ describe('Track B — Item #9: Demo / Preview Data Cleanup', () => {
     assert.equal(loadLocalSmleState(TODAY, smleStorageMissing).lectures.length, 0);
   });
 
+  it('keeps cleared cloud collections empty when a fresh device still has local demo data', () => {
+    const freshDevice = createMemoryStorage();
+    const habits = loadLocalHabitsState(TODAY, freshDevice);
+    const smle = loadLocalSmleState(TODAY, freshDevice);
+    assert.equal(freshDevice.getItem(DEMO_HABITS_CLEARED_KEY), null);
+    assert.equal(freshDevice.getItem(DEMO_LECTURES_CLEARED_KEY), null);
+    assert.ok(habits.habits.length > 0);
+    assert.ok(smle.lectures.length > 0);
+    assert.equal(getAutomaticHabitMigration(habits), null);
+    assert.equal(getAutomaticSmleMigration(smle), null);
+    const userNotes = { '2026-12-26': 'ملاحظة خاصة' };
+    assert.deepEqual(
+      getAutomaticHabitMigration({ ...habits, dayNotes: { ...habits.dayNotes, ...userNotes } })?.dayNotes,
+      userNotes,
+    );
+
+    const realHabit = { ...habits.habits[0], id: 'hab_real' };
+    const realLecture = { ...smle.lectures[0], id: 'lec_real' };
+    const habitMigration = getAutomaticHabitMigration({ ...habits, habits: [...habits.habits, realHabit] });
+    assert.deepEqual(habitMigration?.habits, [realHabit]);
+    assert.deepEqual(habitMigration?.logs, {});
+    assert.deepEqual(
+      getAutomaticSmleMigration({ ...smle, lectures: [...smle.lectures, realLecture] })?.lectures,
+      [realLecture],
+    );
+  });
+
   it('renders Demo Data cleanup card inside General Settings with live counts and disabled empty state', () => {
     const withDemoHtml = renderToStaticMarkup(
       <UnifiedSettingsView
@@ -519,5 +549,40 @@ describe('Track B — Item #9: Demo / Preview Data Cleanup', () => {
     const removeBtn = emptyDemoHtml.match(/<button[^>]*data-testid="settings-demo-remove-btn"[^>]*>/);
     assert.ok(removeBtn);
     assert.match(removeBtn[0], /disabled=""/);
+  });
+
+  it('clears resourceUrl and resourceUrls in local lecture updates without resurrecting deleted links', () => {
+    const existing = makeLecture({
+      resourceLink: 'https://example.com/a',
+      resourceUrl: 'https://example.com/a',
+      resourceUrls: ['https://example.com/a', 'https://example.com/b'],
+    });
+    const clean = sanitizeLectureFormInput({
+      title: existing.title,
+      specialty: existing.specialty,
+      highYieldNotes: existing.highYieldNotes,
+      resourceLink: '',
+    });
+
+    const updated = applyLectureUpdate(existing, clean);
+    assert.equal(updated.resourceLink, '');
+    assert.equal(updated.resourceUrl, undefined);
+    assert.equal(updated.resourceUrls, undefined);
+    assert.equal('resourceUrl' in updated, false);
+    assert.equal('resourceUrls' in updated, false);
+    assert.deepEqual(normalizeLectureResourceUrls(updated), []);
+
+    // Verify localStorage reload preserves cleared links with zero resurrection
+    const storage = createMemoryStorage({
+      [LOCAL_SMLE_LECTURES_KEY]: JSON.stringify([updated]),
+    });
+    const reloaded = loadLocalSmleState(TODAY, storage).lectures[0];
+    assert.equal(reloaded.resourceLink, '');
+    assert.equal(reloaded.resourceUrl, undefined);
+    assert.equal(reloaded.resourceUrls, undefined);
+    assert.deepEqual(normalizeLectureResourceUrls(reloaded), []);
+
+    // Verify Firestore serialization also clears resourceLink
+    assert.equal(serializeFirestoreResourceLink(clean.resourceUrls ?? []), '');
   });
 });

@@ -38,7 +38,7 @@ export function useHabitReminders(
 
         const body =
           habit.habitType === 'quit'
-            ? 'تذكير بالثبات وتسجيل امتناعك اليوم في إيقاع.'
+            ? 'تذكير بالثبات وتسجيل تقدمك اليوم في إيقاع.'
             : 'حان وقت إنجاز عادتك وتسجيلها في إيقاع.';
 
         try {

@@ -17,9 +17,9 @@
 | أنكي | Offline-first review in a bounded study frame with a compact rim, scrollable card and Extra, and a fixed-position-in-layout rating dock. |
 
 - Habits: `DayDetailDrawer` supports excuses, per-habit log notes, and manual saving through the shared journal editor.
-- Habits: `HabitDrawer` shows a live rhythm preview, build/quit types, four cadence modes, and collapsed optional accordions.
+- Habits: `HabitDrawer` shows a live rhythm preview, build/quit types, four cadence modes, and collapsed optional accordions. The sticky Habits subbar follows the measured `--eq-topbar-height`.
 - Habits: The live SMLE queue opens the selected lecture in the existing retrieval modal. Reaching the goal there can complete the linked habit.
-- SMLE: The top bar opens Single or Bulk lecture creation. The folio shows real review dates, notes, the resource link, and linked Anki counts.
+- SMLE: `SmleLectureDrawer` appends blank rows as resource links and bulk lecture titles are entered. Bulk Enter advances focus and multiline paste splits titles into rows. `LectureInspector` shows the saved `resourceUrls`, review dates, notes, and linked Anki counts.
 - SMLE: The retrieval dialog supports Blurt, Question Bank, and all four FSRS ratings. The exam countdown opens the SMLE settings drawer with scheduling, linked habit, and JSON backup controls.
 - Timeline: The month calendar and yearly tapestry open the shared day drawer. Month pillars open their month in the calendar. Month and year navigation stop at the current period.
 - Timeline: The journal uses the Habits editor's account and date drafts. Today's quick composer waits for hydration before autosaving. Past notes open for manual edits in the day drawer. Rejected saves retain the draft for retry.
@@ -27,10 +27,10 @@
 - Anki: Basic, Typed, Cloze and AnKing Cloze, Word Catcher audio, Native and Closet Image Occlusion, AI-MCQ, and AI-Match. Revealed image occlusion has side-by-side image and notes on desktop.
 - Anki: Multi-Cloze / `One by one` Answer Reveal defaults to uncovered blanks (Question side strictly covered), opaque `surfaceBg` + end-of-`<body>` override + `neutralizeNearBlackWrappers` + matching `<meta name="color-scheme">` in `ankiFrame.ts` / `AnkiRichCard.tsx` (eliminating `#121212` boxes while preserving `.cloze`, `<mark>`, colored mnemonics, and dark `<th>` tables), RTL `<select>` chevron spacing, two-stage Undo (`Z`), Dry-Run (وضع التجربة) in تصفية, and flags `0–7` (zero clears).
 - Anki: `AnkiCardEditor` exposes editable note fields, collapses empty auxiliary fields, and preserves full-resolution attachments.
-- Anki: The dock keeps Reveal or all four ratings visible beneath the card, with flags and smart Hide or Undo. Focus Mode hides the rim and dock side buttons. Deck, filters, flags, and lecture links use body-portaled popovers that fit the visual viewport.
+- Anki: The dock keeps Reveal or all four ratings visible beneath the card, with flags, smart Hide or Undo, and Suspend (`تعليق` / `!`). Suspend queues a `card-suspend` event for sync. Focus Mode hides the rim and dock side buttons. Deck, filters, flags, and lecture links use body-portaled popovers that fit the visual viewport.
 - Anki: Per-field Arabic attach controls accept drag/drop and `Ctrl+V`. Live thumbnails open `AnkiImageLightbox` for zoom.
 - Anki: `AnkiSettingsView` handles profiles, deck scope, sync status, and connection controls.
-- Anki: Controlled AMBOSS hover/tap pop-ups with instant prefetch, local LRU cache, optional front-side toggle, full-width diagram framing + click-to-zoom `AnkiImageLightbox` (`referrerPolicy="no-referrer"`), and safe append-only Save-to-Card.
+- Anki: Controlled AMBOSS hover/tap pop-ups handle iPad touch targets and fit the visual viewport. They support instant prefetch, a local LRU cache, an optional front-side toggle, full-width diagrams, click-to-zoom `AnkiImageLightbox` (`referrerPolicy="no-referrer"`), and safe append-only Save-to-Card.
 
 ## Verified Codebase Map
 
@@ -52,7 +52,7 @@
 | `src/components/timeline/` | Vertical schedule, adaptive folio, journal log, annual hero and charts, and archive actions with inline deletion confirmation. |
 | `src/utils/yearAnalytics.ts` | Pure 365- or 366-day analytics, eligible completion totals, calendar-year streaks, and journal day snapshots. |
 | `src/styles/eqaa-timeline.css` | Warm editorial and dark Timeline tokens, including calendar states, tapestry levels, and stacked layouts. |
-| `src/components/UnifiedSettingsView.tsx` | Unified 4-category settings (`عام والمظهر`, `العادات والتذكيرات`, `مراجعة SMLE`, `أنكي و AMBOSS`); replaces standalone `المزامنة` tab in `TopBar` with contextual deep-links from Anki, SMLE, and Drive alert. |
+| `src/components/UnifiedSettingsView.tsx` | Unified settings with contextual deep links and two-step demo-data cleanup under `عام والمظهر`. |
 | `src/components/SyncView.tsx` | Habit cloud sign-in and local data migration UI. |
 | `src/components/SmleView.tsx` | SMLE workspace composition and lecture, settings, and retrieval overlays. |
 | `src/components/smle/SmleWorkspace.tsx` | Status folders, search and list/grid, goal and specialty rail, and selected-lecture state. |
@@ -81,6 +81,7 @@
 | `src/hooks/useAnkiStore.ts` | Profiles, review queue, sync, edits, and simulation guards. |
 | `src/hooks/useHabitReminders.ts` | Habit reminder handling. |
 | `src/hooks/useThemeMode.ts` | Theme state and persistence. |
+| `src/hooks/useVisualViewport.ts` | Shares visual viewport height, top offset, and keyboard inset with drawers, Anki forms, and workspace editors. Reveals focused fields within their scroll containers. |
 | `src/hooks/usePWAInstall.ts` | Browser install prompt and online status hooks. |
 | `src/lib/firebase.ts` | Shared Firebase initialization. |
 | `src/lib/firestoreStore.ts` | Habit, log, freeze, and journal cloud operations. |
@@ -121,6 +122,7 @@
 - Habits use local storage for habits, logs, freezes, and notes. Signed-in cloud operations use Firestore.
 - Journal writes are enabled after auth and the authoritative day-note snapshot. The editor retains pending or failed drafts in memory by account and date. The folio and day drawer share those drafts.
 - SMLE uses local storage for lectures and settings, with separate Firestore subscriptions and writes for signed-in users.
+- Demo cleanup removes deterministic sample habits and lectures and records local dismissal. An empty cloud collection is authoritative after hydration. Automatic migration filters out local demo rows even on devices without a dismissal flag.
 - The SMLE folio autosaves edits after auth and the authoritative lecture snapshot. Signed-out users can save explicitly to local storage. Failed drafts stay in memory by account and lecture until a successful retry or full lecture edit.
 - Anki uses profile-scoped IndexedDB for offline review, cached media, and pending events.
 - PC Bridge (`D:\HOME\06_Server\anki-sync-bridge`) is a separate repo. Changes there require an explicit request.
@@ -147,6 +149,7 @@
 - Habits quick filters use the selected day. Weekly adherence comes from elapsed-only `computeElapsedWeekStats()`. Rest and excuses can bridge completions without counting as completions. Future dates never extend halos.
 - The journal writes only user edits. A day or account switch cancels pending autosave. Snapshots update clean notes while pending drafts retain their text.
 - Mount fresh inner forms when `SmleLectureDrawer`, `SmleSettingsDrawer`, `DayDetailDrawer`, or `HabitDrawer` opens.
+- Keep drawer anchors fixed during entrance. Animate the inner surface toward its physical edge and honor reduced motion. Keep headings and action footers outside the form scroller, and fall back to `100dvh` when visual viewport measurements are unavailable.
 
 ## Exact Verification, Build & Deploy Commands
 

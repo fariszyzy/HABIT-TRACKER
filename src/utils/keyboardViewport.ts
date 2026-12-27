@@ -1,9 +1,7 @@
-import { useEffect } from 'react';
-
 export interface KeyboardViewportInput {
   innerHeight: number;
-  vvHeight: number;
-  vvOffsetTop: number;
+  vvHeight?: number;
+  vvOffsetTop?: number;
 }
 
 export interface KeyboardViewportMetrics {
@@ -20,15 +18,17 @@ export function computeKeyboardViewportMetrics({
   vvHeight,
   vvOffsetTop,
 }: KeyboardViewportInput): KeyboardViewportMetrics {
-  const safeInner = Math.max(0, Math.round(innerHeight));
-  const safeVvHeight = Math.max(120, Math.round(vvHeight > 0 ? vvHeight : safeInner));
-  const safeOffsetTop = Math.max(0, Math.round(vvOffsetTop || 0));
+  const safeInner = Number.isFinite(innerHeight) ? Math.max(0, innerHeight) : 0;
+  const safeVvHeight =
+    vvHeight != null && Number.isFinite(vvHeight) && vvHeight > 0 ? vvHeight : safeInner;
+  const safeOffsetTop =
+    vvOffsetTop != null && Number.isFinite(vvOffsetTop) ? Math.max(0, vvOffsetTop) : 0;
   const keyboardInset = Math.max(0, safeInner - safeVvHeight - safeOffsetTop);
   return {
     visibleHeight: safeVvHeight,
     offsetTop: safeOffsetTop,
     keyboardInset,
-    isKeyboardOpen: keyboardInset >= KEYBOARD_OPEN_THRESHOLD_PX,
+    isKeyboardOpen: safeInner - safeVvHeight >= KEYBOARD_OPEN_THRESHOLD_PX,
   };
 }
 
@@ -57,8 +57,9 @@ export function computeScrollOffsetToRevealElement({
 }: RevealScrollInput): number | null {
   const visibleTop = containerTop + paddingTop;
   const visibleBottom = containerBottom - paddingBottom;
-  const visibleBand = Math.max(0, visibleBottom - visibleTop);
+  const visibleBand = visibleBottom - visibleTop;
 
+  if (visibleBand <= 0) return null;
   if (elTop >= visibleTop && elBottom <= visibleBottom) {
     return null;
   }
@@ -100,6 +101,7 @@ export function isEditableField(node: EventTarget | null): node is HTMLElement {
   if (!node || typeof HTMLElement === 'undefined' || !(node instanceof HTMLElement)) {
     return false;
   }
+  if (node.matches(':disabled, [readonly]')) return false;
   if (node.tagName === 'TEXTAREA') return true;
   if (node.tagName === 'INPUT') {
     const type = (node.getAttribute('type') || 'text').toLowerCase();
@@ -108,141 +110,56 @@ export function isEditableField(node: EventTarget | null): node is HTMLElement {
   return node.isContentEditable;
 }
 
-function findScrollableAncestor(el: HTMLElement): HTMLElement | null {
-  let parent = el.parentElement;
-  while (parent && parent !== document.body && parent !== document.documentElement) {
-    const style = window.getComputedStyle(parent);
-    const overflowY = style.overflowY;
-    if (
-      (overflowY === 'auto' || overflowY === 'scroll') &&
-      parent.scrollHeight > parent.clientHeight + 2
-    ) {
-      return parent;
-    }
-    parent = parent.parentElement;
-  }
-  return null;
+export function readVisualViewport(win: Window): KeyboardViewportMetrics {
+  const viewport = win.visualViewport;
+  // Pinch zoom also shrinks the viewport. Keep its panning separate from keyboard layout.
+  const unzoomed = viewport && Math.abs((viewport.scale ?? 1) - 1) < .01;
+  return computeKeyboardViewportMetrics({
+    innerHeight: win.innerHeight,
+    vvHeight: unzoomed ? viewport.height : undefined,
+    vvOffsetTop: unzoomed ? viewport.offsetTop : undefined,
+  });
 }
 
 export function ensureElementVisibleInScrollParent(
   el: HTMLElement,
-  behavior: ScrollBehavior = 'smooth'
+  behavior: ScrollBehavior = 'auto',
+  viewport = typeof window === 'undefined' ? undefined : readVisualViewport(window),
 ): void {
-  if (typeof window === 'undefined' || !el.isConnected) return;
+  if (!viewport || !el.isConnected) return;
 
-  const container = findScrollableAncestor(el);
-  if (container) {
-    const elRect = el.getBoundingClientRect();
-    const containerRect = container.getBoundingClientRect();
-    const nextScrollTop = computeScrollOffsetToRevealElement({
-      elTop: elRect.top,
-      elBottom: elRect.bottom,
-      containerTop: containerRect.top,
-      containerBottom: containerRect.bottom,
+  const { ownerDocument: doc } = el;
+  const win = doc.defaultView;
+  if (!win) return;
+
+  const viewportBottom = viewport.offsetTop + viewport.visibleHeight;
+  const revealWithin = (container: Element, top: number, bottom: number) => {
+    const field = el.getBoundingClientRect();
+    const next = computeScrollOffsetToRevealElement({
+      elTop: field.top,
+      elBottom: field.bottom,
+      containerTop: Math.max(top, viewport.offsetTop),
+      containerBottom: Math.min(bottom, viewportBottom),
       currentScrollTop: container.scrollTop,
     });
-    if (nextScrollTop !== null && Math.abs(nextScrollTop - container.scrollTop) >= 2) {
-      if (typeof container.scrollTo === 'function') {
-        container.scrollTo({ top: nextScrollTop, behavior });
-      } else {
-        container.scrollTop = nextScrollTop;
-      }
+    if (next !== null && Math.abs(next - container.scrollTop) >= 1) {
+      container.scrollTo({ top: next, behavior });
     }
-    return;
+  };
+
+  // Stop at a fixed overlay or at the bounded Anki workspace.
+  for (let parent = el.parentElement; parent && parent !== doc.body; parent = parent.parentElement) {
+    const { overflowY, position } = win.getComputedStyle(parent);
+    if ((overflowY === 'auto' || overflowY === 'scroll') && parent.scrollHeight > parent.clientHeight) {
+      const top = parent.getBoundingClientRect().top + parent.clientTop;
+      revealWithin(parent, top, top + parent.clientHeight);
+    }
+    if (position === 'fixed' || parent.classList.contains('eq-anki-app')) return;
   }
 
-  // Fallback for page-level fields (e.g. inline AnkiCardEditor) when virtual keyboard is open
-  if (document.documentElement.dataset.keyboardOpen === 'true') {
-    el.scrollIntoView({ block: 'center', behavior });
+  if (viewport.isKeyboardOpen && doc.scrollingElement) {
+    const topBar = doc.querySelector('.eq-topbar')?.getBoundingClientRect();
+    const top = topBar && topBar.top <= viewport.offsetTop ? topBar.bottom : viewport.offsetTop;
+    revealWithin(doc.scrollingElement, top, viewportBottom);
   }
-}
-
-/**
- * Tracks window.visualViewport so fixed drawers and modals shrink cleanly above
- * the iPad/iOS/Android virtual keyboard and auto-scroll the active field into view.
- */
-export function useKeyboardViewportSync(): void {
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return;
-
-    const root = document.documentElement;
-    let focusTimers: number[] = [];
-
-    const clearFocusTimers = () => {
-      for (const id of focusTimers) window.clearTimeout(id);
-      focusTimers = [];
-    };
-
-    const revealFocused = (behavior: ScrollBehavior = 'smooth') => {
-      const active = document.activeElement;
-      if (isEditableField(active)) {
-        ensureElementVisibleInScrollParent(active, behavior);
-      }
-    };
-
-    const syncViewport = () => {
-      const vv = window.visualViewport;
-      const metrics = computeKeyboardViewportMetrics({
-        innerHeight: window.innerHeight,
-        vvHeight: vv ? vv.height : window.innerHeight,
-        vvOffsetTop: vv ? vv.offsetTop : 0,
-      });
-
-      root.style.setProperty('--app-vv-height', `${metrics.visibleHeight}px`);
-      root.style.setProperty('--app-vv-offset-top', `${metrics.offsetTop}px`);
-      root.style.setProperty('--app-kb-inset', `${metrics.keyboardInset}px`);
-      root.dataset.keyboardOpen = metrics.isKeyboardOpen ? 'true' : 'false';
-
-      if (metrics.isKeyboardOpen) {
-        window.requestAnimationFrame(() => revealFocused('auto'));
-      }
-    };
-
-    const handleFocusIn = (e: FocusEvent) => {
-      if (!isEditableField(e.target)) return;
-      clearFocusTimers();
-      // Immediate pass + delayed passes to follow iOS/iPadOS keyboard slide animation
-      window.requestAnimationFrame(() => {
-        syncViewport();
-        revealFocused('smooth');
-      });
-      focusTimers.push(
-        window.setTimeout(() => {
-          syncViewport();
-          revealFocused('smooth');
-        }, 160),
-        window.setTimeout(() => {
-          syncViewport();
-          revealFocused('auto');
-        }, 360)
-      );
-    };
-
-    const handleFocusOut = () => {
-      clearFocusTimers();
-      focusTimers.push(window.setTimeout(syncViewport, 120));
-    };
-
-    syncViewport();
-
-    const vv = window.visualViewport;
-    vv?.addEventListener('resize', syncViewport);
-    vv?.addEventListener('scroll', syncViewport);
-    window.addEventListener('resize', syncViewport);
-    document.addEventListener('focusin', handleFocusIn);
-    document.addEventListener('focusout', handleFocusOut);
-
-    return () => {
-      clearFocusTimers();
-      vv?.removeEventListener('resize', syncViewport);
-      vv?.removeEventListener('scroll', syncViewport);
-      window.removeEventListener('resize', syncViewport);
-      document.removeEventListener('focusin', handleFocusIn);
-      document.removeEventListener('focusout', handleFocusOut);
-      root.style.removeProperty('--app-vv-height');
-      root.style.removeProperty('--app-vv-offset-top');
-      root.style.removeProperty('--app-kb-inset');
-      delete root.dataset.keyboardOpen;
-    };
-  }, []);
 }

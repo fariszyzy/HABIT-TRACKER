@@ -121,7 +121,7 @@ export function AnkiAddNoteModal({
           </button>
         </header>
 
-        <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-4 space-y-4">
+        <div className="eq-form-scroll flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 pt-4 pb-6 space-y-4">
           {store.dryRunMode && (
             <p
               role="status"

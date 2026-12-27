@@ -39,6 +39,7 @@ import {
   createDeterministicSeedData,
   extractHabitIdFromLogKey,
   isSeedHabitId,
+  SEED_DAY_NOTE,
   removeSeedHabitsFromLocalData,
   type LocalHabitBundle,
 } from '../utils/seedData';
@@ -145,6 +146,12 @@ export function loadLocalHabitsState(
     // ignore storage quota errors
   }
   return seeded;
+}
+
+export function getAutomaticHabitMigration(data: LocalState): LocalState | null {
+  const { next } = removeSeedHabitsFromLocalData(data);
+  const dayNotes = Object.fromEntries(Object.entries(next.dayNotes).filter(([, note]) => note !== SEED_DAY_NOTE));
+  return next.habits.length || Object.keys(dayNotes).length ? { ...next, dayNotes } : null;
 }
 
 function generateHabitId(): string {
@@ -839,19 +846,22 @@ export function useHabitStore() {
       if (signedInUser) {
         await ensureUserProfile(signedInUser.uid, signedInUser.displayName || 'مستخدم إيقاع');
         const cloudHasData = await hasAnyCloudHabits(signedInUser.uid);
-        if (!cloudHasData && localData.habits.length > 0) {
+        const migration = !cloudHasData && getAutomaticHabitMigration(localDataRef.current);
+        if (migration) {
           setIsMigrating(true);
           const count = await mergeLocalDataToCloud(
             signedInUser.uid,
             signedInUser.displayName || 'مستخدم إيقاع',
-            localData.habits,
-            localData.logs,
-            localData.excuses,
-            localData.logNotes,
-            localData.dayNotes
+            migration.habits,
+            migration.logs,
+            migration.excuses,
+            migration.logNotes,
+            migration.dayNotes
           );
           setSyncNotice(
-            `تم نقل ${formatHabitsCount(count)} وسجلاتك المحلية تلقائياً إلى حسابك في Google.`
+            count > 0
+              ? `تم نقل ${formatHabitsCount(count)} وسجلاتك المحلية تلقائياً إلى حسابك في Google.`
+              : 'تمت مزامنة ملاحظات أيامك المحلية مع حسابك السحابي.'
           );
         }
       }
@@ -865,7 +875,7 @@ export function useHabitStore() {
       setIsMigrating(false);
       setIsAuthBusy(false);
     }
-  }, [localData]);
+  }, []);
 
   const handleSignOut = useCallback(async () => {
     setIsAuthBusy(true);

@@ -1,4 +1,4 @@
-import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
+import { ChangeEvent, FormEvent, useEffect, useRef, useId, useState } from 'react';
 import { Calendar, Check, Download, FileJson, SlidersHorizontal, Upload } from 'lucide-react';
 import { SmleSettings, SMLE_CONSTRAINTS } from '../types/smle';
 import { addDays, diffDays, formatArabicShortDate } from '../utils/habitEngine';
@@ -80,6 +80,7 @@ export function SmleSettingsContent({
   onExportBackup,
   onImportBackup,
 }: SmleSettingsContentProps) {
+  const settingsFormId = useId();
   const [dailyGoal, setDailyGoal] = useState(settings.dailyLectureGoal);
   const [examDate, setExamDate] = useState(settings.examDate);
   const [retentionPct, setRetentionPct] = useState(() =>
@@ -519,10 +520,33 @@ export function SmleSettingsContent({
     );
   }
 
+  const footer = (
+    <div className="eq-smle-drawer-actions">
+      <button
+        type="submit"
+        form={settingsFormId}
+        disabled={saving}
+        data-testid="smle-save-settings-btn"
+        className="eq-smle-primary"
+      >
+        {saving ? 'جاري الحفظ...' : 'حفظ الإعدادات'}
+      </button>
+      <button
+        type="button"
+        onClick={onClose}
+        disabled={saving}
+        data-testid="smle-cancel-settings-btn"
+        className="eq-smle-chip"
+      >
+        إلغاء
+      </button>
+    </div>
+  );
+
   return (
     <DrawerShell open title="إعدادات FSRS والاختبار" dir="rtl" edge="left" className="eq-smle-drawer"
-      testId="smle-settings-drawer" onDismiss={() => { if (!saving) onClose?.(); }}>
-      <form onSubmit={handleSubmit} className="eq-smle-drawer-form">
+      testId="smle-settings-drawer" footer={footer} onDismiss={() => { if (!saving) onClose?.(); }}>
+      <form id={settingsFormId} onSubmit={handleSubmit} className="eq-smle-drawer-form">
         <div className="eq-smle-form-fields">
           {saveError && <p role="alert" className="eq-smle-alert">{saveError}</p>}
         {/* 1. Daily Lecture Goal */}
@@ -744,27 +768,6 @@ export function SmleSettingsContent({
             </p>
           )}
         </div>
-      </div>
-
-      {/* Sticky Footer */}
-      <div className="eq-smle-drawer-actions">
-        <button
-          type="submit"
-          disabled={saving}
-          data-testid="smle-save-settings-btn"
-          className="eq-smle-primary"
-        >
-          {saving ? 'جاري الحفظ...' : 'حفظ الإعدادات'}
-        </button>
-        <button
-          type="button"
-          onClick={onClose}
-          disabled={saving}
-          data-testid="smle-cancel-settings-btn"
-          className="eq-smle-chip"
-        >
-          إلغاء
-        </button>
       </div>
       </form>
     </DrawerShell>

@@ -116,6 +116,8 @@ const conflictLabels: Record<string, string> = {
   intervening_note_edit: 'تغيّر نص البطاقة على جهاز آخر',
   note_deleted: 'حُذفت الملاحظة على الحاسوب',
   card_deleted_or_moved: 'حُذفت البطاقة أو نُقلت',
+  card_suspension_failed: 'تعذّر تعليق البطاقة في أنكي',
+  card_operation_unavailable: 'تعذّر تنفيذ إجراء البطاقة حالياً',
   previous_review_unresolved: 'المراجعة السابقة تحتاج إلى حل',
 };
 

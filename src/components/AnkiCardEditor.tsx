@@ -604,7 +604,7 @@ export function AnkiCardEditor({
       <form
         ref={formRef}
         data-testid="anki-card-editor"
-        className="eq-anki-editor grid gap-3.5"
+        className="eq-anki-editor eq-anki-card-editor"
         onSubmit={event => { void handleSubmit(event); }}
       >
         <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-[var(--anki-border)]">
@@ -626,32 +626,34 @@ export function AnkiCardEditor({
           </p>
         )}
 
-        <div className="grid gap-3">
-          {primaryFields.map(renderFieldCard)}
-        </div>
-
-        {emptyAuxiliaryFields.length > 0 && (
-          <div className="rounded-2xl border border-[var(--anki-border)] bg-[var(--anki-surface)] overflow-hidden">
-            <button
-              type="button"
-              data-testid="anki-edit-empty-fields-toggle"
-              aria-expanded={emptyOpen}
-              onClick={() => setEmptyOpen(open => !open)}
-              className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-[var(--anki-text-muted)] hover:bg-[var(--anki-surface-subtle)] hover:text-[var(--anki-text)] cursor-pointer transition-colors"
-            >
-              <span>حقول إضافية فارغة ({emptyAuxiliaryFields.length})</span>
-              <ChevronDown
-                className={`h-4 w-4 shrink-0 transition-transform duration-150 ${emptyOpen ? 'rotate-180' : ''}`}
-                aria-hidden="true"
-              />
-            </button>
-            {emptyOpen && (
-              <div className="grid gap-3 border-t border-[var(--anki-border)] p-3">
-                {emptyAuxiliaryFields.map(renderFieldCard)}
-              </div>
-            )}
+        <div className="eq-form-scroll min-h-0 overflow-y-auto space-y-3 pb-6">
+          <div className="grid gap-3">
+            {primaryFields.map(renderFieldCard)}
           </div>
-        )}
+
+          {emptyAuxiliaryFields.length > 0 && (
+            <div className="rounded-2xl border border-[var(--anki-border)] bg-[var(--anki-surface)] overflow-hidden">
+              <button
+                type="button"
+                data-testid="anki-edit-empty-fields-toggle"
+                aria-expanded={emptyOpen}
+                onClick={() => setEmptyOpen(open => !open)}
+                className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-[var(--anki-text-muted)] hover:bg-[var(--anki-surface-subtle)] hover:text-[var(--anki-text)] cursor-pointer transition-colors"
+              >
+                <span>حقول إضافية فارغة ({emptyAuxiliaryFields.length})</span>
+                <ChevronDown
+                  className={`h-4 w-4 shrink-0 transition-transform duration-150 ${emptyOpen ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+              {emptyOpen && (
+                <div className="grid gap-3 border-t border-[var(--anki-border)] p-3">
+                  {emptyAuxiliaryFields.map(renderFieldCard)}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <button

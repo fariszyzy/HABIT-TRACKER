@@ -1,4 +1,4 @@
-import { ClipboardEvent, FormEvent, KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { ClipboardEvent, FormEvent, KeyboardEvent, useEffect, useMemo, useRef, useId, useState } from 'react';
 import { RotateCcw, Trash2, X } from 'lucide-react';
 import {
   isAllowedLectureResourceUrl,
@@ -182,6 +182,7 @@ function SmleLectureDrawerInner({
 
   const initialInList = editingLecture ? allSpecialtyChoices.includes(editingLecture.specialty) : true;
 
+  const lectureFormId = useId();
   const [tab, setTab] = useState<'single' | 'bulk'>(editingLecture ? 'single' : initialTab);
   const [title, setTitle] = useState(editingLecture?.title ?? '');
   const [specialty, setSpecialty] = useState<string>(
@@ -389,10 +390,40 @@ function SmleLectureDrawerInner({
   const drawerTitle = editingLecture ? 'تعديل المحاضرة'
     : tab === 'bulk' ? 'إضافة محاضرات مجمّعة' : 'إضافة محاضرة SMLE';
 
+  const footer = (
+    <div className="eq-smle-drawer-actions">
+      <button
+        type="submit"
+        form={lectureFormId}
+        disabled={saving}
+        data-testid="smle-save-lecture-btn"
+        className="eq-smle-primary"
+      >
+        {saving
+          ? 'جاري الحفظ...'
+          : editingLecture
+            ? 'حفظ التعديلات'
+            : tab === 'bulk'
+              ? bulkLineCount > 0
+                ? `إضافة ${bulkLineCount} محاضرات`
+                : 'إضافة المحاضرات'
+              : 'إضافة المحاضرة'}
+      </button>
+      <button
+        type="button"
+        onClick={onClose}
+        disabled={saving}
+        className="eq-smle-chip"
+      >
+        إلغاء
+      </button>
+    </div>
+  );
+
   return (
     <DrawerShell open title={drawerTitle} dir="rtl" edge="left" className="eq-smle-drawer"
-      testId="smle-lecture-drawer" onDismiss={() => { if (!saving) onClose(); }}>
-      <form onSubmit={handleSubmit} className="eq-smle-drawer-form">
+      testId="smle-lecture-drawer" footer={footer} onDismiss={() => { if (!saving) onClose(); }}>
+      <form id={lectureFormId} onSubmit={handleSubmit} className="eq-smle-drawer-form">
           <div className="eq-smle-form-fields">
             {errorMsg && (
               <div role="alert" className="eq-smle-alert">
@@ -852,34 +883,6 @@ function SmleLectureDrawerInner({
                 )}
               </div>
             )}
-          </div>
-
-          {/* Sticky Footer */}
-          <div className="eq-smle-drawer-actions">
-            <button
-              type="submit"
-              disabled={saving}
-              data-testid="smle-save-lecture-btn"
-              className="eq-smle-primary"
-            >
-              {saving
-                ? 'جاري الحفظ...'
-                : editingLecture
-                  ? 'حفظ التعديلات'
-                  : tab === 'bulk'
-                    ? bulkLineCount > 0
-                      ? `إضافة ${bulkLineCount} محاضرات`
-                      : 'إضافة المحاضرات'
-                    : 'إضافة المحاضرة'}
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={saving}
-              className="eq-smle-chip"
-            >
-              إلغاء
-            </button>
           </div>
       </form>
     </DrawerShell>

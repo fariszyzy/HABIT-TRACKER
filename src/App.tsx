@@ -28,13 +28,13 @@ import { Habit, HabitFormInput } from './types/habit';
 import { SMLE_LINKED_HABIT_ID } from './types/smle';
 import { formatLocalHabitsCount } from './utils/arabicGrammar';
 import { buildSmlePreviewQueue } from './utils/habitPresentation';
-import { useKeyboardViewportSync } from './utils/keyboardViewport';
+import { useVisualViewport } from './hooks/useVisualViewport';
 
 const AnkiView = lazy(() => import('./components/AnkiView').then(module => ({ default: module.AnkiView })));
 const SMLE_HABIT_INIT_KEY = 'iqa_smle_habit_init_v1';
 
 export default function App() {
-  useKeyboardViewportSync();
+  useVisualViewport();
   const store = useHabitStore();
   const smle = useSmleStore(store.user, store.authReady, store.todayKey);
   const anki = useAnkiStore();

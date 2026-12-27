@@ -145,6 +145,18 @@ export function loadLocalSmleState(
   return seeded;
 }
 
+export function applyLectureUpdate(lecture: LectureTopic, clean: LectureFormInput): LectureTopic {
+  const { resourceUrl: _oldUrl, resourceUrls: _oldUrls, ...rest } = lecture;
+  void _oldUrl;
+  void _oldUrls;
+  return { ...rest, ...clean };
+}
+
+export function getAutomaticSmleMigration(state: LocalSmleState): LocalSmleState | null {
+  const lectures = state.lectures.filter(lecture => !isSeedLectureId(lecture.id));
+  return lectures.length ? { lectures, settings: state.settings } : null;
+}
+
 export function useSmleStore(user: User | null, authReady: boolean, todayKey: string) {
   const [localState, setLocalState] = useState<LocalSmleState>(() => loadLocalSmleState(todayKey));
   const [cloudSnapshot, setCloudSnapshot] = useState<{
@@ -196,12 +208,13 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
           autoMigratedUidRef.current = uid;
           try {
             const hasCloud = await hasAnyCloudSmleLectures(uid);
-            if (!hasCloud && localStateRef.current.lectures.length > 0 && active) {
+            const migration = !hasCloud && getAutomaticSmleMigration(localStateRef.current);
+            if (migration && active) {
               await mergeLocalSmleToCloud(
                 uid,
                 user?.displayName || 'مستخدم إيقاع',
-                localStateRef.current.lectures,
-                localStateRef.current.settings,
+                migration.lectures,
+                migration.settings,
                 todayKey
               );
             }
@@ -377,7 +390,7 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
       } else {
         changeLocalState((prev) => ({
           ...prev,
-          lectures: prev.lectures.map((l) => (l.id === lectureId ? { ...l, ...clean } : l)),
+          lectures: prev.lectures.map((l) => (l.id === lectureId ? applyLectureUpdate(l, clean) : l)),
         }));
       }
     },

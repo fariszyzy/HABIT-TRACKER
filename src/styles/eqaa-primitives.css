@@ -53,13 +53,14 @@
   position: fixed;
   inset: 0;
   width: 100%;
-  height: 100%;
+  height: 100dvh;
   max-width: none;
   max-height: none;
   margin: 0;
   padding: 0;
   border: 0;
-  overflow: hidden;
+  /* A hidden overflow box can still scroll when showModal focuses its animated child. */
+  overflow: clip;
   background: transparent;
 }
 .eq-drawer[open] {
@@ -72,45 +73,52 @@
 .eq-drawer-panel {
   position: absolute;
   top: var(--app-vv-offset-top, 0px);
-  right: 0;
-  left: auto;
-  display: flex;
-  flex-direction: column;
+  inset-inline-end: 0;
   width: min(100%, 28rem);
   height: var(--app-vv-height, 100dvh);
-  min-height: 0;
+  pointer-events: none;
+}
+.eq-drawer[data-edge='start'] .eq-drawer-panel { inset-inline: 0 auto; }
+.eq-drawer[data-edge='left'] .eq-drawer-panel { left: 0; right: auto; }
+.eq-drawer-surface {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  pointer-events: auto;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   background: var(--eq-surface);
   box-shadow: var(--eq-shadow-book);
-  animation: eq-drawer-in-right 180ms cubic-bezier(.22, 1, .36, 1) both;
+  --eq-drawer-entry-x: 100%;
 }
-.eq-drawer[data-edge='left'] .eq-drawer-panel,
-.eq-drawer[data-edge='end'][dir='rtl'] .eq-drawer-panel,
-html[dir='rtl'] .eq-drawer[data-edge='end']:not([dir='ltr']) .eq-drawer-panel,
-.eq-drawer[data-edge='start'][dir='ltr'] .eq-drawer-panel,
-html[dir='ltr'] .eq-drawer[data-edge='start']:not([dir='rtl']) .eq-drawer-panel {
-  left: 0;
-  right: auto;
-  animation-name: eq-drawer-in-left;
+.eq-drawer[data-edge='left'] .eq-drawer-surface,
+.eq-drawer[data-edge='end']:dir(rtl) .eq-drawer-surface,
+.eq-drawer[data-edge='start']:dir(ltr) .eq-drawer-surface {
+  --eq-drawer-entry-x: -100%;
 }
-@keyframes eq-drawer-in-left {
-  from { transform: translate3d(-100%, 0, 0); }
-  to { transform: translate3d(0, 0, 0); }
+.eq-drawer[open] .eq-drawer-surface {
+  animation: eq-drawer-enter 180ms cubic-bezier(.22, 1, .36, 1);
 }
-@keyframes eq-drawer-in-right {
-  from { transform: translate3d(100%, 0, 0); }
+@keyframes eq-drawer-enter {
+  from { transform: translate3d(var(--eq-drawer-entry-x), 0, 0); }
   to { transform: translate3d(0, 0, 0); }
 }
 @keyframes eq-drawer-fade {
   from { opacity: 0; }
   to { opacity: 1; }
 }
-@media (prefers-reduced-motion: reduce) { .eq-drawer-panel, .eq-drawer::backdrop { animation: none; } }
-.eq-drawer-heading, .eq-drawer-footer { padding: .75rem 1rem; background: var(--eq-surface-warm); }
+@media (prefers-reduced-motion: reduce) {
+  .eq-drawer[open] .eq-drawer-surface, .eq-drawer::backdrop { animation: none; }
+}
+.eq-drawer-heading, .eq-drawer-footer { flex: none; padding: .75rem 1rem; background: var(--eq-surface-warm); }
 .eq-drawer-heading { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--eq-border); }
 .eq-drawer-heading h2 { font-family: var(--eq-font-sans); font-weight: 700; }
-.eq-drawer-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 1rem; }
+.eq-drawer-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 1rem 1rem 24px; }
 .eq-drawer-footer { border-top: 1px solid var(--eq-border); }
+.eq-form-scroll { scroll-padding-bottom: 24px; }
+html[data-keyboard-open] :is(.eq-form-scroll, .eq-main) textarea:focus {
+  max-height: calc(var(--app-vv-height, 100dvh) * .4);
+  overflow-y: auto !important; /* AutoGrowTextarea also sets overflow inline. */
+}
 .eq-banner {
   --eq-banner-bg: var(--eq-info-bg);
   --eq-banner-border: var(--eq-info-bd);

@@ -25,8 +25,8 @@ export function DrawerShell({
   useLayoutEffect(() => {
     if (!open || !dialog.current) return;
     const element = dialog.current;
-    element.showModal();
     const unlock = acquireBodyScrollLock();
+    element.showModal();
     return () => {
       element.close();
       unlock();
@@ -41,12 +41,14 @@ export function DrawerShell({
       onKeyDown={event => dismissOnEscape(event.nativeEvent, onDismiss)}
       onClick={event => { if (event.target === event.currentTarget) onDismiss(); }}>
       <div className="eq-drawer-panel">
-        <div className="eq-drawer-heading">
-          <h2>{title}</h2>
-          <IconButton label="إغلاق" onClick={onDismiss}><X size={18} aria-hidden="true" /></IconButton>
+        <div className="eq-drawer-surface">
+          <div className="eq-drawer-heading">
+            <h2>{title}</h2>
+            <IconButton label="إغلاق" onClick={onDismiss}><X size={18} aria-hidden="true" /></IconButton>
+          </div>
+          <div className="eq-drawer-body eq-form-scroll">{children}</div>
+          {footer != null && <div className="eq-drawer-footer">{footer}</div>}
         </div>
-        <div className="eq-drawer-body">{children}</div>
-        {footer != null && <div className="eq-drawer-footer">{footer}</div>}
       </div>
     </dialog>
   );

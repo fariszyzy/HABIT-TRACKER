@@ -124,9 +124,11 @@ export function computeAmbossPopoverLayout(
   vh: number,
   offsetLeft = 0,
   offsetTop = 0,
+  layoutVh?: number,
 ): PopoverLayout {
   const safeVw = Number.isFinite(vw) && vw > 0 ? vw : 1024;
   const safeVh = Number.isFinite(vh) && vh > 0 ? vh : 768;
+  const safeLayoutVh = Number.isFinite(layoutVh) && (layoutVh as number) > 0 ? (layoutVh as number) : safeVh;
   const safeOffsetLeft = Number.isFinite(offsetLeft) ? offsetLeft : 0;
   const safeOffsetTop = Number.isFinite(offsetTop) ? offsetTop : 0;
 
@@ -157,13 +159,15 @@ export function computeAmbossPopoverLayout(
   if (left < minLeft) left = minLeft;
 
   const placeAbove = spaceBelow < 220 && spaceAbove > spaceBelow;
-  const maxHeight = Math.max(160, Math.min(POPOVER_MAX_HEIGHT, placeAbove ? spaceAbove - ANCHOR_GAP : spaceBelow - ANCHOR_GAP));
+  const clampedBottomEdge = Math.min(maxBottom, rect.top - ANCHOR_GAP);
+  const effectiveSpaceAbove = Math.max(0, clampedBottomEdge - minTop);
+  const maxHeight = Math.max(160, Math.min(POPOVER_MAX_HEIGHT, placeAbove ? effectiveSpaceAbove : spaceBelow - ANCHOR_GAP));
   const useExplicitTopForAbove = safeOffsetTop !== 0;
   const top = placeAbove
-    ? (useExplicitTopForAbove ? Math.max(minTop, rect.top - ANCHOR_GAP - maxHeight) : undefined)
+    ? (useExplicitTopForAbove ? Math.max(minTop, clampedBottomEdge - maxHeight) : undefined)
     : Math.min(Math.max(minTop, maxBottom - 140), Math.max(minTop, rect.bottom + ANCHOR_GAP));
   const bottom = placeAbove && !useExplicitTopForAbove
-    ? Math.max(VIEWPORT_MARGIN, safeVh - rect.top + ANCHOR_GAP)
+    ? Math.max(VIEWPORT_MARGIN, safeLayoutVh - clampedBottomEdge)
     : undefined;
 
   return { mode: 'floating', left, top, bottom, width, maxHeight, placeAbove };
@@ -171,7 +175,7 @@ export function computeAmbossPopoverLayout(
 
 function readVisualViewportBounds() {
   if (typeof window === 'undefined') {
-    return { vw: 1024, vh: 768, offsetLeft: 0, offsetTop: 0 };
+    return { vw: 1024, vh: 768, offsetLeft: 0, offsetTop: 0, layoutVh: 768 };
   }
   const vv = window.visualViewport;
   if (vv && vv.width > 0 && vv.height > 0) {
@@ -180,6 +184,7 @@ function readVisualViewportBounds() {
       vh: vv.height,
       offsetLeft: vv.offsetLeft || 0,
       offsetTop: vv.offsetTop || 0,
+      layoutVh: window.innerHeight > 0 ? window.innerHeight : vv.height,
     };
   }
   return {
@@ -187,6 +192,7 @@ function readVisualViewportBounds() {
     vh: window.innerHeight,
     offsetLeft: 0,
     offsetTop: 0,
+    layoutVh: window.innerHeight,
   };
 }
 
@@ -296,7 +302,7 @@ export function AnkiAmbossPopover({
 
   if (!mounted || typeof document === 'undefined') return null;
 
-  const layout = computeAmbossPopoverLayout(anchorRect, viewport.vw, viewport.vh, viewport.offsetLeft, viewport.offsetTop);
+  const layout = computeAmbossPopoverLayout(anchorRect, viewport.vw, viewport.vh, viewport.offsetLeft, viewport.offsetTop, viewport.layoutVh);
   const isSheet = layout.mode === 'sheet';
   const safeArticleUrl = isSafeAmbossUrl(definition?.articleUrl);
 

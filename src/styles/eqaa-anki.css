@@ -131,6 +131,23 @@
   scrollbar-color: var(--eq-border) transparent;
 }
 .eq-anki-inner { max-width: 840px; margin-inline: auto; }
+.eq-anki-scroll[data-editing-card] { display: flex; overflow: clip; }
+.eq-anki-scroll[data-editing-card] > .eq-anki-inner {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+.eq-anki-card-editor { display: flex; flex-direction: column; gap: .875rem; min-height: 0; }
+.eq-anki-card-editor > :not(.eq-form-scroll) { flex: none; }
+html[data-keyboard-open] .eq-anki-card-editor {
+  position: fixed;
+  z-index: 50;
+  inset: var(--app-vv-offset-top, 0px) 0 auto;
+  width: min(100%, 840px);
+  height: var(--app-vv-height, 100dvh);
+  margin-inline: auto;
+}
 .eq-anki-crumb {
   display: flex;
   justify-content: space-between;

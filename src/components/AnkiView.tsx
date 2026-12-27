@@ -325,7 +325,7 @@ function ReviewStage({
           lectureBtnRef.current?.focus({ preventScroll: true });
           run(() => store.linkCardToLecture(card.cardId, id));
         }} />}
-      <div className="eq-anki-scroll" data-testid="anki-card-scroll">
+      <div className="eq-anki-scroll" data-testid="anki-card-scroll" data-editing-card={editing && !card.ioEdit || undefined}>
         <div className="eq-anki-inner">
           {!focusMode && <div className="eq-anki-crumb">
             <span><bdi>{card.deckName}</bdi>{plainIoHeader && <> · <strong dir="auto">{cardTitle}</strong></>}</span>

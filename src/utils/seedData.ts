@@ -18,6 +18,7 @@ export const SEED_HABIT_IDS = [
 ] as const;
 
 const SEED_HABIT_ID_SET = new Set<string>(SEED_HABIT_IDS);
+export const SEED_DAY_NOTE = 'بداية أسبوع قوية ومنظمة، الطاقة كانت ممتازة من الصباح.';
 
 export function isSeedHabitId(habitId: string): boolean {
   return SEED_HABIT_ID_SET.has(habitId);
@@ -144,7 +145,7 @@ export function createDeterministicSeedData(todayKey: string): LocalHabitBundle 
     {
       id: 'seed_no_sugar',
       title: 'قطع السكر المضاف',
-      note: 'الامتناع التام عن الحلويات والمشروبات المحلاة لمدة أسبوع',
+      note: 'التوقف التام عن الحلويات والمشروبات المحلاة لمدة أسبوع',
       habitType: 'quit',
       icon: 'candy-off',
       color: '#0F8A5F',
@@ -220,7 +221,7 @@ export function createDeterministicSeedData(todayKey: string): LocalHabitBundle 
 
   // Seed realistic daily & per-habit notes on Sunday (start of week) if elapsed
   if (weekStart <= todayKey) {
-    dayNotes[weekStart] = 'بداية أسبوع قوية ومنظمة، الطاقة كانت ممتازة من الصباح.';
+    dayNotes[weekStart] = SEED_DAY_NOTE;
     logNotes[makeLogKey('seed_gym', weekStart)] = 'تمرين صدر وتراي 50 دقيقة مع زيادة الأوزان.';
     logNotes[makeLogKey('seed_no_sugar', weekStart)] = 'يوم نظيف بدون أي سكر مضاف حتى مع القهوة.';
   }
