@@ -571,6 +571,15 @@ export default function App() {
             onSelectTheme={setThemePreference}
             focusMode={focusMode}
             onToggleFocusMode={() => setFocusMode((v) => !v)}
+            demoData={{
+              habitCount: store.demoHabitCount,
+              lectureCount: smle.demoLectureCount,
+              onRemoveAll: async () => {
+                const habits = await store.removeDemoHabits();
+                const lectures = await smle.removeDemoLectures();
+                return { habits, lectures };
+              },
+            }}
             todayKey={store.todayKey}
             habits={visibleHabits}
             onUpdateHabitReminder={handleUpdateHabitReminder}

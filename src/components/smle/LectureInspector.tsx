@@ -1,5 +1,6 @@
 import { ExternalLink, Layers, Play } from 'lucide-react';
-import { isSafeResourceLink, type PrioritizedLecture } from '../../lib/fsrs';
+import { type PrioritizedLecture } from '../../lib/fsrs';
+import { formatResourceLinkLabel, normalizeLectureResourceUrls } from '../../types/smle';
 import type { LectureAnkiSummary } from '../../types/anki';
 import { formatSmleDue, formatSmleLastReviewed, getRetentionTheme, smleDayDifference } from '../../utils/smlePresentation';
 import { LectureNotesEditor } from './LectureNotesEditor';
@@ -21,6 +22,7 @@ export function LectureInspector({ item, todayKey, anki, notes, editing, onAnki,
 
   const { lecture, retrievabilityPct } = item;
   const { tone, label, stateLabel } = getRetentionTheme(retrievabilityPct);
+  const resourceUrls = normalizeLectureResourceUrls(lecture);
 
   return (
     <aside className="eq-smle-folio" data-testid="smle-inspector" data-lecture={lecture.id} aria-label="تفاصيل المحاضرة">
@@ -39,10 +41,25 @@ export function LectureInspector({ item, todayKey, anki, notes, editing, onAnki,
         </div>
       </header>
       <div className="eq-smle-inspector-body">
-        {(isSafeResourceLink(lecture.resourceLink) || Boolean(anki?.linkedCardCount)) &&
-          <div className="eq-smle-inspector-links">
-            {isSafeResourceLink(lecture.resourceLink) && <a className="eq-smle-chip" href={lecture.resourceLink}
-              target="_blank" rel="noopener noreferrer"><ExternalLink size={13} aria-hidden="true" />المصدر</a>}
+        {(resourceUrls.length > 0 || Boolean(anki?.linkedCardCount)) &&
+          <div className="eq-smle-inspector-links" data-testid="smle-inspector-links">
+            {resourceUrls.map((url, idx) => {
+              const info = formatResourceLinkLabel(url);
+              return (
+                <a
+                  key={url}
+                  className="eq-smle-chip eq-smle-resource-chip"
+                  data-testid={`smle-inspector-link-${idx}`}
+                  href={url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={url}
+                >
+                  <ExternalLink size={13} aria-hidden="true" />
+                  <bdi dir="ltr">{info.label}</bdi>
+                </a>
+              );
+            })}
             {anki && anki.linkedCardCount > 0 && <button type="button" className="eq-smle-chip" onClick={onAnki}>
               <Layers size={13} aria-hidden="true" /> أنكي: {anki.dueCount} مستحقة · {anki.lapseCount} تعثّر
             </button>}

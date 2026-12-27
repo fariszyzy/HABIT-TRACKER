@@ -237,6 +237,8 @@
 .eq-smle-inspector-body { display: flex; flex-direction: column; gap: 12px; flex: 1; padding: 14px 16px 16px; }
 .eq-smle-inspector-links, .eq-smle-inspector-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .eq-smle-inspector-links .eq-smle-chip { min-height: 26px; font-size: 11px; padding-inline: 7px; }
+.eq-smle-resource-chip { max-width: 100%; }
+.eq-smle-resource-chip bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .eq-smle-inspector-actions { padding-top: 4px; }
 .eq-smle-inspector-actions > * { min-height: 36px; }
 .eq-smle-inspector-actions .eq-smle-primary { flex: 1; }
@@ -342,6 +344,34 @@
   color: var(--eq-ink); font-size: 12px; font-weight: 700;
 }
 .eq-smle-field textarea::placeholder { color: var(--eq-ink-muted); }
+.eq-smle-prog-list { display: flex; flex-direction: column; gap: 6px; }
+.eq-smle-prog-row {
+  display: flex; align-items: center; gap: 6px;
+  border: 1px solid var(--eq-border); border-radius: 9px;
+  background: var(--eq-surface); padding: 3px 6px;
+  transition: border-color .14s ease, box-shadow .14s ease;
+}
+.eq-smle-prog-row:focus-within {
+  border-color: var(--eq-accent);
+  box-shadow: 0 0 0 2px var(--eq-accent-soft);
+}
+.eq-smle-prog-index {
+  flex: none; min-width: 20px; text-align: center;
+  font-size: 11px; font-weight: 700; color: var(--eq-ink-muted);
+}
+.eq-smle-prog-input {
+  flex: 1; min-width: 0; height: 30px; padding: 2px 4px;
+  border: 0; background: transparent; color: var(--eq-ink); font-size: 13px;
+}
+.eq-smle-prog-input::placeholder { color: var(--eq-ink-muted); }
+.eq-smle-prog-input:focus-visible { outline: none !important; }
+.eq-smle-prog-remove {
+  flex: none; display: grid; place-items: center; width: 24px; height: 24px;
+  border-radius: 6px; color: var(--eq-ink-muted);
+}
+.eq-smle-prog-remove:hover {
+  background: var(--eq-danger-bg); color: var(--eq-danger);
+}
 .eq-smle-field-card { background: var(--eq-surface-warm); border: 1px solid var(--eq-border); border-radius: 10px; padding: 12px; }
 .eq-smle-field-card summary { display: list-item; cursor: pointer; }
 .eq-smle-field-card[open] summary { margin-bottom: 10px; }

@@ -13,6 +13,7 @@ import {
   SlidersHorizontal,
   Smartphone,
   Sun,
+  Trash2,
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
@@ -44,6 +45,12 @@ export interface UnifiedSettingsViewProps {
   onSelectTheme: (preference: ThemePreference) => void;
   focusMode: boolean;
   onToggleFocusMode: () => void;
+  // Demo / Preview Data Cleanup
+  demoData?: {
+    habitCount: number;
+    lectureCount: number;
+    onRemoveAll: () => Promise<{ habits: number; lectures: number }>;
+  };
   // Habits & Cloud Sync
   todayKey: string;
   habits: Habit[];
@@ -125,16 +132,52 @@ function GeneralSettingsSection({
   onSelectTheme,
   focusMode,
   onToggleFocusMode,
+  demoData,
 }: {
   themePreference: ThemePreference;
   onSelectTheme: (preference: ThemePreference) => void;
   focusMode: boolean;
   onToggleFocusMode: () => void;
+  demoData?: UnifiedSettingsViewProps['demoData'];
 }) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateNotice, setUpdateNotice] = useState<string | null>(null);
+  const [confirmRemoveDemo, setConfirmRemoveDemo] = useState(false);
+  const [isRemovingDemo, setIsRemovingDemo] = useState(false);
+  const [demoNotice, setDemoNotice] = useState<string | null>(null);
+  const [demoError, setDemoError] = useState<string | null>(null);
+
+  const demoHabitCount = demoData?.habitCount ?? 0;
+  const demoLectureCount = demoData?.lectureCount ?? 0;
+  const totalDemoCount = demoHabitCount + demoLectureCount;
+
+  useEffect(() => {
+    if (totalDemoCount === 0 && confirmRemoveDemo) {
+      setConfirmRemoveDemo(false);
+    }
+  }, [totalDemoCount, confirmRemoveDemo]);
+
+  const handleConfirmRemoveDemo = async () => {
+    if (!demoData || isRemovingDemo || totalDemoCount === 0) return;
+    setIsRemovingDemo(true);
+    setDemoError(null);
+    setDemoNotice(null);
+    try {
+      const removed = await demoData.onRemoveAll();
+      setConfirmRemoveDemo(false);
+      setDemoNotice(
+        `تم حذف ${removed.habits} من العادات التجريبية و${removed.lectures} من محاضرات SMLE التجريبية. لن تُضاف هذه الأمثلة تلقائياً مرة أخرى.`
+      );
+    } catch (err) {
+      setDemoError(
+        err instanceof Error ? err.message : 'تعذّر حذف بعض البيانات التجريبية. تحقق من الاتصال وحاول مجدداً.'
+      );
+    } finally {
+      setIsRemovingDemo(false);
+    }
+  };
 
   const handleInstall = () => {
     if (isInstallable) {
@@ -334,6 +377,125 @@ function GeneralSettingsSection({
           </div>
         )}
       </section>
+
+      {/* Group 3: Demo / Preview Data Cleanup */}
+      {demoData && (
+        <section className="anki-s-card" data-testid="settings-demo-data-card">
+          <div className="anki-s-card-header">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="us-group-icon" aria-hidden="true">
+                <Trash2 className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <h2 className="anki-s-card-title">البيانات التجريبية</h2>
+                <p className="anki-s-card-subtitle">
+                  إزالة عادات ومحاضرات المعاينة الجاهزة دفعة واحدة دون المساس ببياناتك الخاصة أو عادة SMLE المرتبطة.
+                </p>
+              </div>
+            </div>
+            <span
+              data-testid="settings-demo-status-badge"
+              className={
+                totalDemoCount === 0
+                  ? 'anki-status-pill anki-status-pill-ok'
+                  : 'anki-status-pill anki-status-pill-muted'
+              }
+            >
+              <span className="anki-status-dot" aria-hidden="true" />
+              <span>{totalDemoCount === 0 ? 'لا توجد بيانات تجريبية' : `${totalDemoCount} عنصر تجريبي`}</span>
+            </span>
+          </div>
+
+          <div className="anki-s-rows">
+            <div className="anki-s-row">
+              <div className="anki-s-row-meta">
+                <span className="anki-s-row-label">العناصر التجريبية المتبقية</span>
+                <span className="anki-s-row-hint tabular-nums">
+                  العادات التجريبية:{' '}
+                  <strong data-testid="settings-demo-habit-count">{demoHabitCount}</strong>
+                  {' · '}
+                  محاضرات SMLE التجريبية:{' '}
+                  <strong data-testid="settings-demo-lecture-count">{demoLectureCount}</strong>
+                </span>
+              </div>
+              <div className="anki-s-row-control">
+                {confirmRemoveDemo && totalDemoCount > 0 ? (
+                  <div className="flex flex-wrap items-center gap-2" data-testid="settings-demo-confirm-wrap">
+                    <button
+                      type="button"
+                      disabled={isRemovingDemo}
+                      data-testid="settings-demo-confirm-btn"
+                      onClick={() => void handleConfirmRemoveDemo()}
+                      className="anki-v3-btn"
+                      style={{
+                        borderColor: 'var(--eq-danger)',
+                        backgroundColor: 'var(--eq-danger-bg)',
+                        color: 'var(--eq-danger)',
+                        fontWeight: 700,
+                      }}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>{isRemovingDemo ? 'جاري الحذف...' : `تأكيد الحذف (${totalDemoCount})`}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRemovingDemo}
+                      data-testid="settings-demo-cancel-btn"
+                      onClick={() => setConfirmRemoveDemo(false)}
+                      className="anki-v3-btn"
+                    >
+                      إلغاء
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={totalDemoCount === 0 || isRemovingDemo}
+                    data-testid="settings-demo-remove-btn"
+                    onClick={() => {
+                      setDemoNotice(null);
+                      setDemoError(null);
+                      setConfirmRemoveDemo(true);
+                    }}
+                    className="anki-v3-btn"
+                    style={
+                      totalDemoCount > 0
+                        ? {
+                            borderColor: 'var(--eq-danger-bd)',
+                            color: 'var(--eq-danger)',
+                          }
+                        : undefined
+                    }
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{totalDemoCount === 0 ? 'تم مسح البيانات التجريبية' : 'حذف جميع البيانات التجريبية'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {demoNotice && (
+            <div role="status" className="us-banner" data-testid="settings-demo-notice">
+              <span>{demoNotice}</span>
+            </div>
+          )}
+          {demoError && (
+            <div
+              role="alert"
+              className="us-banner"
+              data-testid="settings-demo-error"
+              style={{
+                borderColor: 'var(--eq-danger-bd)',
+                backgroundColor: 'var(--eq-danger-bg)',
+                color: 'var(--eq-danger)',
+              }}
+            >
+              <span>{demoError}</span>
+            </div>
+          )}
+        </section>
+      )}
 
       <PWAInstallGuideModal
         open={showInstallGuide}
@@ -746,6 +908,7 @@ export function UnifiedSettingsView({
   onSelectTheme,
   focusMode,
   onToggleFocusMode,
+  demoData,
   todayKey,
   habits,
   onUpdateHabitReminder,
@@ -810,6 +973,7 @@ export function UnifiedSettingsView({
               onSelectTheme={onSelectTheme}
               focusMode={focusMode}
               onToggleFocusMode={onToggleFocusMode}
+              demoData={demoData}
             />
           )}
 

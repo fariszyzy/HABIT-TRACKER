@@ -21,6 +21,7 @@ import {
   LectureFormInput,
   LectureReviewEntry,
   LectureTopic,
+  normalizeLectureResourceUrls,
   SmleSettings,
   SMLE_CONSTRAINTS,
   SMLE_LINKED_HABIT_ID,
@@ -46,20 +47,51 @@ function clampNum(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.round(val * 100) / 100));
 }
 
+/**
+ * Packs normalized resource URLs into the existing Firestore `resourceLink` field so
+ * multi-link lectures persist cleanly under current `firestore.rules` (which enforce
+ * `hasOnly([...,'resourceLink',...])` and `size <= 500`).
+ */
+export function serializeFirestoreResourceLink(urls: readonly string[]): string {
+  const clean = normalizeLectureResourceUrls({ resourceUrls: urls });
+  if (clean.length === 0) return '';
+  if (clean.length === 1) return clean[0];
+  const packed = clean.join('\n');
+  if (packed.length > SMLE_CONSTRAINTS.resourceLinkMaxLength) {
+    throw new Error(
+      `إجمالي طول الروابط يتجاوز حد المزامنة السحابية الحالي (${SMLE_CONSTRAINTS.resourceLinkMaxLength} حرفاً). قلّل عدد الروابط أو استخدم روابط أقصر.`
+    );
+  }
+  return packed;
+}
+
 export function sanitizeLectureFormInput(raw: LectureFormInput): LectureFormInput {
   const title = (raw.title || '').trim().slice(0, SMLE_CONSTRAINTS.titleMaxLength);
   const specialty =
     (raw.specialty || '').trim().slice(0, SMLE_CONSTRAINTS.specialtyMaxLength) || 'Other';
   const highYieldNotes = sanitizeSmleNotes(raw.highYieldNotes || '');
-  const resourceLink = (raw.resourceLink || '')
-    .trim()
-    .slice(0, SMLE_CONSTRAINTS.resourceLinkMaxLength);
+  const resourceUrls = normalizeLectureResourceUrls({
+    resourceUrls: raw.resourceUrls,
+    resourceUrl: raw.resourceUrl,
+    resourceLink: raw.resourceLink,
+  });
+
+  if (resourceUrls.length === 0) {
+    return {
+      title,
+      specialty,
+      highYieldNotes,
+      resourceLink: '',
+    };
+  }
 
   return {
     title,
     specialty,
     highYieldNotes,
-    resourceLink,
+    resourceLink: resourceUrls[0],
+    resourceUrl: resourceUrls[0],
+    resourceUrls,
   };
 }
 
@@ -219,12 +251,20 @@ export function subscribeSmleLectures(
           typeof data.createdAtKey === 'string' && SMLE_CONSTRAINTS.datePattern.test(data.createdAtKey)
             ? data.createdAtKey
             : todayKey;
+        const resourceUrls = normalizeLectureResourceUrls({
+          resourceUrls: Array.isArray(data.resourceUrls) ? data.resourceUrls : undefined,
+          resourceUrl: typeof data.resourceUrl === 'string' ? data.resourceUrl : undefined,
+          resourceLink: typeof data.resourceLink === 'string' ? data.resourceLink : undefined,
+        });
         return {
           id: d.id,
           title: String(data.title ?? ''),
           specialty: String(data.specialty ?? 'Other') || 'Other',
           highYieldNotes: String(data.highYieldNotes ?? ''),
-          resourceLink: String(data.resourceLink ?? ''),
+          resourceLink: resourceUrls[0] ?? '',
+          ...(resourceUrls.length > 0
+            ? { resourceUrl: resourceUrls[0], resourceUrls }
+            : {}),
           fsrs: sanitizeFsrsState(data.fsrs as Partial<FsrsState>, todayKey),
           reviewHistory: sanitizeReviewHistory(data.reviewHistory, todayKey),
           createdAtKey,
@@ -276,13 +316,14 @@ export async function createCloudSmleLecture(
 ): Promise<void> {
   const path = `users/${uid}/smleLectures/${lecture.id}`;
   const clean = sanitizeLectureFormInput(lecture);
+  const packedLink = serializeFirestoreResourceLink(clean.resourceUrls ?? []);
   try {
     await setDoc(doc(db, 'users', uid, 'smleLectures', lecture.id), {
       ownerId: uid,
       title: clean.title,
       specialty: clean.specialty,
       highYieldNotes: clean.highYieldNotes,
-      resourceLink: clean.resourceLink,
+      resourceLink: packedLink,
       fsrs: sanitizeFsrsState(lecture.fsrs, lecture.createdAtKey),
       reviewHistory: sanitizeReviewHistory(lecture.reviewHistory, lecture.createdAtKey),
       createdAtKey: lecture.createdAtKey,
@@ -307,13 +348,14 @@ export async function bulkCreateCloudSmleLectures(
       const batch = writeBatch(db);
       for (const lecture of chunk) {
         const clean = sanitizeLectureFormInput(lecture);
+        const packedLink = serializeFirestoreResourceLink(clean.resourceUrls ?? []);
         const ref = doc(db, 'users', uid, 'smleLectures', lecture.id);
         batch.set(ref, {
           ownerId: uid,
           title: clean.title,
           specialty: clean.specialty,
           highYieldNotes: clean.highYieldNotes,
-          resourceLink: clean.resourceLink,
+          resourceLink: packedLink,
           fsrs: sanitizeFsrsState(lecture.fsrs, lecture.createdAtKey),
           reviewHistory: sanitizeReviewHistory(lecture.reviewHistory, lecture.createdAtKey),
           createdAtKey: lecture.createdAtKey,
@@ -335,12 +377,13 @@ export async function updateCloudSmleLecture(
 ): Promise<void> {
   const path = `users/${uid}/smleLectures/${lectureId}`;
   const clean = sanitizeLectureFormInput(rawInput);
+  const packedLink = serializeFirestoreResourceLink(clean.resourceUrls ?? []);
   try {
     await updateDoc(doc(db, 'users', uid, 'smleLectures', lectureId), {
       title: clean.title,
       specialty: clean.specialty,
       highYieldNotes: clean.highYieldNotes,
-      resourceLink: clean.resourceLink,
+      resourceLink: packedLink,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -405,6 +448,26 @@ export async function deleteCloudSmleLecture(
   const path = `users/${uid}/smleLectures/${lectureId}`;
   try {
     await deleteDoc(doc(db, 'users', uid, 'smleLectures', lectureId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteCloudSmleLectures(
+  uid: string,
+  lectureIds: readonly string[]
+): Promise<void> {
+  if (lectureIds.length === 0) return;
+  const path = `users/${uid}/smleLectures`;
+  try {
+    for (let i = 0; i < lectureIds.length; i += 400) {
+      const chunk = lectureIds.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const lectureId of chunk) {
+        batch.delete(doc(db, 'users', uid, 'smleLectures', lectureId));
+      }
+      await batch.commit();
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

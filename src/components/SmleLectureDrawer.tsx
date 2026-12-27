@@ -1,8 +1,10 @@
-import { FormEvent, useMemo, useState } from 'react';
-import { RotateCcw, Trash2 } from 'lucide-react';
+import { ClipboardEvent, FormEvent, KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { RotateCcw, Trash2, X } from 'lucide-react';
 import {
+  isAllowedLectureResourceUrl,
   LectureFormInput,
   LectureTopic,
+  normalizeLectureResourceUrls,
   SMLE_CONSTRAINTS,
   SMLE_SPECIALTIES,
 } from '../types/smle';
@@ -10,7 +12,6 @@ import {
   formatArabicStability,
   formatNextReviewRelativeArabic,
   getLectureRetrievabilityPct,
-  isSafeResourceLink,
 } from '../lib/fsrs';
 import { formatReviewCount } from '../utils/arabicGrammar';
 import { formatArabicShortDate } from '../utils/habitEngine';
@@ -32,6 +33,7 @@ interface SmleLectureDrawerProps {
 }
 
 export const SMLE_BULK_CAP = 100;
+export const SMLE_RESOURCE_LINKS_CAP = SMLE_CONSTRAINTS.resourceUrlsMaxCount;
 
 export interface BulkLectureAnalysis {
   titles: string[];
@@ -39,6 +41,72 @@ export interface BulkLectureAnalysis {
   duplicateCount: number;
   uniqueNewCount: number;
   isOverCap: boolean;
+}
+
+export function normalizeProgressiveRows(rows: readonly string[], cap: number): string[] {
+  const next = rows.length > 0 ? [...rows] : [''];
+  while (next.length > 1 && !next[next.length - 1].trim() && !next[next.length - 2].trim()) {
+    next.pop();
+  }
+  const lastRow = next[next.length - 1] ?? '';
+  if (lastRow.trim().length > 0 && next.length < cap) {
+    next.push('');
+  }
+  return next.length > 0 ? next : [''];
+}
+
+export function updateProgressiveRowAt(
+  rows: readonly string[],
+  index: number,
+  value: string,
+  cap: number
+): string[] {
+  const next = rows.length > 0 ? [...rows] : [''];
+  if (index < 0 || index >= next.length) return normalizeProgressiveRows(next, cap);
+  next[index] = value;
+  return normalizeProgressiveRows(next, cap);
+}
+
+export function removeProgressiveRowAt(
+  rows: readonly string[],
+  index: number,
+  cap: number
+): string[] {
+  const next = rows.length > 0 ? [...rows] : [''];
+  if (index < 0 || index >= next.length) return normalizeProgressiveRows(next, cap);
+  next.splice(index, 1);
+  return normalizeProgressiveRows(next, cap);
+}
+
+export function createInitialResourceLinkRows(lecture: LectureTopic | null): string[] {
+  if (!lecture) return [''];
+  const urls = normalizeLectureResourceUrls(lecture);
+  if (urls.length === 0) return [''];
+  return normalizeProgressiveRows(urls, SMLE_RESOURCE_LINKS_CAP);
+}
+
+/**
+ * Splits multi-line pasted text into consecutive progressive title boxes.
+ * Returns null for single-line pastes so native input editing proceeds untouched.
+ */
+export function applyPasteToProgressiveRows(
+  rows: readonly string[],
+  index: number,
+  pastedText: string,
+  cap: number
+): { rows: string[]; focusIndex: number } | null {
+  if (!/[\r\n]/.test(pastedText)) return null;
+  const parsedLines = parseBulkLectureLines(pastedText);
+  if (parsedLines.length === 0) return null;
+
+  const base = rows.length > 0 ? [...rows] : [''];
+  const before = base.slice(0, index);
+  const after = base.slice(index + 1).filter((line, i, arr) => i < arr.length - 1 || line.trim().length > 0);
+  const merged = [...before, ...parsedLines, ...after];
+  const normalized = normalizeProgressiveRows(merged, cap);
+  const lastInsertedIndex = before.length + parsedLines.length - 1;
+  const focusIndex = Math.min(normalized.length - 1, lastInsertedIndex + 1);
+  return { rows: normalized, focusIndex };
 }
 
 export function parseBulkLectureLines(rawText: string): string[] {
@@ -124,20 +192,101 @@ function SmleLectureDrawerInner({
     editingLecture && !initialInList ? editingLecture.specialty : ''
   );
   const [highYieldNotes, setHighYieldNotes] = useState(editingLecture?.highYieldNotes ?? '');
-  const [resourceLink, setResourceLink] = useState(editingLecture?.resourceLink ?? '');
-  const [bulkText, setBulkText] = useState('');
+  const [resourceRows, setResourceRows] = useState<string[]>(() =>
+    createInitialResourceLinkRows(editingLecture)
+  );
+  const [bulkRows, setBulkRows] = useState<string[]>(['']);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
 
+  const linkInputRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const bulkInputRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const pendingBulkFocusRef = useRef<number | null>(null);
+  const pendingLinkFocusRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (pendingBulkFocusRef.current !== null) {
+      const idx = pendingBulkFocusRef.current;
+      pendingBulkFocusRef.current = null;
+      bulkInputRefs.current[idx]?.focus();
+    }
+  }, [bulkRows]);
+
+  useEffect(() => {
+    if (pendingLinkFocusRef.current !== null) {
+      const idx = pendingLinkFocusRef.current;
+      pendingLinkFocusRef.current = null;
+      linkInputRefs.current[idx]?.focus();
+    }
+  }, [resourceRows]);
+
+  const bulkText = useMemo(() => bulkRows.join('\n'), [bulkRows]);
   const bulkAnalysis = useMemo(
     () => analyzeBulkLectureLines(bulkText, existingTitles, SMLE_BULK_CAP),
     [bulkText, existingTitles]
   );
   const bulkLineCount = bulkAnalysis.titles.length;
+  const filledResourceCount = useMemo(
+    () => resourceRows.filter((url) => url.trim().length > 0).length,
+    [resourceRows]
+  );
 
   const resolvedSpecialty = (useCustomSpecialty ? customSpecialty : specialty).trim() || 'Other';
+
+  const handleBulkRowChange = (idx: number, value: string) => {
+    setBulkRows((prev) => updateProgressiveRowAt(prev, idx, value, SMLE_BULK_CAP));
+  };
+
+  const handleBulkRowRemove = (idx: number) => {
+    setBulkRows((prev) => removeProgressiveRowAt(prev, idx, SMLE_BULK_CAP));
+  };
+
+  const handleBulkKeyDown = (e: KeyboardEvent<HTMLInputElement>, idx: number) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const nextIdx = idx + 1;
+    if (nextIdx < bulkRows.length) {
+      bulkInputRefs.current[nextIdx]?.focus();
+      return;
+    }
+    if (bulkRows[idx]?.trim() && bulkRows.length < SMLE_BULK_CAP) {
+      pendingBulkFocusRef.current = bulkRows.length;
+      setBulkRows((prev) => normalizeProgressiveRows(prev, SMLE_BULK_CAP));
+    }
+  };
+
+  const handleBulkPaste = (e: ClipboardEvent<HTMLInputElement>, idx: number) => {
+    const text = e.clipboardData.getData('text/plain');
+    const result = applyPasteToProgressiveRows(bulkRows, idx, text, SMLE_BULK_CAP);
+    if (!result) return;
+    e.preventDefault();
+    pendingBulkFocusRef.current = result.focusIndex;
+    setBulkRows(result.rows);
+  };
+
+  const handleResourceRowChange = (idx: number, value: string) => {
+    setResourceRows((prev) => updateProgressiveRowAt(prev, idx, value, SMLE_RESOURCE_LINKS_CAP));
+  };
+
+  const handleResourceRowRemove = (idx: number) => {
+    setResourceRows((prev) => removeProgressiveRowAt(prev, idx, SMLE_RESOURCE_LINKS_CAP));
+  };
+
+  const handleResourceKeyDown = (e: KeyboardEvent<HTMLInputElement>, idx: number) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const nextIdx = idx + 1;
+    if (nextIdx < resourceRows.length) {
+      linkInputRefs.current[nextIdx]?.focus();
+      return;
+    }
+    if (resourceRows[idx]?.trim() && resourceRows.length < SMLE_RESOURCE_LINKS_CAP) {
+      pendingLinkFocusRef.current = resourceRows.length;
+      setResourceRows((prev) => normalizeProgressiveRows(prev, SMLE_RESOURCE_LINKS_CAP));
+    }
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -146,11 +295,11 @@ function SmleLectureDrawerInner({
 
     if (tab === 'bulk' && !editingLecture) {
       if (bulkAnalysis.parsedCount === 0) {
-        setErrorMsg('ألصق عنوان محاضرة واحدة على الأقل (كل محاضرة في سطر منفصل).');
+        setErrorMsg('أدخل عنوان محاضرة واحدة على الأقل.');
         return;
       }
       if (bulkLineCount === 0) {
-        setErrorMsg('جميع العناوين الملصقة مكررة وموجودة مسبقاً.');
+        setErrorMsg('جميع العناوين المدخلة مكررة وموجودة مسبقاً.');
         return;
       }
       setSaving(true);
@@ -170,11 +319,14 @@ function SmleLectureDrawerInner({
       return;
     }
 
-    const trimmedLink = resourceLink.trim();
-    if (trimmedLink && !isSafeResourceLink(trimmedLink)) {
-      setErrorMsg('الرابط يجب أن يبدأ بـ https:// أو http:// أو obsidian:// أو notion://');
+    const trimmedLinks = resourceRows.map((row) => row.trim()).filter(Boolean);
+    const invalidLink = trimmedLinks.find((link) => !isAllowedLectureResourceUrl(link));
+    if (invalidLink) {
+      setErrorMsg('كل رابط يجب أن يبدأ بـ https:// أو http:// أو obsidian:// أو notion:// (أو رابط تطبيق آمن).');
       return;
     }
+
+    const normalizedLinks = normalizeLectureResourceUrls({ resourceUrls: trimmedLinks });
 
     setSaving(true);
     try {
@@ -183,7 +335,10 @@ function SmleLectureDrawerInner({
           title: title.trim(),
           specialty: resolvedSpecialty,
           highYieldNotes: highYieldNotes.trim(),
-          resourceLink: trimmedLink,
+          resourceLink: normalizedLinks[0] ?? '',
+          ...(normalizedLinks.length > 0
+            ? { resourceUrl: normalizedLinks[0], resourceUrls: normalizedLinks }
+            : {}),
         },
         editingLecture?.id
       );
@@ -319,7 +474,7 @@ function SmleLectureDrawerInner({
               <div className="flex flex-col gap-2.5" data-testid="smle-bulk-fields">
                 <div className="eq-smle-field">
                   <label htmlFor="smle-bulk-input">
-                    <span>عناوين المحاضرات (عنوان واحد في كل سطر)</span>
+                    <span>عناوين المحاضرات</span>
                     <span
                       data-testid="smle-bulk-count"
                       className="tabular-nums"
@@ -328,16 +483,51 @@ function SmleLectureDrawerInner({
                       {bulkLineCount} محاضرة
                     </span>
                   </label>
-                  <AutoGrowTextarea
-                    id="smle-bulk-input"
-                    data-testid="smle-bulk-input"
-                    dir="ltr"
-                    minHeight={160}
-                    maxHeight={360}
-                    value={bulkText}
-                    onChange={(e) => setBulkText(e.target.value)}
-                    placeholder={`Acute Coronary Syndrome (STEMI/NSTEMI)\nAtrial Fibrillation & Anticoagulation\nCommunity-Acquired Pneumonia\nChronic Kidney Disease & Electrolytes`}
-                  />
+                  <div className="eq-smle-prog-list" data-testid="smle-bulk-list">
+                    {bulkRows.map((rowValue, idx) => {
+                      const hasText = rowValue.trim().length > 0;
+                      const showRemove = hasText || bulkRows.length > 1;
+                      return (
+                        <div key={idx} className="eq-smle-prog-row">
+                          <span className="eq-smle-prog-index tabular-nums" aria-hidden="true">
+                            {idx + 1}
+                          </span>
+                          <input
+                            ref={(el) => {
+                              bulkInputRefs.current[idx] = el;
+                            }}
+                            id={idx === 0 ? 'smle-bulk-input' : undefined}
+                            data-testid={idx === 0 ? 'smle-bulk-input' : `smle-bulk-input-${idx}`}
+                            type="text"
+                            dir="ltr"
+                            maxLength={SMLE_CONSTRAINTS.titleMaxLength}
+                            value={rowValue}
+                            onChange={(e) => handleBulkRowChange(idx, e.target.value)}
+                            onKeyDown={(e) => handleBulkKeyDown(e, idx)}
+                            onPaste={(e) => handleBulkPaste(e, idx)}
+                            placeholder={
+                              idx === 0
+                                ? 'Acute Coronary Syndrome (STEMI/NSTEMI)'
+                                : `عنوان المحاضرة ${idx + 1}`
+                            }
+                            aria-label={`عنوان المحاضرة ${idx + 1}`}
+                            className="eq-smle-prog-input"
+                          />
+                          {showRemove && hasText && (
+                            <button
+                              type="button"
+                              data-testid={`smle-bulk-remove-${idx}`}
+                              aria-label={`إزالة المحاضرة ${idx + 1}`}
+                              onClick={() => handleBulkRowRemove(idx)}
+                              className="eq-smle-prog-remove"
+                            >
+                              <X size={14} aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
                 {bulkAnalysis.duplicateCount > 0 && (
                   <p
@@ -348,22 +538,24 @@ function SmleLectureDrawerInner({
                     سيتم تخطي {bulkAnalysis.duplicateCount} {bulkAnalysis.duplicateCount === 1 ? 'عنوان مكرر' : 'عناوين مكررة'} (موجودة مسبقاً أو مكررة داخل القائمة).
                   </p>
                 )}
-                {bulkAnalysis.isOverCap && (
+                {(bulkAnalysis.isOverCap || bulkLineCount >= SMLE_BULK_CAP) && (
                   <p
                     role="status"
                     data-testid="smle-bulk-cap-notice"
                     className="eq-smle-field-hint"
                     style={{ marginBottom: 0, color: 'var(--eq-danger)', fontWeight: 700 }}
                   >
-                    الحد الأقصى 100 محاضرة في الدفعة الواحدة — ستُضاف أول 100 محاضرة
+                    {bulkAnalysis.isOverCap
+                      ? 'الحد الأقصى 100 محاضرة في الدفعة الواحدة — ستُضاف أول 100 محاضرة'
+                      : 'وصلت إلى الحد الأقصى (100 محاضرة) في الدفعة الواحدة.'}
                   </p>
                 )}
                 <p className="eq-smle-field-hint" style={{ marginBottom: 0 }}>
-                  تُضاف جميع العناوين بحالة «جديدة · New» تحت تخصص{' '}
+                  اكتب عنواناً ليظهر مربع جديد تلقائياً، أو اضغط Enter للانتقال، أو الصق قائمة أسطر متعددة دفعة واحدة تحت تخصص{' '}
                   <strong style={{ color: 'var(--eq-ink)' }} dir="auto">
                     {resolvedSpecialty}
-                  </strong>{' '}
-                  لتدخل مباشرة في طابور الاسترجاع الأول.
+                  </strong>
+                  .
                 </p>
               </div>
             ) : (
@@ -413,21 +605,71 @@ function SmleLectureDrawerInner({
                   />
                 </div>
 
-                {/* Resource Link */}
+                {/* Progressive Resource Links */}
                 <div className="eq-smle-field">
                   <label htmlFor="smle-link-input">
-                    <span>رابط الشرائح أو الملاحظات — Obsidian / Notion / Drive</span>
+                    <span>روابط الشرائح أو الملاحظات — Obsidian / Notion / Drive</span>
+                    {filledResourceCount > 0 && (
+                      <span
+                        data-testid="smle-link-count"
+                        className="tabular-nums"
+                        style={{ color: 'var(--eq-ink-secondary)', fontWeight: 600, fontSize: '0.72rem' }}
+                      >
+                        {filledResourceCount} / {SMLE_RESOURCE_LINKS_CAP}
+                      </span>
+                    )}
                   </label>
-                  <AutoGrowTextarea
-                    id="smle-link-input"
-                    singleLine
-                    dir="ltr"
-                    maxLength={SMLE_CONSTRAINTS.resourceLinkMaxLength}
-                    value={resourceLink}
-                    onChange={(e) => setResourceLink(e.target.value)}
-                    placeholder="https://... or obsidian://open?vault=SMLE&file=..."
-                    className="break-all"
-                  />
+                  <div className="eq-smle-prog-list" data-testid="smle-link-list">
+                    {resourceRows.map((linkValue, idx) => {
+                      const hasText = linkValue.trim().length > 0;
+                      return (
+                        <div key={idx} className="eq-smle-prog-row">
+                          <input
+                            ref={(el) => {
+                              linkInputRefs.current[idx] = el;
+                            }}
+                            id={idx === 0 ? 'smle-link-input' : undefined}
+                            data-testid={idx === 0 ? 'smle-link-input' : `smle-link-input-${idx}`}
+                            type="text"
+                            inputMode="url"
+                            dir="ltr"
+                            maxLength={SMLE_CONSTRAINTS.resourceLinkMaxLength}
+                            value={linkValue}
+                            onChange={(e) => handleResourceRowChange(idx, e.target.value)}
+                            onKeyDown={(e) => handleResourceKeyDown(e, idx)}
+                            placeholder={
+                              idx === 0
+                                ? 'https://... or obsidian://open?vault=SMLE&file=...'
+                                : 'رابط إضافي (https:// / obsidian:// / notion://)'
+                            }
+                            aria-label={`رابط المصدر ${idx + 1}`}
+                            className="eq-smle-prog-input"
+                          />
+                          {hasText && (
+                            <button
+                              type="button"
+                              data-testid={`smle-link-remove-${idx}`}
+                              aria-label={`إزالة الرابط ${idx + 1}`}
+                              onClick={() => handleResourceRowRemove(idx)}
+                              className="eq-smle-prog-remove"
+                            >
+                              <X size={14} aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {filledResourceCount >= SMLE_RESOURCE_LINKS_CAP && (
+                    <p
+                      role="status"
+                      data-testid="smle-link-cap-notice"
+                      className="eq-smle-field-hint"
+                      style={{ marginBottom: 0, color: 'var(--eq-warning)', fontWeight: 600 }}
+                    >
+                      الحد الأقصى {SMLE_RESOURCE_LINKS_CAP} رابطاً لكل محاضرة.
+                    </p>
+                  )}
                 </div>
 
                 {/* Edit-Only: FSRS Memory Summary, Review History & Reset/Delete Controls */}
