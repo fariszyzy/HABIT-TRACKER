@@ -9,14 +9,17 @@ import type {
   RichAnkiCard,
 } from '../types/anki';
 import {
+  AMBOSS_DISMISS_GRACE_MS,
   type AmbossClearReason,
   applyAmbossHighlights,
   clearAmbossHighlights,
   computeNextAmbossMarkerIndex,
   extractVisibleCardText,
+  getAmbossMonotonicNow,
   isAmbossReviewShortcutKey,
   isSafeAmbossMediaUrl,
   shouldDismissAmbossForClearReason,
+  shouldIgnoreAmbossDismiss,
   updateAmbossMarkerStyle,
 } from '../lib/ankiAmboss';
 import {
@@ -60,7 +63,7 @@ export interface AnkiAmbossFrameConfig {
   onStatusChange?: (status: AmbossConnectionStatus) => void;
 }
 
-interface AmbossSelectionPayload {
+export interface AmbossSelectionPayload {
   phrase: AmbossRecognizedPhrase;
   anchorRect: AmbossAnchorRect;
   markerEl?: HTMLElement;
@@ -682,10 +685,10 @@ function CardFrame({
       const index = Number(node.getAttribute('data-ht-cloze'));
       if (!Number.isFinite(index)) continue;
       const hidden = node.classList.contains('ht-covered');
-      // If a revealed Cloze contains AMBOSS markers, keep the parent overlay clear so
-      // hover & click reach `.ht-amboss-marker` natively without re-covering the Cloze.
-      const hasAmbossMarkers = !hidden && Boolean(node.querySelector('.ht-amboss-marker'));
-      if (hasAmbossMarkers) {
+      // Never put parent overlay hitboxes on revealed Clozes: let taps reach
+      // `.ht-amboss-marker` spans natively inside or adjacent to revealed Clozes,
+      // while `onDocClickDirect` still handles toggling revealed Clozes via `data-ht-direct-cloze`.
+      if (!hidden) {
         node.setAttribute('data-ht-direct-cloze', '1');
         continue;
       }
@@ -1102,10 +1105,10 @@ function CardFrame({
                   onClick={() => onToggleCloze(hit.index)}
                   className="pointer-events-auto absolute rounded-[7px] bg-transparent cursor-pointer touch-manipulation transition-colors hover:bg-[#A68460]/12 active:bg-[#A68460]/20 focus-visible:outline-2 focus-visible:outline-[#A68460]"
                   style={{
-                    left: Math.max(0, hit.left - 2),
-                    top: Math.max(0, hit.top - 2),
-                    width: Math.max(24, hit.width + 4),
-                    height: Math.max(24, hit.height + 4),
+                    left: Math.max(0, hit.left),
+                    top: Math.max(0, hit.top),
+                    width: Math.max(16, hit.width),
+                    height: Math.max(20, hit.height),
                   }}
                 />
               ))}
@@ -1175,9 +1178,13 @@ function imageOcclusion(card: RichAnkiCard, revealed: boolean) {
   count: stepwise ? targets : 0 };
 }
 
-function resourceItems(card: RichAnkiCard, revealed: boolean): CardResourceItem[] {
+function resourceItems(
+  card: RichAnkiCard,
+  revealed: boolean,
+  hiddenResourceFields?: readonly string[],
+): CardResourceItem[] {
   if (!revealed) return [];
-  return discoverAnkiResourceFields(card).map(({ name, id, value, hasMedia }) => ({
+  return discoverAnkiResourceFields(card, hiddenResourceFields).map(({ name, id, value, hasMedia }) => ({
     name, id, hasMedia,
     html: '<div class="ht-resource-panel-content" dir="auto">' + value + '</div>',
   }));
@@ -1210,7 +1217,11 @@ function extractClozeRegion(html: string) {
   return { source, hasTextTarget: targets.length > 0, region, clozes };
 }
 
-export function markupFor(card: RichAnkiCard, revealed: boolean) {
+export function markupFor(
+  card: RichAnkiCard,
+  revealed: boolean,
+  hiddenResourceFields?: readonly string[],
+) {
   const fields = card.fields;
   const div = (value?: string, name = '') => value?.trim() ? '<div class="' + name + '" dir="auto">' + value + '</div>' : '';
   if (card.mode === 'io' || card.mode === 'io-one-by-one') return undefined;
@@ -1314,7 +1325,7 @@ export function markupFor(card: RichAnkiCard, revealed: boolean) {
       sideTone: 'neutral' as const,
       count,
       frontCount,
-      resources: resourceItems(card, revealed),
+      resources: resourceItems(card, revealed, hiddenResourceFields),
     };
   }
   const sideExtras = revealed ? div(fields.Explanation, 'ai-explanation') + div(fields.Extra, 'ai-extra') : '';
@@ -1359,7 +1370,7 @@ export function markupFor(card: RichAnkiCard, revealed: boolean) {
     ...modeContent,
     count: 0,
     frontCount: 0,
-    resources: resourceItems(card, revealed),
+    resources: resourceItems(card, revealed, hiddenResourceFields),
   };
 }
 
@@ -1769,7 +1780,7 @@ interface ActiveAmbossPopover {
 export function AnkiRichCard({
   card, revealed, media, dark, isActive = true, onReady, onReveal, headerShownInTopBar,
   revealedClozeIndices, onRevealedClozeIndicesChange,
-  amboss, onAmbossPopoverOpenChange,
+  amboss, onAmbossPopoverOpenChange, hiddenResourceFields,
 }: {
   card: RichAnkiCard; revealed: boolean; media: ReadMedia; dark: boolean;
   isActive?: boolean;
@@ -1780,6 +1791,7 @@ export function AnkiRichCard({
   onRevealedClozeIndicesChange?: (next: Set<number>) => void;
   amboss?: AnkiAmbossFrameConfig;
   onAmbossPopoverOpenChange?: (open: boolean) => void;
+  hiddenResourceFields?: readonly string[];
 }) {
   const [internalRevealedClozes, setInternalRevealedClozes] = useState<Set<number>>(() => new Set());
   const [hideMasks] = useState(false);
@@ -1788,6 +1800,7 @@ export function AnkiRichCard({
   const [ambossPopover, setAmbossPopover] = useState<ActiveAmbossPopover | null>(null);
   const ambossPopoverRef = useRef<ActiveAmbossPopover | null>(null);
   ambossPopoverRef.current = ambossPopover;
+  const ambossOpenedAtRef = useRef<number>(-Infinity);
   const defAbortRef = useRef<AbortController | undefined>(undefined);
   const defSeqRef = useRef(0);
   const hoverOpenTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -1882,6 +1895,7 @@ export function AnkiRichCard({
     const cfg = ambossConfigRef.current;
     // Dry-Run allows read-only AMBOSS lookups in memory; UI Preview strictly blocks everything.
     if (!cfg || !cfg.settings.enabled || cfg.previewMode || !cfg.credential) return;
+    ambossOpenedAtRef.current = getAmbossMonotonicNow();
     defSeqRef.current += 1;
     const seq = defSeqRef.current;
     defAbortRef.current?.abort();
@@ -1977,6 +1991,21 @@ export function AnkiRichCard({
     const pinned = payload.mode === 'click' || payload.mode === 'keyboard';
     const restoreFocus = () => restoreFocusToMarker(payload.markerEl, payload.phrase.phraseGroupId);
     if (pinned) {
+      const current = ambossPopoverRef.current;
+      const isSameMarker = Boolean(
+        current &&
+        current.pinned &&
+        (current.markerEl === payload.markerEl ||
+          (!current.markerEl && current.phrase.phraseGroupId === payload.phrase.phraseGroupId)),
+      );
+      if (isSameMarker) {
+        // Ignore ghost/double tap within the grace window; toggle closed on deliberate re-tap.
+        if (shouldIgnoreAmbossDismiss(ambossOpenedAtRef.current, getAmbossMonotonicNow(), AMBOSS_DISMISS_GRACE_MS)) {
+          return;
+        }
+        dismissAmbossPopover();
+        return;
+      }
       clearAmbossTimers();
       loadAmbossDefinition(payload.phrase, payload.anchorRect, true, restoreFocus, payload.markerEl);
       return;
@@ -1996,12 +2025,15 @@ export function AnkiRichCard({
       if (ambossPopoverRef.current?.pinned) return;
       loadAmbossDefinition(payload.phrase, payload.anchorRect, false, restoreFocus, payload.markerEl);
     }, AMBOSS_HOVER_OPEN_DELAY_MS);
-  }, [clearAmbossTimers, cancelHoverClose, loadAmbossDefinition, restoreFocusToMarker]);
+  }, [clearAmbossTimers, cancelHoverClose, loadAmbossDefinition, restoreFocusToMarker, dismissAmbossPopover]);
 
   const handleAmbossOutsideClick = useCallback(() => {
-    if (ambossPopoverRef.current) {
-      dismissAmbossPopover();
+    if (!ambossPopoverRef.current) return;
+    // Share the monotonic grace guard with parent pointerdown and sheet backdrop handlers.
+    if (shouldIgnoreAmbossDismiss(ambossOpenedAtRef.current, getAmbossMonotonicNow(), AMBOSS_DISMISS_GRACE_MS)) {
+      return;
     }
+    dismissAmbossPopover();
   }, [dismissAmbossPopover]);
 
   const handleAmbossEscapeFromFrame = useCallback((): boolean => {
@@ -2073,12 +2105,18 @@ export function AnkiRichCard({
     }
     if (!ownerFrame) return;
     const activeFrame = ownerFrame;
+    const frameWin = activeFrame.contentWindow;
     let rafId: number | undefined;
     const scheduleReposition = () => {
       if (rafId !== undefined) return;
       rafId = requestAnimationFrame(() => {
         rafId = undefined;
         if (!marker.isConnected || !activeFrame.isConnected) return;
+        const localRect = marker.getBoundingClientRect();
+        if (activeFrame.clientHeight > 0 && (localRect.bottom < 0 || localRect.top > activeFrame.clientHeight)) {
+          dismissAmbossPopover();
+          return;
+        }
         const nextRect = measureAmbossAnchorRect(activeFrame, marker);
         setAmbossPopover(current => {
           if (!current || current.markerEl !== marker) return current;
@@ -2099,6 +2137,7 @@ export function AnkiRichCard({
     window.addEventListener('scroll', scheduleReposition, true);
     window.addEventListener('resize', scheduleReposition);
     window.addEventListener('orientationchange', scheduleReposition);
+    frameWin?.addEventListener('scroll', scheduleReposition, { passive: true });
     vv?.addEventListener('resize', scheduleReposition);
     vv?.addEventListener('scroll', scheduleReposition);
     return () => {
@@ -2106,10 +2145,11 @@ export function AnkiRichCard({
       window.removeEventListener('scroll', scheduleReposition, true);
       window.removeEventListener('resize', scheduleReposition);
       window.removeEventListener('orientationchange', scheduleReposition);
+      frameWin?.removeEventListener('scroll', scheduleReposition);
       vv?.removeEventListener('resize', scheduleReposition);
       vv?.removeEventListener('scroll', scheduleReposition);
     };
-  }, [ambossPopover?.markerEl]);
+  }, [ambossPopover?.markerEl, dismissAmbossPopover]);
 
   useEffect(() => {
     if (!isActive) return;
@@ -2181,8 +2221,8 @@ export function AnkiRichCard({
   }, []);
 
   const content = useMemo(
-    () => (card.mode === 'io' || card.mode === 'io-one-by-one' ? undefined : markupFor(card, revealed)),
-    [card, revealed],
+    () => (card.mode === 'io' || card.mode === 'io-one-by-one' ? undefined : markupFor(card, revealed, hiddenResourceFields)),
+    [card, revealed, hiddenResourceFields],
   );
 
   useEffect(() => {
@@ -2257,6 +2297,51 @@ export function AnkiRichCard({
     if (card.mode !== 'io' && card.mode !== 'io-one-by-one' && !content) onReady(false);
   }, [card.mode, content, onReady]);
 
+  const ambossFrameProps = useMemo(() => ({
+    amboss,
+    onAmbossSelect: handleAmbossSelect,
+    onAmbossHoverLeave: scheduleHoverClose,
+    onAmbossDismiss: handleFrameAmbossDismiss,
+    onAmbossOutsideClick: handleAmbossOutsideClick,
+    onAmbossEscape: handleAmbossEscapeFromFrame,
+    onAmbossCycle: cycleAmbossMarker,
+    registerFrame: registerAmbossFrame,
+  }), [
+    amboss,
+    handleAmbossSelect,
+    scheduleHoverClose,
+    handleFrameAmbossDismiss,
+    handleAmbossOutsideClick,
+    handleAmbossEscapeFromFrame,
+    cycleAmbossMarker,
+    registerAmbossFrame,
+  ]);
+
+  const ambossPopoverElement = ambossPopover ? (
+    <AnkiAmbossPopover
+      phrase={ambossPopover.phrase}
+      anchorRect={ambossPopover.anchorRect}
+      status={ambossPopover.status}
+      definition={ambossPopover.definition}
+      error={ambossPopover.error}
+      pinned={ambossPopover.pinned}
+      dryRun={amboss?.dryRun}
+      previewMode={amboss?.previewMode}
+      saveTargetField={amboss?.saveTargetField}
+      alreadySaved={Boolean(
+        ambossPopover.definition && amboss?.isTermSaved?.(ambossPopover.definition.eid),
+      )}
+      onSaveToCard={amboss?.onSaveToCard}
+      onOpenImage={openAmbossImageLightbox}
+      onHoverEnter={cancelHoverClose}
+      onHoverLeave={scheduleHoverClose}
+      onRetry={() => loadAmbossDefinition(ambossPopover.phrase, ambossPopover.anchorRect, true, ambossPopover.restoreFocus, ambossPopover.markerEl)}
+      onClose={dismissAmbossPopover}
+      restoreFocus={ambossPopover.restoreFocus}
+      openedAtRef={ambossOpenedAtRef}
+    />
+  ) : null;
+
   if (card.mode === 'io' || card.mode === 'io-one-by-one') {
     return (
       <ImageLightboxContext.Provider value={openLightbox}>
@@ -2271,7 +2356,10 @@ export function AnkiRichCard({
           TextFrame={CardFrame}
           ResourceTabs={CardResourceTabs}
           headerShownInTopBar={headerShownInTopBar}
+          hiddenResourceFields={hiddenResourceFields}
+          ambossFrameProps={ambossFrameProps}
         />
+        {ambossPopoverElement}
         <AnkiImageLightbox image={lightboxImage} onClose={closeLightbox} />
       </ImageLightboxContext.Provider>
     );
@@ -2420,14 +2508,7 @@ export function AnkiRichCard({
                   isQuestionSide={false}
                   isActive={isActive}
                   surfaceBg={dark ? '#2D2E2A' : '#FCFBF8'}
-                  amboss={amboss}
-                  onAmbossSelect={handleAmbossSelect}
-                  onAmbossHoverLeave={scheduleHoverClose}
-                  onAmbossDismiss={handleFrameAmbossDismiss}
-                  onAmbossOutsideClick={handleAmbossOutsideClick}
-                  onAmbossEscape={handleAmbossEscapeFromFrame}
-                  onAmbossCycle={cycleAmbossMarker}
-                  registerFrame={registerAmbossFrame}
+                  {...ambossFrameProps}
                 />
               </div>
             )}
@@ -2439,41 +2520,12 @@ export function AnkiRichCard({
               media={media}
               isActive={isActive}
               surfaceBg={dark ? '#252623' : '#FAF8F3'}
-              amboss={amboss}
-              onAmbossSelect={handleAmbossSelect}
-              onAmbossHoverLeave={scheduleHoverClose}
-              onAmbossDismiss={handleFrameAmbossDismiss}
-              onAmbossOutsideClick={handleAmbossOutsideClick}
-              onAmbossEscape={handleAmbossEscapeFromFrame}
-              onAmbossCycle={cycleAmbossMarker}
-              registerFrame={registerAmbossFrame}
+              {...ambossFrameProps}
             />
           </aside>
         )}
       </div>
-      {ambossPopover && (
-        <AnkiAmbossPopover
-          phrase={ambossPopover.phrase}
-          anchorRect={ambossPopover.anchorRect}
-          status={ambossPopover.status}
-          definition={ambossPopover.definition}
-          error={ambossPopover.error}
-          pinned={ambossPopover.pinned}
-          dryRun={amboss?.dryRun}
-          previewMode={amboss?.previewMode}
-          saveTargetField={amboss?.saveTargetField}
-          alreadySaved={Boolean(
-            ambossPopover.definition && amboss?.isTermSaved?.(ambossPopover.definition.eid),
-          )}
-          onSaveToCard={amboss?.onSaveToCard}
-          onOpenImage={openAmbossImageLightbox}
-          onHoverEnter={cancelHoverClose}
-          onHoverLeave={scheduleHoverClose}
-          onRetry={() => loadAmbossDefinition(ambossPopover.phrase, ambossPopover.anchorRect, true, ambossPopover.restoreFocus, ambossPopover.markerEl)}
-          onClose={dismissAmbossPopover}
-          restoreFocus={ambossPopover.restoreFocus}
-        />
-      )}
+      {ambossPopoverElement}
       <AnkiImageLightbox image={lightboxImage} onClose={closeLightbox} />
     </ImageLightboxContext.Provider>
   );
