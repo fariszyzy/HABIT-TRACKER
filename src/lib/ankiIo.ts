@@ -507,6 +507,7 @@ export function parseLegacyIoSvgMasks(svgText: string, defaultOrdinal = 1): Pars
     .replace(/<(defs|clipPath|mask|pattern)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
 
   const shapeRe = /<(rect|ellipse|circle|polygon|path)\b([^>]*)>/gi;
+  const hasQShape = /\bclass\s*=\s*["'][^"']*\bqshape\b[^"']*["']/i.test(stripped);
   let match: RegExpExecArray | null;
   let index = 0;
 
@@ -523,7 +524,7 @@ export function parseLegacyIoSvgMasks(svgText: string, defaultOrdinal = 1): Pars
     const rawOrd = attrs['data-ordinal'];
     const isQShape = /\bqshape\b/i.test(attrs.class ?? '');
     const parsedOrd = rawOrd && /^\d+$/.test(rawOrd) ? Math.max(1, Number(rawOrd)) : undefined;
-    const ordinal = parsedOrd ?? (isQShape ? 1 : defaultOrdinal + index);
+    const ordinal = parsedOrd ?? (isQShape ? 1 : defaultOrdinal + (hasQShape ? 1 : 0) + index);
     const id = attrs.id || `legacy-svg-${ordinal}-${index}`;
 
     if (tag === 'rect') {

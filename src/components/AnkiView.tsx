@@ -417,16 +417,28 @@ function ReviewStage({
                   mode="edit"
                   isActive={isActive}
                   media={store.readCardMedia}
+                  ioKind={card.ioEdit.kind}
+                  maskFieldName={card.ioEdit.maskFieldName}
+                  questionMaskName={card.ioEdit.questionMaskName}
+                  originalMaskName={card.ioEdit.originalMaskName}
                   modelFields={card.ioEdit.modelFields}
                   initialImageName={card.ioEdit.imageName}
                   initialOcclusion={card.ioEdit.occlusion}
                   initialFields={card.ioEdit.fields}
+                  initialTags={card.tags}
+                  availableTags={store.allTags}
                   onCancel={() => {
                     if (card.rich) setRichReady(false);
                     setEditing(false);
                   }}
                   onSave={async payload => {
-                    await store.editIoNote(card, payload.occlusion, payload.changedFields);
+                    await store.editIoNote(card, payload.occlusion, payload.changedFields, {
+                      tags: payload.tags,
+                      maskMedia: payload.maskMedia,
+                      maskSvg: payload.maskSvg,
+                      maskFieldName: payload.maskFieldName,
+                      extraMedia: payload.extraMedia,
+                    });
                     if (card.rich) setRichReady(false);
                     setEditing(false);
                   }}
@@ -439,13 +451,14 @@ function ReviewStage({
               card={card}
               isActive={isActive}
               readCardMedia={store.readCardMedia}
+              availableTags={store.allTags}
               saving={saving}
               onCancel={() => {
                 if (card.rich) setRichReady(false);
                 setEditing(false);
               }}
-              onSave={async (values, added, removedIds) => {
-                await store.editCard(card, values, added, removedIds);
+              onSave={async (values, added, removedIds, tags) => {
+                await store.editCard(card, values, added, removedIds, tags);
                 if (card.rich) setRichReady(false);
                 setEditing(false);
                 onNotify?.('تم حفظ التعديل');

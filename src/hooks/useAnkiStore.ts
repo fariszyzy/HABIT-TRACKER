@@ -103,6 +103,47 @@ const operationId = (): string => {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 };
 
+export function buildNoteConflictReplacement(
+  row: QueuedEvent,
+  collectionId: string | undefined,
+  useOffline: string[] | undefined,
+  useOfflineTags: boolean | undefined,
+  nextId: () => string,
+  createdAt: string,
+): NoteEditEvent | undefined {
+  const event = row.event;
+  if (event.kind !== 'note-edit' || (!useOffline && !useOfflineTags)) return undefined;
+  const note = row.conflict?.details?.note;
+  if (!note || !collectionId || event.collectionId !== collectionId) {
+    throw new Error('حدّث الملاحظة من الحاسوب أولاً.');
+  }
+  const selectedFieldNames = useOffline ?? [];
+  const fields = Object.fromEntries(
+    selectedFieldNames
+      .filter(name => note.fields[name] && name in event.fields)
+      .map(name => [name, event.fields[name]]),
+  );
+  const includeTags = useOfflineTags === true
+    ? event.tags !== undefined
+    : useOfflineTags === false
+      ? false
+      : event.tags !== undefined;
+  if (!Object.keys(fields).length && !includeTags) return undefined;
+  const { tags: _oldTags, baseTags: _oldBaseTags, ...eventWithoutTags } = event;
+  void _oldTags;
+  void _oldBaseTags;
+  return {
+    ...eventWithoutTags,
+    id: nextId(),
+    createdAt,
+    fields,
+    baseRevision: { note: note.mod },
+    baseFields: Object.fromEntries(Object.keys(fields).map(name => [name, note.fields[name].value])),
+    media_refs: event.media_refs.filter(ref => Object.values(fields).some(value => value.includes(ref.name))),
+    ...(includeTags ? { tags: [...(event.tags ?? [])], baseTags: [...(note.tags ?? [])] } : {}),
+  };
+}
+
 export function useAnkiStore() {
   const [db, setDb] = useState<AnkiDb>();
   const [config, setConfig] = useState(DEFAULT_ANKI_CONFIG);
@@ -1484,25 +1525,23 @@ export function useAnkiStore() {
     return update(local => local.recordEdit(event, old?.id ?? null, attachments));
   };
 
-  const resolveConflict = (row: QueuedEvent, useOffline?: string[]) => {
+  const resolveConflict = (row: QueuedEvent, useOffline?: string[], useOfflineTags?: boolean) => {
     if (dryRunModeRef.current) {
       notifyDryRunBlocked();
       return Promise.resolve();
     }
-    const event = row.event;
     let replacement: NoteEditEvent | undefined;
-    if (event.kind === 'note-edit' && useOffline) {
-      const note = row.conflict?.details?.note;
-      if (!note || !collectionId || event.collectionId !== collectionId) {
-        return Promise.reject(new Error('حدّث الملاحظة من الحاسوب أولاً.'));
-      }
-      const fields = Object.fromEntries(useOffline.filter(name => note.fields[name] && name in event.fields)
-        .map(name => [name, event.fields[name]]));
-      if (Object.keys(fields).length) {
-        replacement = { ...event, id: operationId(), createdAt: new Date().toISOString(), fields,
-          baseRevision: { note: note.mod }, baseFields: Object.fromEntries(Object.keys(fields).map(name => [name, note.fields[name].value])),
-          media_refs: event.media_refs.filter(ref => Object.values(fields).some(value => value.includes(ref.name))) };
-      }
+    try {
+      replacement = buildNoteConflictReplacement(
+        row,
+        collectionId,
+        useOffline,
+        useOfflineTags,
+        operationId,
+        new Date().toISOString(),
+      );
+    } catch (failure) {
+      return Promise.reject(failure);
     }
     if (previewMode) {
       return updatePreviewProfile(state => {

@@ -124,6 +124,7 @@ const horizonOptions: Record<ReviewHorizon, string> = {
 
 const conflictLabels: Record<string, string> = {
   overlapping_fields: 'تعديلان على الحقل نفسه',
+  overlapping_tags: 'تعارض في الوسوم بين الحاسوب والجهاز المحلي',
   intervening_review_or_schedule: 'تغيّر موعد البطاقة أو تمت مراجعتها على جهاز آخر',
   intervening_note_edit: 'تغيّر نص البطاقة على جهاز آخر',
   note_deleted: 'حُذفت الملاحظة على الحاسوب',
@@ -173,10 +174,39 @@ function ToggleSwitch({
   );
 }
 
+function renderConflictTags(tags: readonly string[], baseline: readonly string[]) {
+  if (tags.length === 0) {
+    return <span className="text-xs text-[var(--anki-text-muted)]">بدون وسوم</span>;
+  }
+  const baseKeys = new Set(baseline.map(tag => tag.toLowerCase()));
+  return (
+    <div className="flex flex-wrap gap-1.5" dir="ltr">
+      {tags.map(tag => {
+        const isAdded = !baseKeys.has(tag.toLowerCase());
+        return (
+          <span
+            key={tag}
+            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium break-all ${
+              isAdded
+                ? 'border-[var(--anki-amber-border)] bg-[var(--anki-amber-bg)] text-[var(--anki-text)]'
+                : 'border-[var(--anki-border)] bg-[var(--anki-surface-subtle)] text-[var(--anki-text-muted)]'
+            }`}
+          >
+            {isAdded ? `+ ${tag}` : tag}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
+
 export function ConflictResolver({ row, store, close }: { row: QueuedEvent; store: Store; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const fields = row.conflict?.details?.fields;
+  const tagConflict = row.conflict?.details?.tags;
+  const isTagConflict = row.conflict?.reason === 'overlapping_tags' || Boolean(tagConflict);
   const [chosen, setChosen] = useState<string[]>([]);
+  const [useLocalTags, setUseLocalTags] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -185,11 +215,11 @@ export function ConflictResolver({ row, store, close }: { row: QueuedEvent; stor
     return () => element?.close();
   }, []);
 
-  async function resolve(useOffline?: string[]) {
+  async function resolve(useOffline?: string[], useOfflineTags?: boolean) {
     setSaving(true);
     setError('');
     try {
-      await store.resolveConflict(row, useOffline);
+      await store.resolveConflict(row, useOffline, useOfflineTags);
       close();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'تعذّر حفظ الحل.');
@@ -198,11 +228,13 @@ export function ConflictResolver({ row, store, close }: { row: QueuedEvent; stor
     }
   }
 
-  const nonInterleaved = row.event.kind === 'note-edit' && fields
+  const nonInterleaved = row.event.kind === 'note-edit' && (fields || tagConflict)
     ? Object.keys(row.event.fields).filter(
-      name => !(name in fields) && row.event.kind === 'note-edit' && row.event.fields[name] !== row.event.baseFields?.[name],
+      name => !(fields && name in fields) && row.event.kind === 'note-edit' && row.event.fields[name] !== row.event.baseFields?.[name],
     )
     : [];
+  const hasInteractiveDiff = Boolean(fields || tagConflict);
+  const canApply = chosen.length > 0 || nonInterleaved.length > 0 || useLocalTags;
 
   return (
     <dialog
@@ -216,43 +248,79 @@ export function ConflictResolver({ row, store, close }: { row: QueuedEvent; stor
         <h3 id="anki-conflict-title" className="font-display text-lg font-bold">
           {conflictLabels[row.conflict?.reason ?? ''] ?? 'تغيير يحتاج إلى مراجعة'}
         </h3>
-        {fields ? Object.entries(fields).map(([name, values]) => (
-          <fieldset className="grid min-w-0 gap-2 rounded-xl border border-[var(--anki-border)] p-3" key={name}>
-            <legend className="px-1 font-semibold" dir="auto">{name}</legend>
-            <dl className="space-y-2 break-words text-sm">
-              <dt className="text-[var(--anki-text-muted)]">نسخة الحاسوب</dt>
-              <dd className="whitespace-pre-wrap rounded-lg bg-[var(--anki-surface)] border border-[var(--anki-border)] p-2 [overflow-wrap:anywhere]" dir="auto">
-                {values.pc}
-              </dd>
-              <dt className="text-[var(--anki-text-muted)]">التعديل المحلي</dt>
-              <dd className="whitespace-pre-wrap rounded-lg bg-[var(--anki-surface)] border border-[var(--anki-border)] p-2 [overflow-wrap:anywhere]" dir="auto">
-                {values.offline}
-              </dd>
-            </dl>
-            <label className="flex gap-2 text-sm items-center">
-              <input
-                type="checkbox"
-                disabled={saving}
-                checked={chosen.includes(name)}
-                onChange={event => setChosen(items => (
-                  event.target.checked ? [...items, name] : items.filter(item => item !== name)
-                ))}
-              />
-              اختيار التعديل المحلي لهذا الحقل
-            </label>
-          </fieldset>
-        )) : (
-          <p className="text-sm text-[var(--anki-text-muted)]">احتفظ بنسخة الحاسوب. يتوفر التغيير المحلي في ملف التصدير.</p>
+        {hasInteractiveDiff ? (
+          <>
+            {fields && Object.entries(fields).map(([name, values]) => (
+              <fieldset className="grid min-w-0 gap-2 rounded-xl border border-[var(--anki-border)] p-3" key={name}>
+                <legend className="px-1 font-semibold" dir="auto">{name}</legend>
+                <dl className="space-y-2 break-words text-sm">
+                  <dt className="text-[var(--anki-text-muted)]">نسخة الحاسوب</dt>
+                  <dd className="whitespace-pre-wrap rounded-lg bg-[var(--anki-surface)] border border-[var(--anki-border)] p-2 [overflow-wrap:anywhere]" dir="auto">
+                    {values.pc}
+                  </dd>
+                  <dt className="text-[var(--anki-text-muted)]">التعديل المحلي</dt>
+                  <dd className="whitespace-pre-wrap rounded-lg bg-[var(--anki-surface)] border border-[var(--anki-border)] p-2 [overflow-wrap:anywhere]" dir="auto">
+                    {values.offline}
+                  </dd>
+                </dl>
+                <label className="flex gap-2 text-sm items-center">
+                  <input
+                    type="checkbox"
+                    disabled={saving}
+                    checked={chosen.includes(name)}
+                    onChange={event => setChosen(items => (
+                      event.target.checked ? [...items, name] : items.filter(item => item !== name)
+                    ))}
+                  />
+                  اختيار التعديل المحلي لهذا الحقل
+                </label>
+              </fieldset>
+            ))}
+            {tagConflict && (
+              <fieldset
+                className="grid min-w-0 gap-2 rounded-xl border border-[var(--anki-border)] p-3"
+                data-testid="anki-conflict-tags-fieldset"
+              >
+                <legend className="px-1 font-semibold">الوسوم (Tags)</legend>
+                <dl className="space-y-2 break-words text-sm">
+                  <dt className="text-[var(--anki-text-muted)]">نسخة الحاسوب</dt>
+                  <dd className="rounded-lg bg-[var(--anki-surface)] border border-[var(--anki-border)] p-2">
+                    {renderConflictTags(tagConflict.pc, tagConflict.base)}
+                  </dd>
+                  <dt className="text-[var(--anki-text-muted)]">التعديل المحلي</dt>
+                  <dd className="rounded-lg bg-[var(--anki-surface)] border border-[var(--anki-border)] p-2">
+                    {renderConflictTags(tagConflict.offline, tagConflict.base)}
+                  </dd>
+                </dl>
+                <label className="flex gap-2 text-sm items-center">
+                  <input
+                    type="checkbox"
+                    disabled={saving}
+                    checked={useLocalTags}
+                    data-testid="anki-conflict-use-local-tags"
+                    onChange={event => setUseLocalTags(event.target.checked)}
+                  />
+                  اختيار الوسوم المحلية
+                </label>
+              </fieldset>
+            )}
+          </>
+        ) : (
+          <p className="text-sm text-[var(--anki-text-muted)]">
+            {isTagConflict
+              ? 'تعارض في الوسوم. احتفظ بنسخة الحاسوب أو راجع التغيير المحلي في ملف التصدير.'
+              : 'احتفظ بنسخة الحاسوب. يتوفر التغيير المحلي في ملف التصدير.'}
+          </p>
         )}
         {error && <p role="alert" className="text-sm text-[var(--anki-again)]">{error}</p>}
         <div className="flex flex-wrap gap-2">
-          {fields && (
+          {hasInteractiveDiff && (
             <button
               type="button"
               className="anki-v3-btn anki-v3-btn-primary"
-              disabled={saving || (!chosen.length && !nonInterleaved.length)}
+              disabled={saving || !canApply}
               data-testid="anki-conflict-apply"
-              onClick={() => void resolve([...chosen, ...nonInterleaved])}
+              onClick={() => void resolve([...chosen, ...nonInterleaved], tagConflict ? useLocalTags : undefined)}
             >
               حفظ الاختيارات للمزامنة
             </button>

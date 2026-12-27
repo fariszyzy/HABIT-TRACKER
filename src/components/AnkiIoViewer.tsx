@@ -2,7 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, Minus, Plus, RotateCcw } from 'lucide-react';
 import type { AmbossRecognizedPhrase, RichAnkiCard } from '../types/anki';
 import type { AmbossSelectionPayload, AnkiAmbossFrameConfig } from './AnkiRichCard';
-import { extractIoImageName, parseClosetIoOneByOne, parseNativeIo, parseSvgViewBox } from '../lib/ankiIo';
+import {
+  extractIoImageName,
+  parseClosetIoOneByOne,
+  parseLegacyIoSvgMasks,
+  parseNativeIo,
+  parseSvgViewBox,
+  type ParsedLegacyIoSvg,
+  type ParsedNativeIo,
+} from '../lib/ankiIo';
 import type { CardResourceItem } from './anki/AnkiResourceTabs';
 import { ankiResourceHasMedia, isResourceFieldHidden } from '../lib/ankiResourceFields';
 
@@ -46,6 +54,44 @@ export const isEditableTarget = (target: EventTarget | null) => {
   return tag === 'input' || tag === 'textarea' || tag === 'select' || (target as HTMLElement).isContentEditable;
 };
 
+const LEGACY_IO_RESOURCE_FIELDS: readonly [string, string][] = [
+  ['io-remarks', 'Remarks'],
+  ['io-sources', 'Sources'],
+  ['io-extra-1', 'Extra 1'],
+  ['io-extra-2', 'Extra 2'],
+  ['io-footer', 'Footer'],
+  ['io-comments', 'Comments'],
+  ['io-extra', 'Extra'],
+  ['io-personal', 'Personal Notes'],
+  ['io-missed', 'Missed Questions'],
+];
+
+export function resolveLegacyIoResources(
+  fields: Record<string, string>,
+  hiddenResourceFields?: readonly string[],
+): CardResourceItem[] {
+  return LEGACY_IO_RESOURCE_FIELDS
+    .filter(([, name]) => Boolean(fields[name]?.trim()) && !isResourceFieldHidden(name, hiddenResourceFields))
+    .map(([id, name]) => ({
+      id,
+      name,
+      hasMedia: ankiResourceHasMedia(fields[name] ?? ''),
+      html: '<div class="ht-resource-panel-content" dir="auto">' + fields[name] + '</div>',
+    }));
+}
+
+export function computeIoTargetIndices(
+  parsed: ParsedNativeIo | undefined,
+  ordinal: number,
+  isLegacyIo: boolean,
+): number[] {
+  if (!parsed) return [];
+  const exact = parsed.masks.flatMap((mask, index) => mask.ordinal === ordinal ? [index] : []);
+  if (exact.length > 0 || !isLegacyIo) return exact;
+  const fallback = parsed.masks.flatMap((mask, index) => mask.ordinal === 1 ? [index] : []);
+  return fallback.length > 0 ? fallback : parsed.masks.map((_, index) => index);
+}
+
 export function AnkiIoViewer({
   card, revealed, media, dark, onReady, onReveal, TextFrame, ResourceTabs, headerShownInTopBar, isActive = true,
   hiddenResourceFields, ambossFrameProps,
@@ -73,11 +119,20 @@ export function AnkiIoViewer({
     () => (isOneByOne ? parseClosetIoOneByOne(card.fields.I0) : []),
     [isOneByOne, card.fields.I0],
   );
+  const legacyQuestionMask = card.legacyIo?.questionMaskName;
+  const legacyOriginalMask = card.legacyIo?.originalMaskName;
+  const isLegacyIo = !isOneByOne && !nativeIo && Boolean(legacyQuestionMask || legacyOriginalMask);
+  const legacyMaskKey = isLegacyIo ? `${legacyQuestionMask ?? ''}|${legacyOriginalMask ?? ''}` : '';
 
   const [imgUrl, setImgUrl] = useState<string>();
   const [imgSize, setImgSize] = useState<{ width: number; height: number }>();
   const [svgFallback, setSvgFallback] = useState<{ width: number; height: number }>();
   const [imgFailed, setImgFailed] = useState(false);
+  const [legacyState, setLegacyState] = useState<{
+    key: string;
+    status: 'loading' | 'loaded' | 'failed';
+    parsed?: ParsedLegacyIoSvg;
+  }>({ key: '', status: 'loading' });
 
   const [hideMasks, setHideMasks] = useState(false);
   const [revealedSteps, setRevealedSteps] = useState<Set<number>>(() => new Set());
@@ -102,7 +157,39 @@ export function AnkiIoViewer({
     setPeekedInactive(new Set());
     setZoom(1);
     setPan({ x: 0, y: 0 });
-  }, [card.fields.Occlusion, card.fields.I0, card.ordinal, imageName]);
+  }, [card.fields.Occlusion, card.fields.I0, legacyQuestionMask, legacyOriginalMask, card.ordinal, imageName]);
+
+  useEffect(() => {
+    if (!isLegacyIo) return;
+    let canceled = false;
+    setLegacyState({ key: legacyMaskKey, status: 'loading' });
+    const candidates = [legacyQuestionMask, legacyOriginalMask]
+      .filter((name, idx, arr): name is string => Boolean(name) && arr.indexOf(name) === idx);
+    void (async () => {
+      for (const maskName of candidates) {
+        const blob = await media(maskName);
+        if (canceled) return;
+        if (!blob) continue;
+        const svgText = await blob.text();
+        if (canceled) return;
+        const parsed = parseLegacyIoSvgMasks(svgText);
+        if (parsed && parsed.masks.length > 0) {
+          setLegacyState({ key: legacyMaskKey, status: 'loaded', parsed });
+          return;
+        }
+      }
+      if (!canceled) {
+        setLegacyState({ key: legacyMaskKey, status: 'failed' });
+      }
+    })().catch(() => {
+      if (!canceled) {
+        setLegacyState({ key: legacyMaskKey, status: 'failed' });
+      }
+    });
+    return () => {
+      canceled = true;
+    };
+  }, [isLegacyIo, legacyMaskKey, legacyQuestionMask, legacyOriginalMask, media]);
 
   useEffect(() => {
     let canceled = false;
@@ -144,27 +231,42 @@ export function AnkiIoViewer({
     };
   }, [imageName, media, onReady]);
 
-  const targetIndices = useMemo(() => {
-    if (!nativeIo) return [];
-    return nativeIo.masks.flatMap((mask, index) => mask.ordinal === card.ordinal ? [index] : []);
-  }, [nativeIo, card.ordinal]);
+  const legacyParsed = isLegacyIo && legacyState.key === legacyMaskKey && legacyState.status === 'loaded'
+    ? legacyState.parsed
+    : undefined;
+  const legacyFailed = isLegacyIo && legacyState.key === legacyMaskKey && legacyState.status === 'failed';
+  const isLegacyLoading = isLegacyIo && !legacyParsed && !legacyFailed;
+  const legacyNativeIo = useMemo<ParsedNativeIo | undefined>(
+    () => (legacyParsed ? { masks: legacyParsed.masks, occludeInactive: true, source: 'field' } : undefined),
+    [legacyParsed],
+  );
+  const activeIo = isOneByOne ? undefined : (nativeIo ?? legacyNativeIo);
 
-  const masksValid = isOneByOne ? closetRects.length > 0 : Boolean(nativeIo && targetIndices.length > 0);
+  const targetIndices = useMemo(
+    () => computeIoTargetIndices(activeIo, card.ordinal, isLegacyIo),
+    [activeIo, card.ordinal, isLegacyIo],
+  );
+
+  const masksValid = isOneByOne
+    ? closetRects.length > 0
+    : isLegacyIo
+      ? Boolean(legacyParsed && legacyParsed.masks.length > 0 && targetIndices.length > 0)
+      : Boolean(nativeIo && targetIndices.length > 0);
   const resolvedDims = useMemo(() => {
     if (isOneByOne && svgFallback) return svgFallback;
     if (imgSize && imgSize.width > 0 && imgSize.height > 0) return imgSize;
-    return svgFallback;
-  }, [isOneByOne, svgFallback, imgSize]);
+    return svgFallback ?? (legacyParsed ? { width: legacyParsed.width, height: legacyParsed.height } : undefined);
+  }, [isOneByOne, svgFallback, imgSize, legacyParsed]);
 
   useEffect(() => {
-    if (imgFailed || !masksValid) {
+    if (imgFailed || isLegacyLoading || !masksValid) {
       onReady(false);
       return;
     }
     if (imgUrl && imgSize && imgSize.width > 0 && imgSize.height > 0) {
       onReady(true);
     }
-  }, [imgFailed, masksValid, imgUrl, imgSize, revealed, onReady]);
+  }, [imgFailed, isLegacyLoading, masksValid, imgUrl, imgSize, revealed, onReady]);
 
   const revealNextCloset = () => {
     setRevealedCloset(prev => {
@@ -307,6 +409,9 @@ export function AnkiIoViewer({
           html: '<div class="ht-resource-panel-content" dir="auto">' + value + '</div>',
         }));
     }
+    if (isLegacyIo) {
+      return resolveLegacyIoResources(card.fields, hiddenResourceFields);
+    }
     if (card.fields.Comments?.trim() && !isResourceFieldHidden('Comments', hiddenResourceFields)) {
       return [{
         id: 'io-comments',
@@ -316,7 +421,7 @@ export function AnkiIoViewer({
       }];
     }
     return [];
-  }, [revealed, isOneByOne, card.fields, hiddenResourceFields]);
+  }, [revealed, isOneByOne, isLegacyIo, card.fields, hiddenResourceFields]);
 
   const viewBox = isOneByOne
     ? `0 0 ${resolvedDims?.width ?? 1} ${resolvedDims?.height ?? 1}`
@@ -357,7 +462,7 @@ export function AnkiIoViewer({
 
   const hasSideContent = revealed && (Boolean(backExtraHtml) || (Boolean(ResourceTabs) && backResources.length > 0));
 
-  if (!masksValid) {
+  if (!masksValid && !isLegacyLoading) {
     return <p role="status">يحتاج قالب البطاقة إلى تطبيق أنكي لعرضه.</p>;
   }
 
@@ -366,6 +471,7 @@ export function AnkiIoViewer({
       className={hasSideContent ? 'eq-anki-io eq-anki-io-split' : 'eq-anki-io'}
       data-testid="anki-rich-card"
       data-anki-mode={card.mode}
+      data-io-source={isLegacyIo ? 'legacy-io-enhanced' : isOneByOne ? 'io-one-by-one' : 'native'}
     >
       {/* Primary Column (60% on reveal, centered full width on front) */}
       <div
@@ -566,9 +672,9 @@ export function AnkiIoViewer({
                           }}
                         />
                       );
-                    }) : nativeIo?.masks.map((mask, index) => {
-                      const active = mask.ordinal === card.ordinal;
-                      if (!active && !nativeIo.occludeInactive) return null;
+                    }) : activeIo?.masks.map((mask, index) => {
+                      const active = targetIndices.includes(index);
+                      if (!active && !activeIo.occludeInactive) return null;
                       const stepwise = revealed && card.oneByOne;
                       const activeOpen = active && revealed && (stepwise ? revealedSteps.has(index) : !reclosedNative.has(index));
                       const inactiveOpen = !active && revealed && peekedInactive.has(index);
