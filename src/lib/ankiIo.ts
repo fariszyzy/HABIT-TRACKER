@@ -1,4 +1,4 @@
-import { libraryMediaName } from './ankiMedia.ts';
+import { libraryMediaName, validateSvgMarkup } from './ankiMedia.ts';
 
 export type IoShapeType = 'rect' | 'ellipse' | 'polygon';
 
@@ -10,7 +10,7 @@ export interface IoMask {
   top: number;    // 0..1 (for ellipse: top-left of bounding box)
   width: number;  // 0..1 (for ellipse: 2 * rx)
   height: number; // 0..1 (for ellipse: 2 * ry)
-  points?: [number, number][]; // absolute 0..1 coordinates for read-only polygons
+  points?: [number, number][]; // absolute 0..1 coordinates for polygons
   angle?: number;
 }
 
@@ -25,6 +25,18 @@ export interface ClosetRect {
   ordinal: number; // 0-based from [[rect0::...]]
   x: number;
   y: number;
+  width: number;
+  height: number;
+}
+
+export interface LegacyIoMaskNames {
+  questionMaskName?: string;
+  answerMaskName?: string;
+  originalMaskName?: string;
+}
+
+export interface ParsedLegacyIoSvg {
+  masks: IoMask[];
   width: number;
   height: number;
 }
@@ -44,11 +56,17 @@ const parseUnit = (raw: string | undefined | null): number => {
 
 const formatCoord = (value: number): string => clamp01(value).toFixed(4);
 
+const formatClosetCoord = (value: number): string => {
+  const safe = Number.isFinite(value) ? Math.max(0, value) : 0;
+  const rounded = Math.round(safe * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+};
+
 function decodeAttrEntities(value: string): string {
   return value
     .replace(/&amp;/gi, '&')
     .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
+    .replace(/&#39;|&apos;/gi, "'")
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>');
 }
@@ -222,6 +240,7 @@ export function serializeNativeIo(masks: IoMask[], hideAllGuessOne: boolean): st
   const oi = hideAllGuessOne ? 1 : 0;
   return masks.flatMap(mask => {
     const ordinal = Math.max(1, Math.floor(mask.ordinal));
+    const anglePart = mask.angle && Number.isFinite(mask.angle) ? `:angle=${mask.angle}` : '';
     if (mask.shape === 'rect') {
       const left = clamp01(mask.left);
       const top = clamp01(mask.top);
@@ -233,7 +252,7 @@ export function serializeNativeIo(masks: IoMask[], hideAllGuessOne: boolean): st
       const safeWidth = Math.min(width, Math.max(0, 1 - roundedLeft));
       const safeHeight = Math.min(height, Math.max(0, 1 - roundedTop));
       if (safeWidth <= 0 || safeHeight <= 0) return [];
-      return [`{{c${ordinal}::image-occlusion:rect:left=${formatCoord(roundedLeft)}:top=${formatCoord(roundedTop)}:width=${formatCoord(safeWidth)}:height=${formatCoord(safeHeight)}:oi=${oi}}}`];
+      return [`{{c${ordinal}::image-occlusion:rect:left=${formatCoord(roundedLeft)}:top=${formatCoord(roundedTop)}:width=${formatCoord(safeWidth)}:height=${formatCoord(safeHeight)}${anglePart}:oi=${oi}}}`];
     }
     if (mask.shape === 'ellipse') {
       const left = clamp01(mask.left);
@@ -246,7 +265,20 @@ export function serializeNativeIo(masks: IoMask[], hideAllGuessOne: boolean): st
       const rx = Math.floor(Math.min(width / 2, (1 - roundedLeft) / 2) * 10000) / 10000;
       const ry = Math.floor(Math.min(height / 2, (1 - roundedTop) / 2) * 10000) / 10000;
       if (rx <= 0 || ry <= 0) return [];
-      return [`{{c${ordinal}::image-occlusion:ellipse:left=${formatCoord(roundedLeft)}:top=${formatCoord(roundedTop)}:rx=${formatCoord(rx)}:ry=${formatCoord(ry)}:oi=${oi}}}`];
+      return [`{{c${ordinal}::image-occlusion:ellipse:left=${formatCoord(roundedLeft)}:top=${formatCoord(roundedTop)}:rx=${formatCoord(rx)}:ry=${formatCoord(ry)}${anglePart}:oi=${oi}}}`];
+    }
+    if (mask.shape === 'polygon' && mask.points && mask.points.length >= 3 && mask.points.length <= 200) {
+      const clampedPts: [number, number][] = mask.points
+        .filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y))
+        .map(([x, y]) => [clamp01(x), clamp01(y)]);
+      if (clampedPts.length < 3) return [];
+      const area = clampedPts.reduce((sum, [x, y], index) => {
+        const [nx, ny] = clampedPts[(index + 1) % clampedPts.length];
+        return sum + x * ny - y * nx;
+      }, 0);
+      if (Math.abs(area) < 1e-8) return [];
+      const pts = clampedPts.map(([x, y]) => `${formatCoord(x)},${formatCoord(y)}`).join(' ');
+      return [`{{c${ordinal}::image-occlusion:poly:points=${pts}${anglePart}:oi=${oi}}}`];
     }
     return [];
   }).join('<br>');
@@ -279,12 +311,76 @@ export function parseClosetIoOneByOne(i0Field?: string): ClosetRect[] {
   return rects.sort((a, b) => a.ordinal - b.ordinal);
 }
 
+/**
+ * Serializes Closet `IO-one by one` rectangles back into Anki's `I0` field format.
+ */
+export function serializeIoOneByOne(rects: readonly ClosetRect[]): string {
+  return [...rects]
+    .filter(r =>
+      Number.isInteger(r.ordinal) && r.ordinal >= 0 &&
+      Number.isFinite(r.x) && Number.isFinite(r.y) &&
+      Number.isFinite(r.width) && Number.isFinite(r.height) &&
+      r.width > 0 && r.height > 0,
+    )
+    .sort((a, b) => a.ordinal - b.ordinal)
+    .map(r => `[[rect${r.ordinal}::${formatClosetCoord(r.x)},${formatClosetCoord(r.y)},${formatClosetCoord(r.width)},${formatClosetCoord(r.height)}]]`)
+    .join(' ');
+}
+
+export function closetRectsToIoMasks(rects: readonly ClosetRect[], imgWidth: number, imgHeight: number): IoMask[] {
+  const safeW = imgWidth > 0 ? imgWidth : 1;
+  const safeH = imgHeight > 0 ? imgHeight : 1;
+  return rects.map((r, idx) => {
+    const left = clamp01(r.x / safeW);
+    const top = clamp01(r.y / safeH);
+    const width = clamp01(Math.min(r.width / safeW, 1 - left));
+    const height = clamp01(Math.min(r.height / safeH, 1 - top));
+    return {
+      id: r.id || `closet-${r.ordinal}-${idx}`,
+      ordinal: Math.max(1, r.ordinal + 1),
+      shape: 'rect' as const,
+      left,
+      top,
+      width,
+      height,
+    };
+  });
+}
+
+export function ioMasksToClosetRects(masks: readonly IoMask[], imgWidth: number, imgHeight: number): ClosetRect[] {
+  const safeW = imgWidth > 0 ? imgWidth : 1;
+  const safeH = imgHeight > 0 ? imgHeight : 1;
+  return masks.flatMap((mask, idx) => {
+    const left = clamp01(mask.left);
+    const top = clamp01(mask.top);
+    const width = clamp01(Math.min(mask.width, 1 - left));
+    const height = clamp01(Math.min(mask.height, 1 - top));
+    if (width <= 0 || height <= 0) return [];
+    return [{
+      id: mask.id || `closet-mask-${idx}`,
+      ordinal: Math.max(0, Math.floor(mask.ordinal) - 1),
+      x: left * safeW,
+      y: top * safeH,
+      width: width * safeW,
+      height: height * safeH,
+    }];
+  });
+}
+
 export function extractIoImageName(imageField?: string): string | undefined {
   if (!imageField) return undefined;
   const imgMatch = /<img\b[^>]*\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(imageField);
   const raw = imgMatch?.[1] ?? imgMatch?.[2] ?? imgMatch?.[3];
   if (!raw) return undefined;
   return libraryMediaName(decodeAttrEntities(raw))?.name;
+}
+
+export function extractLegacyIoMaskNames(fields: Record<string, string>): LegacyIoMaskNames {
+  return {
+    questionMaskName: extractIoImageName(fields['Question Mask']),
+    answerMaskName: extractIoImageName(fields['Answer Mask']),
+    originalMaskName: extractIoImageName(fields['Original Mask']),
+  };
 }
 
 export function parseSvgViewBox(svgText: string): { width: number; height: number } | undefined {
@@ -308,4 +404,252 @@ export function parseSvgViewBox(svgText: string): { width: number; height: numbe
     }
   }
   return undefined;
+}
+
+function parseSvgNumberList(raw: string): number[] {
+  const nums = raw.match(/[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi) ?? [];
+  return nums.map(Number).filter(Number.isFinite);
+}
+
+function parseSvgPathToPoints(d: string): [number, number][] | undefined {
+  const cmdRe = /([a-zA-Z])([^a-zA-Z]*)/g;
+  const pts: [number, number][] = [];
+  let cx = 0;
+  let cy = 0;
+  let startX = 0;
+  let startY = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = cmdRe.exec(d)) !== null) {
+    const cmd = match[1];
+    const nums = parseSvgNumberList(match[2]);
+    switch (cmd) {
+      case 'M':
+        for (let i = 0; i + 1 < nums.length; i += 2) {
+          cx = nums[i];
+          cy = nums[i + 1];
+          if (i === 0) { startX = cx; startY = cy; }
+          pts.push([cx, cy]);
+        }
+        break;
+      case 'm':
+        for (let i = 0; i + 1 < nums.length; i += 2) {
+          cx += nums[i];
+          cy += nums[i + 1];
+          if (i === 0) { startX = cx; startY = cy; }
+          pts.push([cx, cy]);
+        }
+        break;
+      case 'L':
+        for (let i = 0; i + 1 < nums.length; i += 2) {
+          cx = nums[i];
+          cy = nums[i + 1];
+          pts.push([cx, cy]);
+        }
+        break;
+      case 'l':
+        for (let i = 0; i + 1 < nums.length; i += 2) {
+          cx += nums[i];
+          cy += nums[i + 1];
+          pts.push([cx, cy]);
+        }
+        break;
+      case 'H':
+        for (const x of nums) { cx = x; pts.push([cx, cy]); }
+        break;
+      case 'h':
+        for (const dx of nums) { cx += dx; pts.push([cx, cy]); }
+        break;
+      case 'V':
+        for (const y of nums) { cy = y; pts.push([cx, cy]); }
+        break;
+      case 'v':
+        for (const dy of nums) { cy += dy; pts.push([cx, cy]); }
+        break;
+      case 'Z':
+      case 'z':
+        cx = startX;
+        cy = startY;
+        break;
+      default:
+        // For curved commands (C, Q, S, T, A), extract coordinate pairs as bounding fallback
+        if (nums.length >= 2) {
+          for (let i = 0; i + 1 < nums.length; i += 2) {
+            if (cmd === cmd.toLowerCase()) {
+              cx += nums[i];
+              cy += nums[i + 1];
+            } else {
+              cx = nums[i];
+              cy = nums[i + 1];
+            }
+            pts.push([cx, cy]);
+          }
+        }
+        break;
+    }
+  }
+  return pts.length >= 3 ? pts : undefined;
+}
+
+/**
+ * Safely parses Legacy Image Occlusion Enhanced SVG masks into normalized `IoMask` shapes.
+ * Fails closed via `validateSvgMarkup` so malicious SVGs never enter the editor or model.
+ */
+export function parseLegacyIoSvgMasks(svgText: string, defaultOrdinal = 1): ParsedLegacyIoSvg | undefined {
+  if (!validateSvgMarkup(svgText).ok) return undefined;
+  const dims = parseSvgViewBox(svgText) ?? { width: 1000, height: 1000 };
+  const { width: viewW, height: viewH } = dims;
+  const masks: IoMask[] = [];
+
+  // Strip non-rendered definition subtrees so shapes inside <defs>/<clipPath>/<mask>/<pattern> aren't treated as masks.
+  const stripped = svgText
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(defs|clipPath|mask|pattern)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
+
+  const shapeRe = /<(rect|ellipse|circle|polygon|path)\b([^>]*)>/gi;
+  let match: RegExpExecArray | null;
+  let index = 0;
+
+  while ((match = shapeRe.exec(stripped)) !== null) {
+    if (masks.length >= MAX_IO_MASKS) break;
+    const tag = match[1].toLowerCase();
+    const attrs = parseAttributes(match[0]);
+    const isTransparentBg =
+      tag === 'rect' &&
+      (attrs.fill?.toLowerCase() === 'none' || attrs.fill?.toLowerCase() === 'transparent') &&
+      (!attrs.stroke || attrs.stroke.toLowerCase() === 'none');
+    if (isTransparentBg) continue;
+
+    const rawOrd = attrs['data-ordinal'];
+    const isQShape = /\bqshape\b/i.test(attrs.class ?? '');
+    const parsedOrd = rawOrd && /^\d+$/.test(rawOrd) ? Math.max(1, Number(rawOrd)) : undefined;
+    const ordinal = parsedOrd ?? (isQShape ? 1 : defaultOrdinal + index);
+    const id = attrs.id || `legacy-svg-${ordinal}-${index}`;
+
+    if (tag === 'rect') {
+      const x = Number(attrs.x ?? 0);
+      const y = Number(attrs.y ?? 0);
+      const w = Number(attrs.width ?? 0);
+      const h = Number(attrs.height ?? 0);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+        continue;
+      }
+      const left = clamp01(x / viewW);
+      const top = clamp01(y / viewH);
+      const width = clamp01(Math.min(w / viewW, 1 - left));
+      const height = clamp01(Math.min(h / viewH, 1 - top));
+      if (width <= 0 || height <= 0) continue;
+      // Ignore invisible full-canvas backing rects
+      if (left <= 0.001 && top <= 0.001 && width >= 0.999 && height >= 0.999 && attrs.opacity === '0') continue;
+      masks.push({ id, ordinal, shape: 'rect', left, top, width, height });
+      index++;
+    } else if (tag === 'ellipse') {
+      const cx = Number(attrs.cx ?? 0);
+      const cy = Number(attrs.cy ?? 0);
+      const rx = Number(attrs.rx ?? 0);
+      const ry = Number(attrs.ry ?? 0);
+      if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(rx) || !Number.isFinite(ry) || rx <= 0 || ry <= 0) {
+        continue;
+      }
+      const left = clamp01((cx - rx) / viewW);
+      const top = clamp01((cy - ry) / viewH);
+      const width = clamp01(Math.min((rx * 2) / viewW, 1 - left));
+      const height = clamp01(Math.min((ry * 2) / viewH, 1 - top));
+      if (width <= 0 || height <= 0) continue;
+      masks.push({ id, ordinal, shape: 'ellipse', left, top, width, height });
+      index++;
+    } else if (tag === 'circle') {
+      const cx = Number(attrs.cx ?? 0);
+      const cy = Number(attrs.cy ?? 0);
+      const r = Number(attrs.r ?? 0);
+      if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) continue;
+      const left = clamp01((cx - r) / viewW);
+      const top = clamp01((cy - r) / viewH);
+      const width = clamp01(Math.min((r * 2) / viewW, 1 - left));
+      const height = clamp01(Math.min((r * 2) / viewH, 1 - top));
+      if (width <= 0 || height <= 0) continue;
+      masks.push({ id, ordinal, shape: 'ellipse', left, top, width, height });
+      index++;
+    } else if (tag === 'polygon') {
+      const nums = parseSvgNumberList(attrs.points ?? '');
+      if (nums.length < 6 || nums.length > 400) continue;
+      const pts: [number, number][] = [];
+      for (let i = 0; i + 1 < nums.length; i += 2) {
+        pts.push([clamp01(nums[i] / viewW), clamp01(nums[i + 1] / viewH)]);
+      }
+      const left = Math.min(...pts.map(([x]) => x));
+      const top = Math.min(...pts.map(([, y]) => y));
+      const right = Math.max(...pts.map(([x]) => x));
+      const bottom = Math.max(...pts.map(([, y]) => y));
+      if (right - left <= 0 || bottom - top <= 0) continue;
+      masks.push({ id, ordinal, shape: 'polygon', left, top, width: right - left, height: bottom - top, points: pts });
+      index++;
+    } else if (tag === 'path' && attrs.d) {
+      const rawPts = parseSvgPathToPoints(attrs.d);
+      if (!rawPts || rawPts.length < 3) continue;
+      const pts: [number, number][] = rawPts
+        .slice(0, 200)
+        .map(([x, y]) => [clamp01(x / viewW), clamp01(y / viewH)]);
+      const left = Math.min(...pts.map(([x]) => x));
+      const top = Math.min(...pts.map(([, y]) => y));
+      const right = Math.max(...pts.map(([x]) => x));
+      const bottom = Math.max(...pts.map(([, y]) => y));
+      if (right - left <= 0 || bottom - top <= 0) continue;
+      masks.push({ id, ordinal, shape: 'polygon', left, top, width: right - left, height: bottom - top, points: pts });
+      index++;
+    }
+  }
+
+  return masks.length > 0 ? { masks, width: viewW, height: viewH } : undefined;
+}
+
+const fmtSvgNum = (n: number): string => (Math.round(n * 100) / 100).toString();
+
+/**
+ * Serializes `IoMask` shapes back into a strictly safe Legacy IO Enhanced SVG mask document.
+ */
+export function serializeLegacyIoSvgMasks(
+  masks: readonly IoMask[],
+  width: number,
+  height: number,
+  options: { activeOrdinal?: number; mode?: 'question' | 'answer' | 'original' } = {},
+): string {
+  const safeW = Number.isFinite(width) && width > 0 ? Math.round(width) : 1000;
+  const safeH = Number.isFinite(height) && height > 0 ? Math.round(height) : 1000;
+  const mode = options.mode ?? 'question';
+  const activeOrdinal = options.activeOrdinal ?? 1;
+
+  const elements = masks.flatMap((mask, idx) => {
+    const ord = Math.max(1, Math.floor(mask.ordinal));
+    const isActive = mode === 'question' && ord === activeOrdinal;
+    if (mode === 'answer' && ord === activeOrdinal) return [];
+    const fill = isActive ? '#ff7e7e' : '#ffeba2';
+    const cls = isActive ? 'qshape' : 'shape';
+    const safeId = `mask-${ord}-${idx}`;
+    const common = `id="${safeId}" class="${cls}" data-ordinal="${ord}" fill="${fill}" stroke="#2d2d2d" stroke-width="2"`;
+
+    if (mask.shape === 'ellipse') {
+      const cx = (clamp01(mask.left) + clamp01(mask.width) / 2) * safeW;
+      const cy = (clamp01(mask.top) + clamp01(mask.height) / 2) * safeH;
+      const rx = (clamp01(mask.width) / 2) * safeW;
+      const ry = (clamp01(mask.height) / 2) * safeH;
+      if (rx <= 0 || ry <= 0) return [];
+      return [`<ellipse ${common} cx="${fmtSvgNum(cx)}" cy="${fmtSvgNum(cy)}" rx="${fmtSvgNum(rx)}" ry="${fmtSvgNum(ry)}"/>`];
+    }
+    if (mask.shape === 'polygon' && mask.points && mask.points.length >= 3) {
+      const pts = mask.points
+        .slice(0, 200)
+        .map(([x, y]) => `${fmtSvgNum(clamp01(x) * safeW)},${fmtSvgNum(clamp01(y) * safeH)}`)
+        .join(' ');
+      return [`<polygon ${common} points="${pts}"/>`];
+    }
+    const x = clamp01(mask.left) * safeW;
+    const y = clamp01(mask.top) * safeH;
+    const w = clamp01(Math.min(mask.width, 1 - clamp01(mask.left))) * safeW;
+    const h = clamp01(Math.min(mask.height, 1 - clamp01(mask.top))) * safeH;
+    if (w <= 0 || h <= 0) return [];
+    return [`<rect ${common} x="${fmtSvgNum(x)}" y="${fmtSvgNum(y)}" width="${fmtSvgNum(w)}" height="${fmtSvgNum(h)}"/>`];
+  });
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${safeW}" height="${safeH}" viewBox="0 0 ${safeW} ${safeH}">${elements.join('')}</svg>`;
 }

@@ -161,10 +161,16 @@ export interface AnkiReviewCard {
   rich?: RichAnkiCard;
   editFields?: AnkiEditField[];
   ioEdit?: {
+    kind?: 'native' | 'io-one-by-one' | 'legacy-io-enhanced';
     imageName: string;
     occlusion: string;
     fields: Record<string, string>;
     modelFields: string[];
+    maskFieldName?: string;
+    questionMaskName?: string;
+    answerMaskName?: string;
+    originalMaskName?: string;
+    tags?: string[];
   };
   baseRevision: { card: number; note: number; last_review?: number | null };
   previousReviewId: string | null;
@@ -184,6 +190,11 @@ export interface RichAnkiCard {
   choices?: string[];
   correctIndex?: number;
   pairs?: [string, string][];
+  legacyIo?: {
+    questionMaskName?: string;
+    answerMaskName?: string;
+    originalMaskName?: string;
+  };
 }
 
 export interface AnkiSyncSnapshot {
@@ -280,7 +291,11 @@ export type PendingEvent = ReviewEvent | NoteEditEvent | NoteCreateEvent | CardS
 
 export interface SyncConflict {
   reason: string;
-  details?: { note?: PcNote; fields?: Record<string, { base: string; pc: string; offline: string }> };
+  details?: {
+    note?: PcNote;
+    fields?: Record<string, { base: string; pc: string; offline: string }>;
+    tags?: { base: string[]; pc: string[]; offline: string[] };
+  };
 }
 
 export interface SyncReceipt {
