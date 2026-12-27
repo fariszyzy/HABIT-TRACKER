@@ -48,6 +48,7 @@ declare global {
   interface Window {
     eqaaNative?: {
       getDriveAccessToken?: () => Promise<NativeDriveTokenReply | null | undefined>;
+      setFocusMode?: (enabled: boolean) => void;
     };
   }
 }

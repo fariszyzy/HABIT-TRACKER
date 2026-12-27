@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, CloudUpload, Eraser, Minimize2, Plus } from 'lucide-react';
+import { AlertCircle, Eraser, Minimize2, Plus } from 'lucide-react';
 import { AppView, TopBar } from './components/TopBar';
 import { StatusBanner } from './components/ui/StatusBanner';
 import { createDayJournalDrafts, type DayJournalSource } from './components/DayJournalEditor';
@@ -26,20 +26,11 @@ import { useThemeMode } from './hooks/useThemeMode';
 import { computeLectureAnkiMap } from './lib/ankiCloze';
 import { Habit, HabitFormInput } from './types/habit';
 import { SMLE_LINKED_HABIT_ID } from './types/smle';
-import { formatLocalHabitsCount } from './utils/arabicGrammar';
 import { buildSmlePreviewQueue } from './utils/habitPresentation';
 import { useVisualViewport } from './hooks/useVisualViewport';
 
 const AnkiView = lazy(() => import('./components/AnkiView').then(module => ({ default: module.AnkiView })));
 const SMLE_HABIT_INIT_KEY = 'iqa_smle_habit_init_v1';
-
-declare global {
-  interface Window {
-    eqaaNative?: {
-      setFocusMode?: (enabled: boolean) => void;
-    };
-  }
-}
 
 function detectIPadOS(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -442,29 +433,6 @@ export default function App() {
               <AlertCircle className="eq-banner-icon w-4 h-4 shrink-0" aria-hidden="true" />
               <span>{store.syncError}</span>
             </div>
-          </StatusBanner>
-        )}
-
-        {/* Helpful Non-Blocking Merge Bar if User Signed in to Google with Unsynced Local Habits */}
-        {!focusMode && store.user && store.cloudLoaded && store.unsyncedLocalCount > 0 && !(activeView === 'settings' && settingsCategory === 'habits') && (
-          <StatusBanner className="mt-5" actions={
-            <button
-              type="button"
-              disabled={store.isMigrating}
-              onClick={() => void store.mergeLocalIntoCloud()}
-              className="eq-banner-action"
-            >
-              <CloudUpload className="w-3.5 h-3.5" />
-              <span>{store.isMigrating ? 'جاري الدمج...' : 'دمج العادات المحلية الآن'}</span>
-            </button>
-          }>
-            <p>
-              لديك{' '}
-              <strong>
-                {formatLocalHabitsCount(store.unsyncedLocalCount)}
-              </strong>{' '}
-              على هذا الجهاز لم تُدمج بعد مع حسابك السحابي.
-            </p>
           </StatusBanner>
         )}
 

@@ -162,10 +162,16 @@ export class AnkiDb {
   }
 
   async connection() {
-    return this.run(['settings'], 'readonly', async tx => ({
-      ...DEFAULT_ANKI_CONFIG,
-      ...(await this.get<Partial<AnkiBridgeConfig>>(tx, 'settings', 'connection') ?? {}),
-    }));
+    return this.run(['settings'], 'readonly', async tx => {
+      const saved = await this.get<Partial<AnkiBridgeConfig>>(tx, 'settings', 'connection') ?? {};
+      return {
+        ...DEFAULT_ANKI_CONFIG,
+        ...saved,
+        hiddenResourceFields: Array.isArray(saved.hiddenResourceFields)
+          ? saved.hiddenResourceFields
+          : [],
+      };
+    });
   }
 
   async updateConnection(changes: Partial<AnkiBridgeConfig>) {

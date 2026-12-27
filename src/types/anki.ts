@@ -52,6 +52,7 @@ export interface AnkiBridgeConfig {
   dailyCardGoal: number;
   rememberBridgeToken: boolean;
   showRatingIntervals: boolean;
+  hiddenResourceFields?: string[];
 }
 
 export const DEFAULT_ANKI_CONFIG: AnkiBridgeConfig = {
@@ -60,6 +61,7 @@ export const DEFAULT_ANKI_CONFIG: AnkiBridgeConfig = {
   dailyCardGoal: 100,
   rememberBridgeToken: true,
   showRatingIntervals: true,
+  hiddenResourceFields: [],
 };
 
 export interface PcDeck {
@@ -250,6 +252,8 @@ export interface NoteEditEvent extends EventBase {
   baseRevision: { note: number };
   fields: Record<string, string>;
   baseFields?: Record<string, string>;
+  tags?: string[];
+  baseTags?: string[];
 }
 
 export interface NoteCreateEvent extends EventBase {
@@ -259,6 +263,8 @@ export interface NoteCreateEvent extends EventBase {
   modelId: number;
   fields: Record<string, string>;
   temporaryCards: Record<string, string>;
+  tags?: string[];
+  baseTags?: string[];
 }
 
 export interface CardSuspendEvent extends EventBase {

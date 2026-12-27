@@ -6,6 +6,7 @@ import { DEFAULT_PROFILE_SETTINGS, type ProfileSettings } from '../lib/ankiDb';
 import { formatLastSyncedArabic } from '../lib/ankiCloze';
 import { buildDeckTree } from '../lib/ankiDeckTree';
 import type { QueuedEvent, ReviewHorizon } from '../types/anki';
+import { useGoogleDriveAuth } from '../lib/googleDriveAuth';
 import { AnkiDeckPicker } from './AnkiDeckPicker';
 
 export type AnkiSettingsSection = 'pc' | 'drive' | 'prefs' | 'dev' | 'all';
@@ -387,6 +388,7 @@ export function AnkiSettingsView({
     };
   }, []);
 
+  const driveAuth = useGoogleDriveAuth();
   const syncing = store.snapshot.status === 'syncing';
   const url = editedUrl ?? store.config.url;
   const listing = store.listing;
@@ -892,6 +894,18 @@ export function AnkiSettingsView({
                       ? `آخر دمج تلقائي: ${formatLastSyncedArabic(poller.lastSuccessAt)}`
                       : 'نسخ التغييرات المحلية احتياطياً لتُدمج لاحقاً مع أنكي على الحاسوب.'}
                   </p>
+                  <p className="mt-1 text-xs text-[var(--anki-text-muted)]" data-testid="anki-drive-unified-note">
+                    يستخدم نفس حساب Google Drive الموحّد عبر إيقاع (العادات، SMLE، وأنكي).
+                  </p>
+                  {(driveAuth.userEmail || driveAuth.userDisplayName) && (
+                    <p className="mt-1 text-xs font-medium text-[var(--anki-text)]" data-testid="anki-drive-account-label">
+                      <span>الحساب المرتبط: </span>
+                      <span dir="auto">{driveAuth.userDisplayName || driveAuth.userEmail}</span>
+                      {driveAuth.userEmail && driveAuth.userDisplayName && (
+                        <span dir="ltr" className="text-[var(--anki-text-muted)]"> ({driveAuth.userEmail})</span>
+                      )}
+                    </p>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span
@@ -985,9 +999,11 @@ export function AnkiSettingsView({
                           ? 'جارٍ تجهيز Drive…'
                           : store.driveConnecting
                             ? 'جارٍ الاتصال بـ Drive…'
-                            : store.driveError && !store.driveReady
-                              ? 'إعادة تحميل تسجيل الدخول'
-                              : 'ربط Google Drive'}
+                            : driveAuth.status === 'needs_reconnect'
+                              ? 'تحديث الاتصال'
+                              : store.driveError && !store.driveReady
+                                ? 'إعادة تحميل تسجيل الدخول'
+                                : 'ربط Google Drive'}
                     </button>
                   )}
                   {listing?.syncWriteEnabled && poller && (
