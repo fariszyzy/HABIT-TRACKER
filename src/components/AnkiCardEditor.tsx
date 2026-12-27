@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
-import { ChevronDown, ImagePlus, Trash2, Upload, ZoomIn } from 'lucide-react';
+import { ChevronDown, ImagePlus, Info, Trash2, Upload, ZoomIn } from 'lucide-react';
 import type { AnkiEditField, AnkiReviewCard, LocalMedia } from '../types/anki';
 import {
   fieldTextToEditorValue,
+  getRemovedClozeOrdinals,
   isImageFieldName,
   splitFieldHtml,
   type ExistingFieldImage,
@@ -10,7 +11,8 @@ import {
 } from '../lib/ankiFieldHtml';
 import { prepareAttachmentWithMeta } from '../lib/ankiMedia';
 import { AnkiImageLightbox, type LightboxImage } from './AnkiImageLightbox';
-import { AutoGrowTextarea } from './AutoGrowTextarea';
+import { AnkiRichTextEditor } from './AnkiRichTextEditor';
+import { AnkiTagInput } from './AnkiTagInput';
 
 export interface NewAttachmentEntry {
   media: LocalMedia;
@@ -51,10 +53,13 @@ export interface AnkiCardEditorProps {
     values: Record<string, string>,
     added: Record<string, LocalMedia[]>,
     removed: Record<string, string[]>,
+    tags?: string[],
   ) => Promise<void>;
   onCancel: () => void;
   saving?: boolean;
   isActive?: boolean;
+  initialTags?: string[];
+  availableTags?: readonly string[];
 }
 
 /**
@@ -85,6 +90,8 @@ export function AnkiCardEditor({
   onCancel,
   saving: externalSaving = false,
   isActive = true,
+  initialTags,
+  availableTags,
 }: AnkiCardEditorProps) {
   const editFields = card.editFields ?? [];
 
@@ -96,15 +103,17 @@ export function AnkiCardEditor({
     return map;
   }, [editFields]);
 
-  const [draft, setDraft] = useState<Record<string, string>>(() => {
+  const initialDraftMap = useMemo(() => {
     const initial: Record<string, string> = {};
     for (const field of editFields) {
       const parts = splitFieldHtml(field.value);
       initial[field.name] = fieldTextToEditorValue(parts);
     }
     return initial;
-  });
+  }, [editFields]);
 
+  const [draft, setDraft] = useState<Record<string, string>>(() => ({ ...initialDraftMap }));
+  const [tags, setTags] = useState<string[]>(() => [...(initialTags ?? card.tags ?? [])]);
   const [removedExisting, setRemovedExisting] = useState<Record<string, string[]>>({});
   const [newAttachments, setNewAttachments] = useState<Record<string, NewAttachmentEntry[]>>({});
   const [expandedTextFields, setExpandedTextFields] = useState<Record<string, boolean>>({});
@@ -130,6 +139,18 @@ export function AnkiCardEditor({
   const isBusy = externalSaving || localSaving || busyField !== null;
   const isBusyRef = useRef(isBusy);
   isBusyRef.current = isBusy;
+
+  const removedClozeOrdinals = useMemo(() => {
+    const removed = new Set<number>();
+    for (const field of editFields) {
+      const orig = initialDraftMap[field.name] ?? '';
+      const next = draft[field.name] ?? '';
+      for (const ord of getRemovedClozeOrdinals(orig, next)) {
+        removed.add(ord);
+      }
+    }
+    return [...removed].sort((a, b) => a - b);
+  }, [editFields, initialDraftMap, draft]);
 
   // Capture-phase Escape handling with explicit lightboxOpen & open-overlay guards so Escape closes
   // ONLY the top overlay (lightbox, AMBOSS popover, FloatingPopover, or another dialog) before the editor.
@@ -243,6 +264,40 @@ export function AnkiCardEditor({
     [editFields],
   );
 
+  const registerMediaEntry = useCallback((
+    fieldName: string,
+    media: LocalMedia,
+    meta?: { width?: number; height?: number; originalName?: string },
+  ) => {
+    const previewUrl = media.mime.startsWith('image/') && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+      ? URL.createObjectURL(media.blob)
+      : '';
+    if (previewUrl) createdUrlsRef.current.add(previewUrl);
+    const entry: NewAttachmentEntry = {
+      media,
+      previewUrl,
+      width: meta?.width,
+      height: meta?.height,
+      originalName: meta?.originalName,
+    };
+    setNewAttachments(current => {
+      const existing = current[fieldName] ?? [];
+      const merged = [...existing];
+      const dupIndex = merged.findIndex(item => item.media.id === entry.media.id);
+      if (dupIndex >= 0) {
+        const oldUrl = merged[dupIndex].previewUrl;
+        if (oldUrl && createdUrlsRef.current.has(oldUrl)) {
+          URL.revokeObjectURL(oldUrl);
+          createdUrlsRef.current.delete(oldUrl);
+        }
+        merged[dupIndex] = entry;
+      } else {
+        merged.push(entry);
+      }
+      return { ...current, [fieldName]: merged };
+    });
+  }, []);
+
   const attachFilesToField = useCallback(async (fieldName: string, files: File[]) => {
     const imageFiles = files.filter(file => !file.type || file.type.startsWith('image/'));
     if (imageFiles.length === 0) {
@@ -255,44 +310,21 @@ export function AnkiCardEditor({
     setLocalError('');
 
     try {
-      const preparedEntries: NewAttachmentEntry[] = [];
       for (const file of imageFiles) {
         const prepared = await prepareAttachmentWithMeta(file, true);
-        const previewUrl = URL.createObjectURL(prepared.media.blob);
-        createdUrlsRef.current.add(previewUrl);
-        preparedEntries.push({
-          media: prepared.media,
-          previewUrl,
+        registerMediaEntry(fieldName, prepared.media, {
           width: prepared.width,
           height: prepared.height,
           originalName: prepared.originalName,
         });
       }
-      setNewAttachments(current => {
-        const existing = current[fieldName] ?? [];
-        const merged = [...existing];
-        for (const entry of preparedEntries) {
-          const dupIndex = merged.findIndex(item => item.media.id === entry.media.id);
-          if (dupIndex >= 0) {
-            const oldUrl = merged[dupIndex].previewUrl;
-            if (createdUrlsRef.current.has(oldUrl)) {
-              URL.revokeObjectURL(oldUrl);
-              createdUrlsRef.current.delete(oldUrl);
-            }
-            merged[dupIndex] = entry;
-          } else {
-            merged.push(entry);
-          }
-        }
-        return { ...current, [fieldName]: merged };
-      });
     } catch (failure) {
       setLocalError(failure instanceof Error ? failure.message : 'تعذّر إرفاق الصورة.');
     } finally {
       inFlightRef.current = false;
       setBusyField(null);
     }
-  }, []);
+  }, [registerMediaEntry]);
 
   const removeExistingImage = (fieldName: string, img: ExistingFieldImage) => {
     setRemovedExisting(current => ({
@@ -302,7 +334,7 @@ export function AnkiCardEditor({
   };
 
   const removeNewAttachment = (fieldName: string, entry: NewAttachmentEntry) => {
-    if (createdUrlsRef.current.has(entry.previewUrl)) {
+    if (entry.previewUrl && createdUrlsRef.current.has(entry.previewUrl)) {
       URL.revokeObjectURL(entry.previewUrl);
       createdUrlsRef.current.delete(entry.previewUrl);
     }
@@ -310,9 +342,21 @@ export function AnkiCardEditor({
       ...current,
       [fieldName]: (current[fieldName] ?? []).filter(item => item.media.id !== entry.media.id),
     }));
+    // Also remove inline references if this attachment was inserted inside the rich editor.
+    setDraft(current => {
+      const val = current[fieldName] ?? '';
+      if (!val.includes(entry.media.name)) return current;
+      const escaped = entry.media.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const cleaned = val
+        .replace(new RegExp(`<img\\b[^>]*\\bsrc\\s*=\\s*["']${escaped}["'][^>]*>`, 'gi'), '')
+        .replace(new RegExp(`\\[sound:${escaped}\\]`, 'gi'), '');
+      return { ...current, [fieldName]: cleaned };
+    });
   };
 
   const handlePasteInField = (fieldName: string, event: ClipboardEvent<HTMLElement>) => {
+    // Rich text editor handles its own paste when focused inside contentEditable.
+    if ((event.target as HTMLElement | null)?.isContentEditable) return;
     const items = event.clipboardData?.items;
     if (!items) return;
     const pastedImages: File[] = [];
@@ -348,7 +392,7 @@ export function AnkiCardEditor({
       for (const [name, list] of Object.entries(newAttachments)) {
         if (list.length > 0) addedByField[name] = list.map(entry => entry.media);
       }
-      await onSave(draft, addedByField, removedExisting);
+      await onSave(draft, addedByField, removedExisting, tags);
     } catch (failure) {
       setLocalError(failure instanceof Error ? failure.message : 'تعذّر حفظ التعديل.');
     } finally {
@@ -361,12 +405,12 @@ export function AnkiCardEditor({
     const parts = parsedByField.get(field.name) ?? splitFieldHtml(field.value);
     const removedIds = new Set(removedExisting[field.name] ?? []);
     const visibleExisting = parts.images.filter(img => !removedIds.has(img.id));
-    const visibleNew = newAttachments[field.name] ?? [];
+    const visibleNew = (newAttachments[field.name] ?? []).filter(entry => entry.media.mime.startsWith('image/'));
     const totalImages = visibleExisting.length + visibleNew.length;
     const isPureImageField =
       Boolean(field.isImageField || isImageFieldName(field.name)) ||
       (!parts.hasNonImageContent && visibleExisting.length > 0 && !(draft[field.name] ?? '').trim());
-    const showTextarea = !isPureImageField || Boolean(expandedTextFields[field.name]) || Boolean((draft[field.name] ?? '').trim());
+    const showEditor = !isPureImageField || Boolean(expandedTextFields[field.name]) || Boolean((draft[field.name] ?? '').trim());
     const isDragOver = dragField === field.name;
 
     return (
@@ -411,7 +455,7 @@ export function AnkiCardEditor({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <label
-              htmlFor={showTextarea ? `anki-edit-input-${field.name}` : undefined}
+              htmlFor={showEditor ? `anki-edit-input-${field.name}` : undefined}
               dir="auto"
               className="text-xs sm:text-sm font-bold text-[var(--anki-text)] truncate"
             >
@@ -425,7 +469,7 @@ export function AnkiCardEditor({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {isPureImageField && !showTextarea && (
+            {isPureImageField && !showEditor && (
               <button
                 type="button"
                 disabled={isBusy}
@@ -452,20 +496,21 @@ export function AnkiCardEditor({
           </div>
         </div>
 
-        {/* Editable Text Area (skipped by default for pure image fields) */}
-        {showTextarea && (
-          <AutoGrowTextarea
+        {/* Rich Text / HTML Source Editor (skipped by default for pure image fields) */}
+        {showEditor && (
+          <AnkiRichTextEditor
             id={`anki-edit-input-${field.name}`}
-            data-testid={`anki-edit-textarea-${field.name}`}
-            dir="auto"
+            testId={`anki-edit-textarea-${field.name}`}
             rows={field.name === 'Text' || field.name === 'Extra' || field.name === 'Back Extra' || field.name === 'Lecture Notes' ? 4 : 3}
-            minHeight={76}
-            maxHeight={380}
+            minHeight={84}
             value={draft[field.name] ?? ''}
             disabled={isBusy}
-            placeholder={field.hasRichHtml ? 'محتوى الحقل (يدعم تنسيق HTML و{{c1::...}} و[sound:...])' : 'اكتب نص الحقل أو الصق صورة بـ Ctrl+V…'}
-            onChange={event => setDraft(current => ({ ...current, [field.name]: event.target.value }))}
-            className="anki-v3-input !min-h-[76px] text-sm leading-relaxed"
+            readCardMedia={readCardMedia}
+            onAddMedia={(media, meta) => registerMediaEntry(field.name, media, meta)}
+            onError={setLocalError}
+            showClozeTools={card.kind === 'cloze' || field.name === 'Text' || /\{\{c\d+::/i.test(draft[field.name] ?? '')}
+            placeholder={field.hasRichHtml ? 'محتوى الحقل (يدعم تنسيق HTML و{{c1::...}} و[sound:...])' : 'اكتب نص الحقل أو استخدم شريط التنسيق…'}
+            onChange={nextHtml => setDraft(current => ({ ...current, [field.name]: nextHtml }))}
           />
         )}
 
@@ -616,6 +661,19 @@ export function AnkiCardEditor({
           </p>
         </div>
 
+        {removedClozeOrdinals.length > 0 && (
+          <div
+            role="status"
+            data-testid="anki-cloze-removal-banner"
+            className="flex items-start gap-2 rounded-xl border border-[var(--anki-amber-border)] bg-[var(--anki-amber-bg)] px-3 py-2 text-xs text-[var(--anki-text)]"
+          >
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-[var(--anki-amber)]" aria-hidden="true" />
+            <p className="leading-relaxed">
+              تمت إزالة رقم الحذف ({removedClozeOrdinals.map(n => `c${n}`).join('، ')}). سيقوم Anki Desktop بتنظيف البطاقة الفارغة تلقائياً عند المزامنة.
+            </p>
+          </div>
+        )}
+
         {localError && (
           <p
             role="alert"
@@ -653,6 +711,14 @@ export function AnkiCardEditor({
               )}
             </div>
           )}
+
+          <AnkiTagInput
+            tags={tags}
+            onChange={setTags}
+            availableTags={availableTags}
+            disabled={isBusy}
+            testIdPrefix="anki-edit-tags"
+          />
         </div>
 
         <div className="flex flex-wrap items-center gap-2 pt-1">

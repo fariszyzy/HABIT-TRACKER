@@ -10,11 +10,14 @@ import { inferSpecialtyFromDeck, validateAnkiBridgeUrl } from '../lib/ankiCloze'
 import { downloadAnkiSnapshot, triggerBridgeDriveIngest, type BridgeDecks } from '../lib/ankiConnect';
 import { DEFAULT_PROFILE_SETTINGS, openAnkiDb, type AnkiDb, type CollectionMeta, type LocalAnkiProfile, type ProfileSettings } from '../lib/ankiDb';
 import {
+  areTagSetsEqual,
   BLOB_SRC_RE,
   composeFieldHtml,
   editorValueToFieldText,
   fieldTextToEditorValue,
   isSafeComposedFieldEdit,
+  normalizeAnkiTags,
+  sanitizeAnkiFieldHtml,
   splitFieldHtml,
 } from '../lib/ankiFieldHtml';
 import { AnkiDrive, backupPending, DriveError } from '../lib/ankiDrive';
@@ -32,7 +35,7 @@ import {
   useGoogleDriveAuth,
 } from '../lib/googleDriveAuth';
 import { downloadExport, emergencyExport } from '../lib/ankiExport';
-import { cacheSnapshotMedia, mediaRef, ownMediaName } from '../lib/ankiMedia';
+import { cacheSnapshotMedia, mediaRef, ownMediaName, prepareSvgAttachment } from '../lib/ankiMedia';
 import { synchronize } from '../lib/ankiSync';
 import { maxDuration, previewRatingIntervals, provisionalReview } from '../lib/ankiSchedule';
 import {
@@ -851,6 +854,8 @@ export function useAnkiStore() {
       setMediaRevision(value => value + 1);
       await update(async () => {});
       setMediaMessage('تغييرات أكّدها الحاسوب: ' + result.applied +
+        (result.conflicts ? ' · تعارضات: ' + result.conflicts : '') +
+        (result.tagConflicts ? ' (منها تعارض وسوم: ' + result.tagConflicts + ')' : '') +
         (result.legacy ? ' · تغييرات من نسخة سابقة محفوظة للتصدير: ' + result.legacy : '') +
         (result.missingMedia ? ' · وسائط غير متاحة: ' + result.missingMedia : ''));
       setStatus('connected');
@@ -1103,7 +1108,7 @@ export function useAnkiStore() {
   };
 
   const editCard = (card: AnkiReviewCard, values: Record<string, string>, added: Record<string, LocalMedia[]> = {},
-    removed: Record<string, string[]> = {}) => {
+    removed: Record<string, string[]> = {}, tags?: string[]) => {
     if (dryRunModeRef.current) {
       notifyDryRunBlocked();
       return Promise.reject(new Error(DRY_RUN_WRITE_BLOCKED_NOTICE));
@@ -1111,13 +1116,14 @@ export function useAnkiStore() {
     const note = activeProfile?.notes.get(card.noteId);
     if (!card.editFields || !note || !activeProfile) return Promise.reject(new Error('هذا النص غير قابل للتعديل الآمن.'));
     const old = activeProfile.edits.get(card.noteId);
+    const activeOld = old?.baseRevision.note === note.mod ? old : undefined;
     const changedFields: Record<string, string> = Object.create(null);
     const newFilesById = new Map<string, LocalMedia>();
     const allRefsById = new Map<string, ReturnType<typeof mediaRef>>();
-    for (const ref of old?.media_refs ?? []) allRefsById.set(ref.id, ref);
+    for (const ref of activeOld?.media_refs ?? []) allRefsById.set(ref.id, ref);
 
     for (const field of card.editFields) {
-      const currentRaw = old?.fields[field.name] ?? note.fields[field.name]?.value ?? field.value;
+      const currentRaw = activeOld?.fields[field.name] ?? note.fields[field.name]?.value ?? field.value;
       const parts = splitFieldHtml(currentRaw);
       const initialEditorText = fieldTextToEditorValue(parts);
       const nextEditorText = values[field.name] !== undefined ? values[field.name] : initialEditorText;
@@ -1125,7 +1131,7 @@ export function useAnkiStore() {
       if (nextEditorText !== initialEditorText) {
         const nextFieldText = editorValueToFieldText(nextEditorText, parts);
         if (!isSafeComposedFieldEdit(parts.text, nextFieldText)) {
-          return Promise.reject(new Error('أدخل نصاً صالحاً مع إبقاء أرقام الحذف كما هي ودون وسوم غير آمنة.'));
+          return Promise.reject(new Error('أدخل نصاً صالحاً ودون وسوم أو روابط غير آمنة.'));
         }
       }
 
@@ -1139,12 +1145,14 @@ export function useAnkiStore() {
       }
 
       const addedFiles = added[field.name] ?? [];
+      const addedImageNames: string[] = [];
       for (const file of addedFiles) {
         newFilesById.set(file.id, file);
         allRefsById.set(file.id, mediaRef(file));
+        if (file.mime.startsWith('image/')) addedImageNames.push(file.name);
       }
 
-      const nextHtml = composeFieldHtml(parts, nextEditorText, removedIds, addedFiles.map(file => file.name));
+      const nextHtml = composeFieldHtml(parts, nextEditorText, removedIds, addedImageNames);
       if (BLOB_SRC_RE.test(nextHtml)) {
         return Promise.reject(new Error('لا يمكن حفظ روابط مؤقتة للصور داخل البطاقة.'));
       }
@@ -1153,13 +1161,19 @@ export function useAnkiStore() {
       }
     }
 
-    if (Object.keys(changedFields).length === 0) {
+    const effectiveBaseTags = activeOld?.baseTags ?? note.tags ?? [];
+    const currentTags = activeOld?.tags ?? note.tags ?? [];
+    const normalizedNextTags = tags !== undefined ? normalizeAnkiTags(tags) : undefined;
+    const tagsChanged = normalizedNextTags !== undefined && !areTagSetsEqual(normalizedNextTags, currentTags);
+    const keepOldTags = normalizedNextTags === undefined && activeOld?.tags !== undefined;
+
+    if (Object.keys(changedFields).length === 0 && !tagsChanged) {
       return Promise.resolve();
     }
 
     const fields: Record<string, string> = Object.create(null);
-    if (old) {
-      for (const [name, value] of Object.entries(old.fields)) {
+    if (activeOld) {
+      for (const [name, value] of Object.entries(activeOld.fields)) {
         if (Object.hasOwn(note.fields, name) && value !== note.fields[name].value) {
           fields[name] = value;
         }
@@ -1174,22 +1188,35 @@ export function useAnkiStore() {
     );
     const referencedIds = new Set(referencedRefs.map(ref => ref.id));
     const attachments = [...newFilesById.values()].filter(file => referencedIds.has(file.id));
+    const fieldKeys = Object.keys(fields);
+    const finalTags = normalizedNextTags ?? (keepOldTags ? activeOld?.tags : undefined);
+    const finalBaseTags = finalTags !== undefined ? normalizeAnkiTags(effectiveBaseTags) : undefined;
 
     const event: NoteEditEvent = {
       id: operationId(), kind: 'note-edit', profileId: selected(), createdAt: new Date().toISOString(),
       noteId: card.noteId, baseRevision: { note: card.baseRevision.note }, fields, media_refs: referencedRefs,
-      ...(collectionId ? { collectionId, baseFields: Object.fromEntries(Object.keys(fields)
-        .map(name => [name, old?.fields[name] ?? note.fields[name]?.value ?? ''])) } : {}),
+      ...(collectionId ? {
+        collectionId,
+        baseFields: fieldKeys.length > 0
+          ? Object.fromEntries(fieldKeys.map(name => [name, activeOld?.fields[name] ?? note.fields[name]?.value ?? '']))
+          : {},
+      } : {}),
+      ...(finalTags !== undefined ? { tags: finalTags, baseTags: finalBaseTags } : {}),
     };
     if (previewMode) {
       return updatePreviewProfile(state => {
         const edits = new Map(state.profile.edits);
         edits.set(card.noteId, event);
+        const notes = new Map(state.profile.notes);
+        if (finalTags !== undefined) {
+          const existingNote = notes.get(card.noteId);
+          if (existingNote) notes.set(card.noteId, { ...existingNote, tags: [...finalTags] });
+        }
         const media = new Map(state.media);
         for (const file of attachments) media.set(file.name, file.blob);
         return {
           ...state,
-          profile: { ...state.profile, edits },
+          profile: { ...state.profile, edits, notes },
           queue: [...state.queue, { event, status: 'pending' }],
           media,
         };
@@ -1199,42 +1226,87 @@ export function useAnkiStore() {
     return update(local => local.recordEdit(event, old?.id ?? null, attachments));
   };
 
+  const allTags = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    if (activeProfile?.notes) {
+      for (const note of activeProfile.notes.values()) {
+        for (const raw of note.tags ?? []) {
+          if (typeof raw !== 'string') continue;
+          const tag = raw.trim();
+          if (!tag) continue;
+          const key = tag.toLowerCase();
+          if (!seen.has(key)) {
+            seen.add(key);
+            out.push(tag);
+          }
+        }
+      }
+    }
+    return out.sort((a, b) => a.localeCompare(b));
+  }, [activeProfile?.notes]);
+
   const newNoteModels = [...(activeProfile?.models.values() ?? [])].filter(model =>
     (model.name === 'Basic' && model.fields.join('\0') === 'Front\0Back') ||
     (model.name === 'Cloze' && model.fields.join('\0') === 'Text\0Back Extra') ||
     (model.name === 'Image Occlusion' && model.fields.includes('Occlusion') && model.fields.includes('Image')));
 
-  const createNote = (modelId: number, deckId: number, values: Record<string, string>) => {
+  const createNote = (
+    modelId: number,
+    deckId: number,
+    values: Record<string, string>,
+    tags?: string[],
+    extraAttachments: LocalMedia[] = [],
+  ) => {
     if (dryRunModeRef.current) {
       notifyDryRunBlocked();
       return Promise.reject(new Error(DRY_RUN_WRITE_BLOCKED_NOTICE));
     }
     const model = newNoteModels.find(item => item.id === modelId);
-    if (!model || !activeProfile?.decks.some(item => item.id === deckId) || !collectionId || !values[model.fields[0]]?.trim()) {
+    const firstRaw = model ? (values[model.fields[0]] ?? '') : '';
+    const firstHasContent = Boolean(firstRaw.replace(/<br\s*\/?>/gi, '').trim());
+    if (!model || !activeProfile?.decks.some(item => item.id === deckId) || !collectionId || !firstHasContent) {
       return Promise.reject(new Error('اختر قالباً ومجموعة وأدخل نص البطاقة.'));
     }
-    const ordinals = model.name === 'Cloze' ? [...new Set([...values.Text.matchAll(/\{\{c([1-9]\d{0,3})::[^}]+\}\}/gi)]
+    const ordinals = model.name === 'Cloze' ? [...new Set([...(values.Text ?? '').matchAll(/\{\{c([1-9]\d{0,3})::[^}]+\}\}/gi)]
       .map(match => Number(match[1]) - 1))] : [0];
     if (!ordinals.length) return Promise.reject(new Error('أضف حذفاً واحداً على الأقل مثل {{c1::نص}}.'));
-    const fields = Object.fromEntries(model.fields.map(name => [name, (values[name] ?? '').replace(/[&<>\n]/g, character =>
-      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\n': '<br>' }[character] ?? character))]));
+
+    const fields: Record<string, string> = {};
+    for (const name of model.fields) {
+      const sanitized = sanitizeAnkiFieldHtml(values[name] ?? '');
+      if (!isSafeComposedFieldEdit('', sanitized)) {
+        return Promise.reject(new Error('يحتوي أحد الحقول على وسوم أو روابط غير آمنة.'));
+      }
+      fields[name] = sanitized;
+    }
+
+    const usedAttachments = extraAttachments.filter(file =>
+      Object.values(fields).some(content => content.includes(file.name)),
+    );
+    const uniqueAttachments = [...new Map(usedAttachments.map(f => [f.id, f])).values()];
+    const normalizedTags = tags !== undefined ? normalizeAnkiTags(tags) : undefined;
     const event = {
       id: operationId(), kind: 'note-create' as const, noteId: operationId(), profileId: selected(),
-      collectionId, createdAt: new Date().toISOString(), modelId, deckId, fields, media_refs: [],
+      collectionId, createdAt: new Date().toISOString(), modelId, deckId, fields,
+      media_refs: uniqueAttachments.map(mediaRef),
       temporaryCards: Object.fromEntries(ordinals.map(ordinal => [ordinal, operationId()])),
+      ...(normalizedTags && normalizedTags.length > 0 ? { tags: normalizedTags } : {}),
     };
     if (previewMode) {
-      return updatePreviewProfile(state => ({ ...state, queue: [...state.queue, { event, status: 'pending' }] }));
+      return updatePreviewProfile(state => {
+        const media = new Map(state.media);
+        for (const file of uniqueAttachments) media.set(file.name, file.blob);
+        return { ...state, media, queue: [...state.queue, { event, status: 'pending' }] };
+      });
     }
-    return update(local => local.recordNewNote(event));
+    return update(local => local.recordNewNote(event, uniqueAttachments));
   };
-
-  const escapeNoteText = (text: string) => text.replace(/[&<>\n]/g, character =>
-    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\n': '<br>' }[character] ?? character));
 
   const createIoNote = (
     modelId: number, deckId: number, image: LocalMedia, occlusion: string,
     textFields: Record<string, string>, ordinals: string[],
+    tags?: string[], extraMedia: LocalMedia[] = [],
   ) => {
     if (dryRunModeRef.current) {
       notifyDryRunBlocked();
@@ -1245,68 +1317,171 @@ export function useAnkiStore() {
       return Promise.reject(new Error('أرفق صورة وأضف قناعاً واحداً على الأقل.'));
     }
     const ref = mediaRef(image);
-    const fields = Object.fromEntries(model.fields.map(name => {
-      if (name === 'Occlusion') return [name, occlusion];
-      if (name === 'Image') return [name, '<img src="' + ref.name + '">'];
-      return [name, escapeNoteText(textFields[name] ?? '')];
-    }));
+    const fields: Record<string, string> = {};
+    for (const name of model.fields) {
+      if (name === 'Occlusion') fields[name] = occlusion;
+      else if (name === 'Image') fields[name] = '<img src="' + ref.name + '">';
+      else {
+        const sanitized = sanitizeAnkiFieldHtml(textFields[name] ?? '');
+        if (!isSafeComposedFieldEdit('', sanitized)) {
+          return Promise.reject(new Error('يحتوي أحد الحقول على وسوم أو روابط غير آمنة.'));
+        }
+        fields[name] = sanitized;
+      }
+    }
+    const usedExtras = extraMedia.filter(file =>
+      Object.values(fields).some(content => content.includes(file.name)),
+    );
+    const allAttachments = [...new Map([image, ...usedExtras].map(f => [f.id, f])).values()];
+    const normalizedTags = tags !== undefined ? normalizeAnkiTags(tags) : undefined;
     const event = {
       id: operationId(), kind: 'note-create' as const, noteId: operationId(), profileId: selected(),
-      collectionId, createdAt: new Date().toISOString(), modelId, deckId, fields, media_refs: [ref],
+      collectionId, createdAt: new Date().toISOString(), modelId, deckId, fields,
+      media_refs: allAttachments.map(mediaRef),
       temporaryCards: Object.fromEntries(ordinals.map(ordinal => [ordinal, operationId()])),
+      ...(normalizedTags && normalizedTags.length > 0 ? { tags: normalizedTags } : {}),
     };
     if (previewMode) {
       return updatePreviewProfile(state => {
         const media = new Map(state.media);
-        media.set(ref.name, image.blob);
+        for (const file of allAttachments) media.set(file.name, file.blob);
         return { ...state, media, queue: [...state.queue, { event, status: 'pending' }] };
       });
     }
     void navigator.storage?.persist?.().catch(() => {});
-    return update(local => local.recordNewNote(event, [image]));
+    return update(local => local.recordNewNote(event, allAttachments));
   };
 
-  const editIoNote = (card: AnkiReviewCard, occlusion: string, changedTextFields: Record<string, string>) => {
+  const editIoNote = async (
+    card: AnkiReviewCard,
+    occlusion: string,
+    changedTextFields: Record<string, string>,
+    options: {
+      tags?: string[];
+      maskMedia?: LocalMedia;
+      extraMedia?: LocalMedia[];
+      maskSvg?: string;
+      maskFieldName?: string;
+    } = {},
+  ) => {
     if (dryRunModeRef.current) {
       notifyDryRunBlocked();
-      return Promise.reject(new Error(DRY_RUN_WRITE_BLOCKED_NOTICE));
+      throw new Error(DRY_RUN_WRITE_BLOCKED_NOTICE);
     }
     const note = activeProfile?.notes.get(card.noteId);
-    if (!card.ioEdit || !note || !activeProfile || !occlusion.trim()) {
-      return Promise.reject(new Error('تعذّر حفظ تعديل بطاقة إخفاء الصور.'));
+    if (!card.ioEdit || !note || !activeProfile) {
+      throw new Error('تعذّر حفظ تعديل بطاقة إخفاء الصور.');
     }
     const old = activeProfile.edits.get(card.noteId);
+    const activeOld = old?.baseRevision.note === note.mod ? old : undefined;
+    const ioKind = card.ioEdit.kind ?? (card.rich?.mode === 'io-one-by-one' ? 'io-one-by-one' : 'native');
+    const maskField = options.maskFieldName ?? card.ioEdit.maskFieldName ??
+      (ioKind === 'io-one-by-one' ? 'I0' : ioKind === 'legacy-io-enhanced' ? 'Question Mask' : 'Occlusion');
+
     const fields: Record<string, string> = Object.create(null);
-    fields.Occlusion = occlusion;
-    for (const [name, value] of Object.entries(changedTextFields)) {
-      if (name !== 'Occlusion' && name !== 'Image' && Object.hasOwn(note.fields, name)) {
-        fields[name] = value;
+    const newFilesById = new Map<string, LocalMedia>();
+    const allRefsById = new Map<string, ReturnType<typeof mediaRef>>();
+    for (const ref of activeOld?.media_refs ?? []) allRefsById.set(ref.id, ref);
+    for (const extra of options.extraMedia ?? []) {
+      newFilesById.set(extra.id, extra);
+      allRefsById.set(extra.id, mediaRef(extra));
+    }
+
+    if (ioKind === 'legacy-io-enhanced') {
+      const svgText = options.maskSvg ?? (occlusion.trimStart().startsWith('<svg') ? occlusion : undefined);
+      let maskFile = options.maskMedia;
+      if (!maskFile && svgText) {
+        maskFile = await prepareSvgAttachment(svgText);
+      }
+      if (maskFile) {
+        newFilesById.set(maskFile.id, maskFile);
+        allRefsById.set(maskFile.id, mediaRef(maskFile));
+        if (Object.hasOwn(note.fields, maskField)) {
+          fields[maskField] = `<img src="${maskFile.name}">`;
+        }
+      }
+    } else if (occlusion.trim() && Object.hasOwn(note.fields, maskField)) {
+      const prevMaskVal = activeOld?.fields[maskField] ?? note.fields[maskField]?.value ?? '';
+      if (occlusion !== prevMaskVal) {
+        fields[maskField] = occlusion;
       }
     }
-    const baseFields = Object.fromEntries(Object.keys(fields)
-      .map(name => [name, old?.fields[name] ?? note.fields[name].value]));
-    if (Object.keys(fields).every(name => baseFields[name] === fields[name])) {
-      return Promise.resolve();
+
+    const protectedIoNames = new Set(['Occlusion', 'Image', 'I0', 'Question Mask', 'Answer Mask', 'Original Mask', 'ID (hidden)']);
+    for (const [name, value] of Object.entries(changedTextFields)) {
+      if (!protectedIoNames.has(name) && Object.hasOwn(note.fields, name)) {
+        const sanitized = sanitizeAnkiFieldHtml(value);
+        if (!isSafeComposedFieldEdit('', sanitized)) {
+          throw new Error('يحتوي أحد الحقول على وسوم أو روابط غير آمنة.');
+        }
+        const prevVal = activeOld?.fields[name] ?? note.fields[name]?.value ?? '';
+        if (sanitized !== prevVal) {
+          fields[name] = sanitized;
+        }
+      }
     }
-    const preservedRefs = (old?.media_refs ?? []).filter(ref =>
-      Object.values(fields).some(val => val.includes(ref.name)));
+
+    const effectiveBaseTags = activeOld?.baseTags ?? note.tags ?? [];
+    const currentTags = activeOld?.tags ?? note.tags ?? [];
+    const normalizedNextTags = options.tags !== undefined ? normalizeAnkiTags(options.tags) : undefined;
+    const tagsChanged = normalizedNextTags !== undefined && !areTagSetsEqual(normalizedNextTags, currentTags);
+    const keepOldTags = normalizedNextTags === undefined && activeOld?.tags !== undefined;
+
+    if (Object.keys(fields).length === 0 && !tagsChanged) {
+      return;
+    }
+
+    const mergedFields: Record<string, string> = Object.create(null);
+    if (activeOld) {
+      for (const [name, value] of Object.entries(activeOld.fields)) {
+        if (Object.hasOwn(note.fields, name) && value !== note.fields[name].value) {
+          mergedFields[name] = value;
+        }
+      }
+    }
+    for (const [name, value] of Object.entries(fields)) {
+      mergedFields[name] = value;
+    }
+
+    const fieldKeys = Object.keys(mergedFields);
+    const baseFields = fieldKeys.length > 0
+      ? Object.fromEntries(fieldKeys.map(name => [name, activeOld?.fields[name] ?? note.fields[name].value]))
+      : {};
+    const preservedRefs = [...allRefsById.values()].filter(ref =>
+      Object.values(mergedFields).some(val => val.includes(ref.name)),
+    );
+    const referencedIds = new Set(preservedRefs.map(ref => ref.id));
+    const attachments = [...newFilesById.values()].filter(file => referencedIds.has(file.id));
+    const finalTags = normalizedNextTags ?? (keepOldTags ? activeOld?.tags : undefined);
+    const finalBaseTags = finalTags !== undefined ? normalizeAnkiTags(effectiveBaseTags) : undefined;
+
     const event: NoteEditEvent = {
       id: operationId(), kind: 'note-edit', profileId: selected(), createdAt: new Date().toISOString(),
-      noteId: card.noteId, baseRevision: { note: card.baseRevision.note }, fields, media_refs: preservedRefs,
+      noteId: card.noteId, baseRevision: { note: card.baseRevision.note }, fields: mergedFields, media_refs: preservedRefs,
       ...(collectionId ? { collectionId, baseFields } : {}),
+      ...(finalTags !== undefined ? { tags: finalTags, baseTags: finalBaseTags } : {}),
     };
     if (previewMode) {
       return updatePreviewProfile(state => {
         const edits = new Map(state.profile.edits);
         edits.set(card.noteId, event);
+        const notes = new Map(state.profile.notes);
+        if (finalTags !== undefined) {
+          const existingNote = notes.get(card.noteId);
+          if (existingNote) notes.set(card.noteId, { ...existingNote, tags: [...finalTags] });
+        }
+        const media = new Map(state.media);
+        for (const file of attachments) media.set(file.name, file.blob);
         return {
           ...state,
-          profile: { ...state.profile, edits },
+          profile: { ...state.profile, edits, notes },
           queue: [...state.queue, { event, status: 'pending' }],
+          media,
         };
       });
     }
-    return update(local => local.recordEdit(event, old?.id ?? null, []));
+    void navigator.storage?.persist?.().catch(() => {});
+    return update(local => local.recordEdit(event, old?.id ?? null, attachments));
   };
 
   const resolveConflict = (row: QueuedEvent, useOffline?: string[]) => {
@@ -1549,7 +1724,7 @@ export function useAnkiStore() {
     setCardFlag: (id: number, flag: AnkiFlag) => updateCardPreferenceOptimistic(id, { flag }),
     toggleFlagCard: (id: number, flagged: boolean) => updateCardPreferenceOptimistic(id, { flag: flagged ? 1 : 0, flagged }),
     answerCard, suspendCard, undoSuspend, editCard, readCardMedia, online, mediaUsage: activeMediaUsage, mediaMessage: activeMediaMessage,
-    createNote, createIoNote, editIoNote, newNoteModels, noteDecks: activeProfile?.decks ?? [], profileQueue: activeProfileQueue, resolveConflict,
+    createNote, createIoNote, editIoNote, newNoteModels, allTags, noteDecks: activeProfile?.decks ?? [], profileQueue: activeProfileQueue, resolveConflict,
     triggerDriveIngest,
     undoReview: () => {
       if (previewMode) {

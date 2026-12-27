@@ -149,7 +149,7 @@ describe('Anki Image Occlusion helpers', () => {
     assert.equal(edited.rich?.mode, 'io');
     assert.equal(edited.ioEdit?.occlusion.includes('ellipse'), true);
 
-    // IO-one by one (digit zero field I0) is read-only
+    // IO-one by one (digit zero field I0) is editable with both ioEdit and non-protected editFields
     const closetModel: PcModel = {
       name: 'IO-one by one (AnKing Step Deck / AnKingMed)', id: 101,
       fields: ['Image', 'Header', 'Extra', 'Personal Notes', 'Missed Questions', 'I0', 'ankihub_id'],
@@ -171,18 +171,48 @@ describe('Anki Image Occlusion helpers', () => {
     const closetRendered = cardContent({ ...baseCard, note: 2, modelName: closetModel.name }, closetNote, closetModel);
     assert.equal(closetRendered.kind, 'image-occlusion');
     assert.equal(closetRendered.rich?.mode, 'io-one-by-one');
-    assert.equal(closetRendered.ioEdit, undefined);
-    assert.equal(closetRendered.editFields, undefined);
+    assert.equal(closetRendered.ioEdit?.kind, 'io-one-by-one');
+    assert.ok(closetRendered.editFields?.some(f => f.name === 'Extra'));
+    assert.ok(closetRendered.editFields?.some(f => f.name === 'Personal Notes'));
+    assert.equal(closetRendered.editFields?.some(f => f.name === 'I0'), false);
+    assert.equal(closetRendered.editFields?.some(f => f.name === 'ankihub_id'), false);
 
-    // Legacy IO Enhanced and IO+ remain deferred & write-protected
-    for (const deferredName of ['Image Occlusion Enhanced', 'Image Occlusion+']) {
-      const deferredModel: PcModel = { ...nativeModel, name: deferredName };
-      const deferredNote: PcNote = { ...nativeNote, modelName: deferredName };
-      const result = cardContent({ ...baseCard, modelName: deferredName }, deferredNote, deferredModel);
+    // Legacy IO Enhanced / IO+ with SVG mask fields map cleanly into the existing IO model
+    for (const legacyName of ['Image Occlusion Enhanced', 'Image Occlusion+']) {
+      const legacyModel: PcModel = {
+        name: legacyName, id: 102,
+        fields: ['ID (hidden)', 'Header', 'Image', 'Footer', 'Remarks', 'Question Mask', 'Answer Mask', 'Original Mask'],
+        templates: { Card: { Front: '{{Question Mask}}{{Image}}', Back: '{{Answer Mask}}{{Image}}' } },
+        css: '',
+      };
+      const legacyNote: PcNote = {
+        noteId: 3, modelName: legacyName, tags: [], mod: 3,
+        fields: {
+          'ID (hidden)': { value: 'ioe-1', order: 0 },
+          Header: { value: 'Heart', order: 1 },
+          Image: { value: '<img src="heart.png">', order: 2 },
+          Footer: { value: '', order: 3 },
+          Remarks: { value: 'Note', order: 4 },
+          'Question Mask': { value: '<img src="ioe-1-Q.svg">', order: 5 },
+          'Answer Mask': { value: '<img src="ioe-1-A.svg">', order: 6 },
+          'Original Mask': { value: '<img src="ioe-1-O.svg">', order: 7 },
+        },
+      };
+      const result = cardContent({ ...baseCard, note: 3, modelName: legacyName }, legacyNote, legacyModel);
       assert.equal(result.kind, 'image-occlusion');
-      assert.equal(result.rich, undefined);
-      assert.equal(result.ioEdit, undefined);
+      assert.equal(result.rich?.mode, 'io');
+      assert.equal(result.rich?.legacyIo?.questionMaskName, 'ioe-1-Q.svg');
+      assert.equal(result.ioEdit?.kind, 'legacy-io-enhanced');
+      assert.ok(result.editFields?.some(f => f.name === 'Remarks'));
     }
+
+    // Legacy IO Enhanced without mask images still safely falls back to image-occlusion unavailable
+    const emptyLegacyModel: PcModel = { ...nativeModel, name: 'Image Occlusion Enhanced' };
+    const emptyLegacyNote: PcNote = { ...nativeNote, modelName: 'Image Occlusion Enhanced' };
+    const unavailableLegacy = cardContent({ ...baseCard, modelName: 'Image Occlusion Enhanced' }, emptyLegacyNote, emptyLegacyModel);
+    assert.equal(unavailableLegacy.kind, 'image-occlusion');
+    assert.equal(unavailableLegacy.rich, undefined);
+    assert.equal(unavailableLegacy.ioEdit, undefined);
   });
 
   it('stores new Native IO note and image blob atomically in IndexedDB', async () => {

@@ -80,10 +80,18 @@ export async function synchronize(
       [...updatedCards.values()],
     );
   }
+  const receiptList = [...receipts.values()];
+  const conflicts = receiptList.filter(row => row.status === 'conflict').length;
+  const tagConflicts = receiptList.filter(row => {
+    if (row.status !== 'conflict' || !row.result || !('reason' in row.result)) return false;
+    return row.result.reason === 'overlapping_tags' || Boolean(row.result.details?.tags);
+  }).length;
   return {
-    applied: [...receipts.values()].filter(row => row.status === 'applied').length,
+    applied: receiptList.filter(row => row.status === 'applied').length,
     legacy: all.filter(row => !row.event.collectionId && row.status !== 'resolved').length,
     missingMedia,
+    conflicts,
+    tagConflicts,
   };
 
   function record(events: SyncReceipt[], requested: string[]) {

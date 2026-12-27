@@ -1,7 +1,9 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import type { useAnkiStore } from '../hooks/useAnkiStore';
-import { AutoGrowTextarea } from './AutoGrowTextarea';
+import type { LocalMedia } from '../types/anki';
+import { AnkiRichTextEditor } from './AnkiRichTextEditor';
+import { AnkiTagInput } from './AnkiTagInput';
 
 const AnkiIoEditor = lazy(() => import('./AnkiIoEditor').then(m => ({ default: m.AnkiIoEditor })));
 
@@ -18,10 +20,10 @@ export interface AnkiAddNoteModalProps {
 
 function ModalField({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <label className="grid min-w-0 gap-1.5 text-xs sm:text-sm font-semibold text-[var(--anki-text)]">
-      {label}
+    <div className="grid min-w-0 gap-1.5 text-xs sm:text-sm font-semibold text-[var(--anki-text)]">
+      <span>{label}</span>
       {children}
-    </label>
+    </div>
   );
 }
 
@@ -33,6 +35,9 @@ export function AnkiAddNoteModal({
 }: AnkiAddNoteModalProps) {
   const [modelId, setModelId] = useState<number | undefined>(() => store.newNoteModels[0]?.id);
   const [deckId, setDeckId] = useState<number | undefined>(() => store.noteDecks[0]?.id);
+  const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
+  const [fieldMedia, setFieldMedia] = useState<LocalMedia[]>([]);
+  const [tags, setTags] = useState<string[]>([]);
   const [ioEditorKey, setIoEditorKey] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
@@ -51,6 +56,13 @@ export function AnkiAddNoteModal({
       setDeckId(store.noteDecks[0]?.id);
     }
   }, [store.noteDecks, deckId]);
+
+  // Reset field values & media cleanly when switching note type.
+  useEffect(() => {
+    setFieldValues({});
+    setFieldMedia([]);
+    setFormError('');
+  }, [modelId]);
 
   // Capture opener, move initial focus into the dialog, and restore focus on close/unmount.
   useEffect(() => {
@@ -181,9 +193,11 @@ export function AnkiAddNoteModal({
                 <AnkiIoEditor
                   key={`${model.id}-${ioEditorKey}`}
                   mode="create"
+                  ioKind="native"
                   media={store.readCardMedia}
                   defaultDeckId={resolvedDeckId}
                   modelFields={model.fields}
+                  availableTags={store.allTags}
                   onCancel={onClose}
                   onSave={async payload => {
                     if (store.dryRunMode) {
@@ -192,7 +206,14 @@ export function AnkiAddNoteModal({
                     const targetDeckId = resolvedDeckId ?? payload.deckId;
                     if (!targetDeckId || !payload.image) throw new Error('اختر مجموعة وأرفق صورة.');
                     await store.createIoNote(
-                      model.id, targetDeckId, payload.image, payload.occlusion, payload.fields, payload.ordinals,
+                      model.id,
+                      targetDeckId,
+                      payload.image,
+                      payload.occlusion,
+                      payload.fields,
+                      payload.ordinals,
+                      payload.tags,
+                      payload.extraMedia,
                     );
                     setIoEditorKey(k => k + 1);
                     onSaved?.('تم حفظ بطاقة إخفاء الصور محلياً.');
@@ -209,17 +230,22 @@ export function AnkiAddNoteModal({
               onSubmit={async event => {
                 event.preventDefault();
                 if (!model || !resolvedDeckId || submitting || store.dryRunMode) return;
-                const form = event.currentTarget;
-                const data = new FormData(form);
+                const payloadFields = Object.fromEntries(
+                  model.fields.map(name => [name, fieldValues[name] ?? '']),
+                );
                 setFormError('');
                 setSubmitting(true);
                 try {
                   await store.createNote(
                     model.id,
                     resolvedDeckId,
-                    Object.fromEntries(model.fields.map(name => [name, String(data.get(name) ?? '')])),
+                    payloadFields,
+                    tags,
+                    fieldMedia,
                   );
-                  form.reset();
+                  setFieldValues({});
+                  setFieldMedia([]);
+                  setTags([]);
                   onSaved?.('تم حفظ الملاحظة محلياً.');
                   onClose();
                 } catch (failure) {
@@ -231,23 +257,35 @@ export function AnkiAddNoteModal({
             >
               {model?.fields.map((name, index) => (
                 <ModalField label={name} key={`${model.id}-${name}`}>
-                  <AutoGrowTextarea
+                  <AnkiRichTextEditor
                     name={name}
-                    dir="auto"
-                    className="anki-v3-input"
-                    rows={3}
-                    minHeight={76}
-                    maxHeight={300}
+                    value={fieldValues[name] ?? ''}
                     required={index === 0}
                     disabled={submitting || store.dryRunMode}
+                    rows={3}
+                    minHeight={84}
+                    readCardMedia={store.readCardMedia}
+                    showClozeTools={model.name === 'Cloze' || index === 0}
+                    onAddMedia={media => {
+                      setFieldMedia(curr => curr.some(m => m.id === media.id) ? curr : [...curr, media]);
+                    }}
+                    onError={setFormError}
+                    onChange={nextHtml => setFieldValues(curr => ({ ...curr, [name]: nextHtml }))}
                   />
                 </ModalField>
               ))}
               {model?.name === 'Cloze' && (
                 <p className="text-xs text-[var(--anki-text-muted)]">
-                  استخدم <bdi dir="ltr">{'{{c1::النص المخفي}}'}</bdi> لإخفاء جزء من النص.
+                  استخدم <bdi dir="ltr">{'{{c1::النص المخفي}}'}</bdi> أو أزرار <bdi dir="ltr">[...]</bdi> و<bdi dir="ltr">[c=]</bdi> لإخفاء أجزاء من النص.
                 </p>
               )}
+              <AnkiTagInput
+                tags={tags}
+                onChange={setTags}
+                availableTags={store.allTags}
+                disabled={submitting || store.dryRunMode}
+                testIdPrefix="anki-add-note-tags"
+              />
             </form>
           )}
         </div>

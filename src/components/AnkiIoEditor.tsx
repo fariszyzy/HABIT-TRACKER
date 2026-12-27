@@ -3,11 +3,29 @@ import {
   MousePointer2, Square, Circle, Hand, Undo2, Redo2, Trash2, ZoomIn, ZoomOut, RotateCcw, Plus, Magnet,
 } from 'lucide-react';
 import type { LocalMedia } from '../types/anki';
-import { clamp01, nativeIoOrdinals, parseNativeIo, serializeNativeIo, type IoMask } from '../lib/ankiIo';
-import { prepareAttachment } from '../lib/ankiMedia';
+import {
+  clamp01,
+  closetRectsToIoMasks,
+  extractIoImageName,
+  ioMasksToClosetRects,
+  nativeIoOrdinals,
+  parseClosetIoOneByOne,
+  parseLegacyIoSvgMasks,
+  parseNativeIo,
+  parseSvgViewBox,
+  serializeIoOneByOne,
+  serializeLegacyIoSvgMasks,
+  serializeNativeIo,
+  type IoMask,
+} from '../lib/ankiIo';
+import { areTagSetsEqual, normalizeAnkiTags } from '../lib/ankiFieldHtml';
+import { prepareAttachment, prepareSvgAttachment } from '../lib/ankiMedia';
+import { AnkiRichTextEditor } from './AnkiRichTextEditor';
+import { AnkiTagInput } from './AnkiTagInput';
 
 type Tool = 'select' | 'rect' | 'ellipse' | 'pan';
 type Handle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+export type IoEditorKind = 'native' | 'io-one-by-one' | 'legacy-io-enhanced';
 
 const MIN_MASK_SIZE = 0.015;
 const SNAP_THRESHOLD = 0.012;
@@ -21,6 +39,11 @@ const HANDLES: { id: Handle; x: (m: IoMask) => number; y: (m: IoMask) => number;
   { id: 'sw', x: m => m.left, y: m => m.top + m.height, cursor: 'nesw-resize' },
   { id: 'w', x: m => m.left, y: m => m.top + m.height / 2, cursor: 'ew-resize' },
 ];
+
+const PROTECTED_IO_FIELDS = new Set([
+  'Occlusion', 'Image', 'I0', 'One by one', 'ankihub_id',
+  'ID (hidden)', 'Question Mask', 'Answer Mask', 'Original Mask',
+]);
 
 const btn = 'inline-flex min-h-9 items-center justify-center gap-1 rounded-lg border border-[var(--eq-border)] bg-[var(--eq-surface)] px-2.5 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-default';
 const btnActive = btn + ' !bg-[var(--eq-anki-cta)] !text-[var(--eq-anki-cta-text)] !border-[var(--eq-border)]';
@@ -45,6 +68,24 @@ function snapValue(val: number, candidates: number[]): number {
   return clamp01(best);
 }
 
+function detectIoKind(
+  explicit: IoEditorKind | undefined,
+  initialOcclusion: string | undefined,
+  modelFields: readonly string[],
+  questionMaskName?: string,
+  originalMaskName?: string,
+): IoEditorKind {
+  if (explicit) return explicit;
+  if (questionMaskName || originalMaskName) return 'legacy-io-enhanced';
+  if (initialOcclusion?.trimStart().startsWith('<svg')) return 'legacy-io-enhanced';
+  if (initialOcclusion && /\[\[rect\d+::/i.test(initialOcclusion)) return 'io-one-by-one';
+  if (modelFields.includes('I0') && !modelFields.includes('Occlusion')) return 'io-one-by-one';
+  if ((modelFields.includes('Question Mask') || modelFields.includes('Original Mask')) && !modelFields.includes('Occlusion')) {
+    return 'legacy-io-enhanced';
+  }
+  return 'native';
+}
+
 export interface AnkiIoEditorSavePayload {
   deckId?: number;
   image?: LocalMedia;
@@ -53,6 +94,11 @@ export interface AnkiIoEditorSavePayload {
   fields: Record<string, string>;
   changedFields: Record<string, string>;
   ordinals: string[];
+  tags?: string[];
+  maskSvg?: string;
+  maskMedia?: LocalMedia;
+  maskFieldName?: string;
+  extraMedia?: LocalMedia[];
 }
 
 export function AnkiIoEditor({
@@ -64,6 +110,12 @@ export function AnkiIoEditor({
   initialImageName,
   initialOcclusion,
   initialFields,
+  initialTags,
+  availableTags,
+  ioKind,
+  maskFieldName,
+  questionMaskName,
+  originalMaskName,
   onSave,
   onCancel,
   isActive = true,
@@ -76,34 +128,66 @@ export function AnkiIoEditor({
   initialImageName?: string;
   initialOcclusion?: string;
   initialFields?: Record<string, string>;
+  initialTags?: string[];
+  availableTags?: readonly string[];
+  ioKind?: IoEditorKind;
+  maskFieldName?: string;
+  questionMaskName?: string;
+  originalMaskName?: string;
   onSave: (payload: AnkiIoEditorSavePayload) => Promise<void>;
   onCancel?: () => void;
   isActive?: boolean;
 }) {
-  const initialParsed = useMemo(() => parseNativeIo(initialOcclusion), [initialOcclusion]);
+  const effectiveKind = useMemo(
+    () => detectIoKind(ioKind, initialOcclusion, modelFields, questionMaskName, originalMaskName),
+    [ioKind, initialOcclusion, modelFields, questionMaskName, originalMaskName],
+  );
+  const initialNative = useMemo(
+    () => (effectiveKind === 'native' ? parseNativeIo(initialOcclusion) : undefined),
+    [effectiveKind, initialOcclusion],
+  );
+  const initialClosetRects = useMemo(
+    () => (effectiveKind === 'io-one-by-one' ? parseClosetIoOneByOne(initialOcclusion) : []),
+    [effectiveKind, initialOcclusion],
+  );
+  const resolvedMaskName = useMemo(() => {
+    if (effectiveKind !== 'legacy-io-enhanced') return undefined;
+    return questionMaskName
+      ?? originalMaskName
+      ?? extractIoImageName(initialFields?.['Question Mask'])
+      ?? extractIoImageName(initialFields?.['Original Mask'])
+      ?? extractIoImageName(initialOcclusion);
+  }, [effectiveKind, questionMaskName, originalMaskName, initialFields, initialOcclusion]);
+
   const optionalFieldNames = useMemo(
-    () => modelFields.filter(name => name !== 'Occlusion' && name !== 'Image'),
+    () => modelFields.filter(name => !PROTECTED_IO_FIELDS.has(name)),
     [modelFields],
   );
 
   const [deckId, setDeckId] = useState<number | undefined>(() => defaultDeckId ?? decks?.[0]?.id);
   const [attachedImage, setAttachedImage] = useState<LocalMedia>();
   const [imgUrl, setImgUrl] = useState<string>();
+  const [imgDims, setImgDims] = useState<{ width: number; height: number }>();
+  const [svgViewBox, setSvgViewBox] = useState<{ width: number; height: number }>();
   const [imgError, setImgError] = useState('');
 
-  const [masks, setMasks] = useState<IoMask[]>(() => initialParsed?.masks ?? []);
+  const [masks, setMasks] = useState<IoMask[]>(() => initialNative?.masks ?? []);
   const [undoStack, setUndoStack] = useState<IoMask[][]>([]);
   const [redoStack, setRedoStack] = useState<IoMask[][]>([]);
   const [selectedId, setSelectedId] = useState<string>();
   const [tool, setTool] = useState<Tool>(mode === 'create' ? 'rect' : 'select');
-  const [activeOrdinal, setActiveOrdinal] = useState<number>(() => initialParsed?.masks[0]?.ordinal ?? 1);
-  const [hideAll, setHideAll] = useState<boolean>(() => initialParsed?.occludeInactive ?? true);
+  const [activeOrdinal, setActiveOrdinal] = useState<number>(() => initialNative?.masks[0]?.ordinal ?? 1);
+  const [hideAll, setHideAll] = useState<boolean>(() => initialNative?.occludeInactive ?? true);
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [fieldDraft, setFieldDraft] = useState<Record<string, string>>(() =>
     Object.fromEntries(optionalFieldNames.map(name => [name, initialFields?.[name] ?? ''])),
   );
+  const [extraMedia, setExtraMedia] = useState<LocalMedia[]>([]);
+  const [tags, setTags] = useState<string[]>(() => [...(initialTags ?? [])]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const hydratedClosetRef = useRef(false);
+  const hydratedLegacyRef = useRef(false);
 
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -125,7 +209,7 @@ export function AnkiIoEditor({
     | { type: 'pinch'; startDist: number; startZoom: number; startMid: { x: number; y: number }; startPan: { x: number; y: number } }
     | undefined
   >(undefined);
-  const nextIdRef = useRef(initialParsed?.masks.length ?? 0);
+  const nextIdRef = useRef(initialNative?.masks.length ?? 0);
 
   const commitMasks = (next: IoMask[], recordUndo = true) => {
     if (recordUndo) {
@@ -187,15 +271,23 @@ export function AnkiIoEditor({
     let canceled = false;
     let url: string | undefined;
     setImgError('');
+    setSvgViewBox(undefined);
+    setImgDims(undefined);
     if (attachedImage) {
       url = URL.createObjectURL(attachedImage.blob);
       setImgUrl(url);
       return () => { if (url) URL.revokeObjectURL(url); };
     }
     if (initialImageName) {
-      void media(initialImageName).then(blob => {
+      void media(initialImageName).then(async blob => {
         if (canceled) return;
         if (!blob) { setImgError('الصورة غير محفوظة محلياً.'); return; }
+        if (blob.type === 'image/svg+xml' || /\.svg$/i.test(initialImageName)) {
+          try {
+            const vb = parseSvgViewBox(await blob.text());
+            if (vb && !canceled) setSvgViewBox(vb);
+          } catch { /* fall back to img.naturalWidth */ }
+        }
         url = URL.createObjectURL(blob);
         setImgUrl(url);
       }).catch(() => {
@@ -209,6 +301,54 @@ export function AnkiIoEditor({
       if (url) URL.revokeObjectURL(url);
     };
   }, [attachedImage, initialImageName, media]);
+
+  const resolvedDims = useMemo(() => {
+    if (effectiveKind === 'io-one-by-one' && svgViewBox) return svgViewBox;
+    if (effectiveKind === 'legacy-io-enhanced' && svgViewBox) return svgViewBox;
+    return imgDims ?? svgViewBox;
+  }, [effectiveKind, svgViewBox, imgDims]);
+
+  // Hydrate Closet `IO-one by one` rectangles once image dimensions are available.
+  useEffect(() => {
+    if (effectiveKind !== 'io-one-by-one' || hydratedClosetRef.current || !resolvedDims) return;
+    if (initialClosetRects.length === 0) return;
+    hydratedClosetRef.current = true;
+    const converted = closetRectsToIoMasks(initialClosetRects, resolvedDims.width, resolvedDims.height);
+    setMasks(converted);
+    setActiveOrdinal(converted[0]?.ordinal ?? 1);
+    nextIdRef.current = converted.length;
+  }, [effectiveKind, resolvedDims, initialClosetRects]);
+
+  // Hydrate Legacy IO Enhanced SVG masks safely (inline SVG or media blob).
+  useEffect(() => {
+    if (effectiveKind !== 'legacy-io-enhanced' || hydratedLegacyRef.current) return;
+    let canceled = false;
+    void (async () => {
+      let svgText: string | undefined;
+      if (initialOcclusion?.trimStart().startsWith('<svg')) {
+        svgText = initialOcclusion;
+      } else if (resolvedMaskName) {
+        const blob = await media(resolvedMaskName);
+        if (blob) svgText = await blob.text();
+      }
+      if (canceled || !svgText) return;
+      const parsed = parseLegacyIoSvgMasks(svgText);
+      if (!parsed) {
+        if (!canceled) setError('تعذّر قراءة قناع SVG بأمان.');
+        return;
+      }
+      hydratedLegacyRef.current = true;
+      setMasks(parsed.masks);
+      setActiveOrdinal(parsed.masks[0]?.ordinal ?? 1);
+      setSvgViewBox(curr => curr ?? { width: parsed.width, height: parsed.height });
+      nextIdRef.current = parsed.masks.length;
+    })().catch(() => {
+      if (!canceled) setError('تعذّر تحميل أقنعة SVG لهذه البطاقة.');
+    });
+    return () => {
+      canceled = true;
+    };
+  }, [effectiveKind, initialOcclusion, resolvedMaskName, media]);
 
   const attachFile = async (file: File) => {
     setImgError('');
@@ -225,6 +365,7 @@ export function AnkiIoEditor({
   useEffect(() => {
     if (!isActive || mode !== 'create') return;
     const onPaste = (event: ClipboardEvent) => {
+      if (isEditableTarget(event.target)) return;
       const items = event.clipboardData?.items;
       if (!items) return;
       for (const item of items) {
@@ -272,7 +413,7 @@ export function AnkiIoEditor({
       else if (key === 'o') { event.preventDefault(); setTool('ellipse'); }
       else if (key === 'v') { event.preventDefault(); setTool('select'); }
       else if (key === 'h') { event.preventDefault(); setTool('pan'); }
-      else if (key === 'm') { event.preventDefault(); setHideAll(v => !v); }
+      else if (key === 'm' && effectiveKind === 'native') { event.preventDefault(); setHideAll(v => !v); }
       else if (key === 'delete' || key === 'backspace') {
         if (selectedId) { event.preventDefault(); deleteSelected(); }
       } else if (/^[1-9]$/.test(key)) {
@@ -322,7 +463,6 @@ export function AnkiIoEditor({
 
   const enterPinch = () => {
     const [a, b] = [...pointers.current.values()];
-    // Immediately cancel/discard any nascent single-pointer draw/drag/resize
     if (interaction.current?.type === 'move' || interaction.current?.type === 'resize') {
       setMasks(interaction.current.snapshot);
     }
@@ -365,7 +505,6 @@ export function AnkiIoEditor({
       return;
     }
 
-    // Select tool clicked on empty image area -> clear selection
     setSelectedId(undefined);
   };
 
@@ -512,8 +651,22 @@ export function AnkiIoEditor({
   };
 
   const selectedMask = masks.find(m => m.id === selectedId);
-  const editableMasks = masks.filter(m => m.shape === 'rect' || m.shape === 'ellipse');
-  const validSave = (mode === 'edit' || Boolean(attachedImage)) && editableMasks.length > 0 && Boolean(imgUrl);
+  // Keep rect, ellipse, AND polygon masks faithfully!
+  const savableMasks = masks.filter(m =>
+    m.shape === 'rect' || m.shape === 'ellipse' || (m.shape === 'polygon' && m.points && m.points.length >= 3),
+  );
+  const changedFieldsMap = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const name of optionalFieldNames) {
+      const val = fieldDraft[name] ?? '';
+      if (val !== (initialFields?.[name] ?? '')) out[name] = val;
+    }
+    return out;
+  }, [optionalFieldNames, fieldDraft, initialFields]);
+  const tagsChanged = initialTags !== undefined && !areTagSetsEqual(tags, initialTags);
+  const validSave = (mode === 'edit' || Boolean(attachedImage)) &&
+    (savableMasks.length > 0 || (mode === 'edit' && (Object.keys(changedFieldsMap).length > 0 || tagsChanged))) &&
+    Boolean(imgUrl || (mode === 'edit' && (Object.keys(changedFieldsMap).length > 0 || tagsChanged)));
 
   const handleSave = async () => {
     setError('');
@@ -521,27 +674,49 @@ export function AnkiIoEditor({
       setError('أرفق صورة وأضف قناعاً واحداً على الأقل.');
       return;
     }
-    const occlusion = serializeNativeIo(editableMasks, hideAll);
-    const ordinals = nativeIoOrdinals(editableMasks);
-    if (!occlusion || !ordinals.length) {
-      setError('الأقنعة المضافة غير صالحة.');
-      return;
-    }
-    const changedFields: Record<string, string> = {};
-    for (const name of optionalFieldNames) {
-      const val = fieldDraft[name] ?? '';
-      if (val !== (initialFields?.[name] ?? '')) changedFields[name] = val;
-    }
     setSaving(true);
     try {
+      const dims = resolvedDims ?? { width: 1000, height: 1000 };
+      let occlusion = '';
+      let ordinals: string[] = [];
+      let maskSvg: string | undefined;
+      let maskMedia: LocalMedia | undefined;
+      const targetMaskField = maskFieldName ??
+        (effectiveKind === 'io-one-by-one' ? 'I0' : effectiveKind === 'legacy-io-enhanced' ? 'Question Mask' : 'Occlusion');
+
+      if (effectiveKind === 'io-one-by-one') {
+        const rects = ioMasksToClosetRects(savableMasks, dims.width, dims.height);
+        occlusion = serializeIoOneByOne(rects);
+        ordinals = [...new Set(rects.map(r => String(r.ordinal)))];
+      } else if (effectiveKind === 'legacy-io-enhanced') {
+        maskSvg = serializeLegacyIoSvgMasks(savableMasks, dims.width, dims.height, { activeOrdinal, mode: 'question' });
+        maskMedia = await prepareSvgAttachment(maskSvg);
+        occlusion = maskSvg;
+        ordinals = nativeIoOrdinals(savableMasks);
+      } else {
+        occlusion = serializeNativeIo(savableMasks, hideAll);
+        ordinals = nativeIoOrdinals(savableMasks);
+      }
+
+      if (!occlusion && Object.keys(changedFieldsMap).length === 0 && !tagsChanged) {
+        setError('الأقنعة المضافة غير صالحة.');
+        return;
+      }
+
+      const normalizedTags = normalizeAnkiTags(tags);
       await onSave({
         deckId,
         image: attachedImage,
         occlusion,
         hideAllGuessOne: hideAll,
         fields: fieldDraft,
-        changedFields,
+        changedFields: changedFieldsMap,
         ordinals,
+        tags: normalizedTags,
+        maskSvg,
+        maskMedia,
+        maskFieldName: targetMaskField,
+        extraMedia: extraMedia.length > 0 ? extraMedia : undefined,
       });
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'تعذّر حفظ بطاقة إخفاء الصور.');
@@ -551,7 +726,7 @@ export function AnkiIoEditor({
   };
 
   return (
-    <div className="eq-anki-editor space-y-3" data-testid="anki-io-editor">
+    <div className="eq-anki-editor space-y-3" data-testid="anki-io-editor" data-io-kind={effectiveKind}>
       {mode === 'create' && (
         <div className="grid gap-3 sm:grid-cols-2">
           {decks && decks.length > 0 && (
@@ -650,10 +825,12 @@ export function AnkiIoEditor({
             <Plus className="w-3.5 h-3.5" aria-hidden="true" /> مجموعة جديدة
           </button>
         </div>
-        <button type="button" className={hideAll ? btnActive : btn} data-testid="anki-io-hide-mode"
-          aria-pressed={hideAll} onClick={() => setHideAll(v => !v)}>
-          {hideAll ? 'إخفاء الكل وتخمين واحد' : 'إخفاء واحد وتخمين واحد'}
-        </button>
+        {effectiveKind === 'native' && (
+          <button type="button" className={hideAll ? btnActive : btn} data-testid="anki-io-hide-mode"
+            aria-pressed={hideAll} onClick={() => setHideAll(v => !v)}>
+            {hideAll ? 'إخفاء الكل وتخمين واحد' : 'إخفاء واحد وتخمين واحد'}
+          </button>
+        )}
       </div>
 
       {/* Canvas Viewport */}
@@ -674,8 +851,19 @@ export function AnkiIoEditor({
             transformOrigin: 'top center',
           }}>
             <div className="relative inline-block max-w-full leading-none">
-              <img ref={imgRef} src={imgUrl} alt="صورة للتعديل" draggable={false}
-                className="block h-auto max-h-[60vh] max-w-full select-none" />
+              <img
+                ref={imgRef}
+                src={imgUrl}
+                alt="صورة للتعديل"
+                draggable={false}
+                onLoad={e => {
+                  const el = e.currentTarget;
+                  if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+                    setImgDims({ width: el.naturalWidth, height: el.naturalHeight });
+                  }
+                }}
+                className="block h-auto max-h-[60vh] max-w-full select-none"
+              />
               <svg className="absolute inset-0 h-full w-full" viewBox="0 0 1 1" preserveAspectRatio="none"
                 data-testid="anki-io-editor-svg">
                 {[...masks, ...(draftMask ? [draftMask] : [])].map(mask => {
@@ -745,25 +933,44 @@ export function AnkiIoEditor({
         )}
       </div>
 
-      {/* Optional text fields */}
+      {/* Optional rich text fields */}
       {optionalFieldNames.length > 0 && (
-        <div className="grid gap-2">
+        <div className="grid gap-3">
           {optionalFieldNames.map(name => (
-            <label key={name} className="grid gap-1 text-sm font-medium">
-              {name}
-              <textarea className={fieldInput} dir="auto" rows={2} value={fieldDraft[name] ?? ''}
-                data-testid={`anki-io-field-${name}`}
-                onChange={e => setFieldDraft(curr => ({ ...curr, [name]: e.target.value }))} />
-            </label>
+            <div key={name} className="grid gap-1 text-sm font-medium">
+              <span dir="auto">{name}</span>
+              <AnkiRichTextEditor
+                testId={`anki-io-field-${name}`}
+                value={fieldDraft[name] ?? ''}
+                disabled={saving}
+                rows={2}
+                minHeight={72}
+                showClozeTools={false}
+                readCardMedia={media}
+                onAddMedia={item => {
+                  setExtraMedia(curr => curr.some(m => m.id === item.id) ? curr : [...curr, item]);
+                }}
+                onError={setError}
+                onChange={nextHtml => setFieldDraft(curr => ({ ...curr, [name]: nextHtml }))}
+              />
+            </div>
           ))}
         </div>
       )}
+
+      <AnkiTagInput
+        tags={tags}
+        onChange={setTags}
+        availableTags={availableTags}
+        disabled={saving}
+        testIdPrefix="anki-io-tags"
+      />
 
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs text-[var(--eq-ink-secondary)]" data-testid="anki-io-summary">
-          الأقنعة: {editableMasks.length} · البطاقات: {nativeIoOrdinals(editableMasks).length}
+          الأقنعة: {savableMasks.length} · البطاقات: {effectiveKind === 'io-one-by-one' ? Math.max(savableMasks.length > 0 ? 1 : 0, nativeIoOrdinals(savableMasks).length) : nativeIoOrdinals(savableMasks).length}
         </span>
         <div className="flex gap-2">
           {onCancel && (

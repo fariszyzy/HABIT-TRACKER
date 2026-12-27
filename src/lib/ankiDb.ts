@@ -311,6 +311,28 @@ export class AnkiDb {
     );
   }
 
+  async readAllTags(profileId: string): Promise<string[]> {
+    if (!profileId) return [];
+    return this.run(['notes'], 'readonly', async tx => {
+      const seen = new Set<string>();
+      const out: string[] = [];
+      const rows = await this.entries<PcNote>(tx, 'notes', profileId);
+      for (const { value: note } of rows) {
+        for (const raw of note.tags ?? []) {
+          if (typeof raw !== 'string') continue;
+          const tag = raw.trim();
+          if (!tag) continue;
+          const key = tag.toLowerCase();
+          if (!seen.has(key)) {
+            seen.add(key);
+            out.push(tag);
+          }
+        }
+      }
+      return out.sort((a, b) => a.localeCompare(b));
+    });
+  }
+
   async profiles() {
     return this.run(['collections', 'settings'], 'readonly', async tx => ({
       profiles: (await this.entries<CollectionMeta>(tx, 'collections')).map(entry => entry.value),
@@ -519,6 +541,9 @@ export class AnkiDb {
       }
       this.enqueue(tx, event);
       this.put(tx, 'noteEdits', key, event);
+      if (event.tags !== undefined) {
+        this.put(tx, 'notes', key, { ...note, tags: [...event.tags] });
+      }
     });
   }
 
@@ -648,7 +673,15 @@ export class AnkiDb {
       if ((await this.get<Progress>(tx, 'progress', key))?.id === event.id) tx.objectStore('progress').delete(key);
     } else if (event.kind === 'note-edit') {
       const key = [event.profileId, event.noteId];
-      if ((await this.get<NoteEditEvent>(tx, 'noteEdits', key))?.id === event.id) tx.objectStore('noteEdits').delete(key);
+      if ((await this.get<NoteEditEvent>(tx, 'noteEdits', key))?.id === event.id) {
+        tx.objectStore('noteEdits').delete(key);
+        if (event.baseTags !== undefined) {
+          const note = await this.get<PcNote>(tx, 'notes', key);
+          if (note && note.mod === event.baseRevision.note) {
+            this.put(tx, 'notes', key, { ...note, tags: [...event.baseTags] });
+          }
+        }
+      }
     } else if (event.kind === 'card-suspend' && event.suspended) {
       const key = [event.profileId, event.cardId];
       const card = await this.get<PcCard>(tx, 'cards', key);

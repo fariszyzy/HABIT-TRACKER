@@ -404,8 +404,15 @@ export function eventManifest(
       ...shared, edited_at: event.createdAt, fields: event.fields,
       ...(event.kind === 'note-edit' ? {
         base_revision: event.baseRevision,
-        ...(event.baseFields ? { base_fields: event.baseFields } : {}),
-      } : { kind: event.kind, model_id: event.modelId, deck_id: event.deckId, temporary_cards: event.temporaryCards }),
+        ...(event.baseFields !== undefined
+          ? { base_fields: Object.keys(event.fields).length > 0 ? event.baseFields : {} }
+          : (Object.keys(event.fields).length === 0 ? { base_fields: {} } : {})),
+        ...(event.tags !== undefined ? { tags: event.tags } : {}),
+        ...(event.tags !== undefined && event.baseTags !== undefined ? { baseTags: event.baseTags } : {}),
+      } : {
+        kind: event.kind, model_id: event.modelId, deck_id: event.deckId, temporary_cards: event.temporaryCards,
+        ...(event.tags !== undefined ? { tags: event.tags } : {}),
+      }),
     }] : [],
     ...(event.kind === 'card-suspend' ? {
       card_operations: [{

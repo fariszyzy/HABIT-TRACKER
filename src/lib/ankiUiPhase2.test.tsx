@@ -1269,7 +1269,9 @@ describe('Phase 2 Anki UI components', () => {
 
     // Safe validation keeps legitimate Anki formatting/sound/cloze and rejects unsafe/broken edits.
     assert.equal(isSafeComposedFieldEdit(parts.text, editorValueToFieldText('Inhibit {{c1::NKCC2}} [sound:loop.mp3]\nLine 2', parts)), true);
-    assert.equal(isSafeComposedFieldEdit(parts.text, 'Inhibit {{c2::NKCC2}}'), false);
+    assert.equal(isSafeComposedFieldEdit(parts.text, 'Inhibit {{c2::NKCC2}}'), true);
+    assert.equal(isSafeComposedFieldEdit(parts.text, 'Inhibit {{c0::NKCC2}}'), false);
+    assert.equal(isSafeComposedFieldEdit(parts.text, 'Inhibit {{c1::unclosed'), false);
     assert.equal(isSafeComposedFieldEdit(parts.text, '<script>alert(1)</script>'), false);
     assert.equal(isSafeComposedFieldEdit(parts.text, '<img src="blob:http://x/y">'), false);
 
