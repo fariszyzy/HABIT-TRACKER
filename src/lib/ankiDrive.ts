@@ -7,7 +7,7 @@ const scope = 'https://www.googleapis.com/auth/drive.file';
 const clientId = '607987178129-oker83jaj9p9ccafg9d86hal0t8al21g.apps.googleusercontent.com';
 const folderMime = 'application/vnd.google-apps.folder';
 const marker = { key: 'htAnkiSyncRoot', value: 'htanki-v1-48ba17df' };
-const fileFields = 'id,name,mimeType,parents,appProperties,trashed,size,sha256Checksum';
+const fileFields = 'id,name,mimeType,parents,appProperties,trashed,size,sha256Checksum,modifiedTime,headRevisionId';
 const driveApi = 'https://www.googleapis.com/drive/v3';
 const uploadApi = 'https://www.googleapis.com/upload/drive/v3';
 interface TokenReply { access_token?: string; expires_in?: number; error?: string; scope?: string }
@@ -56,9 +56,17 @@ export interface DriveToken { value: string; expiresAt: number }
 
 export const DRIVE_TOKEN_TIMEOUT_MS = 45_000;
 
-export function requestDriveToken(timeoutMs = DRIVE_TOKEN_TIMEOUT_MS): Promise<DriveToken> {
+export interface RequestDriveTokenOptions {
+  prompt?: '' | 'select_account';
+}
+
+export function requestDriveToken(
+  timeoutMs = DRIVE_TOKEN_TIMEOUT_MS,
+  options: RequestDriveTokenOptions = {},
+): Promise<DriveToken> {
   const oauth = gis();
   if (!oauth) return Promise.reject(new Error('حمّل تسجيل الدخول أولاً ثم اضغط مرة أخرى.'));
+  const prompt = options.prompt ?? 'select_account';
   return new Promise((resolve, reject) => {
     let settled = false;
     const clear = () => globalThis.clearTimeout(timer);
@@ -90,14 +98,14 @@ export function requestDriveToken(timeoutMs = DRIVE_TOKEN_TIMEOUT_MS): Promise<D
           finishResolve({ value: reply.access_token, expiresAt: Date.now() + expires * 1000 });
         },
         error_callback: fail,
-      }).requestAccessToken({ prompt: 'select_account' });
+      }).requestAccessToken({ prompt });
     } catch {
       fail();
     }
   });
 }
 
-interface DriveFile {
+export interface DriveFile {
   id: string;
   name: string;
   mimeType: string;
@@ -106,6 +114,36 @@ interface DriveFile {
   trashed?: boolean;
   size?: string;
   sha256Checksum?: string;
+  modifiedTime?: string;
+  headRevisionId?: string;
+}
+
+export interface DriveAccountProfile {
+  displayName: string;
+  emailAddress: string;
+}
+
+export async function fetchDriveAccountProfile(
+  token: DriveToken,
+  signal?: AbortSignal,
+): Promise<DriveAccountProfile> {
+  if (Date.now() >= token.expiresAt) throw new DriveError(401);
+  const url = new URL(driveApi + '/about');
+  url.searchParams.set('fields', 'user(displayName,emailAddress)');
+  const timeout = AbortSignal.timeout(15_000);
+  const response = await fetch(url, {
+    headers: { Authorization: 'Bearer ' + token.value },
+    cache: 'no-store',
+    redirect: 'error',
+    credentials: 'omit',
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  });
+  if (!response.ok) throw new DriveError(response.status);
+  const data = await response.json() as { user?: { displayName?: string; emailAddress?: string } };
+  return {
+    displayName: typeof data.user?.displayName === 'string' ? data.user.displayName : '',
+    emailAddress: typeof data.user?.emailAddress === 'string' ? data.user.emailAddress : '',
+  };
 }
 
 export class DriveError extends Error {
@@ -235,6 +273,106 @@ export class AnkiDrive {
       throw new Error('تعذّر التحقق من محتوى الملف في Drive.');
     }
     return uploaded.id;
+  }
+
+  async findAppFile(parent: string, name: string, propKey: string, propValue: string): Promise<DriveFile | undefined> {
+    if (!validId(parent)) throw new Error('معرّف مجلد Drive غير صالح.');
+    const safePropKey = propKey.replace(/'/g, '');
+    const safePropValue = propValue.replace(/'/g, '');
+    const found = await this.list(
+      "'" + parent + "' in parents and trashed = false and appProperties has { key='" +
+      safePropKey + "' and value='" + safePropValue + "' }",
+    );
+    if (found.length === 1 && validId(found[0].id)) return found[0];
+    if (found.length > 1) {
+      // Deterministic newest match if duplicates ever occurred on two offline devices creating simultaneously
+      return [...found]
+        .filter(file => validId(file.id) && !file.trashed)
+        .sort((a, b) => (b.modifiedTime ?? '').localeCompare(a.modifiedTime ?? ''))[0];
+    }
+    const safeName = name.replace(/'/g, '');
+    const byName = await this.list(
+      "'" + parent + "' in parents and trashed = false and name = '" + safeName + "'",
+    );
+    if (!byName.length) return undefined;
+    return [...byName]
+      .filter(file => validId(file.id) && !file.trashed)
+      .sort((a, b) => (b.modifiedTime ?? '').localeCompare(a.modifiedTime ?? ''))[0];
+  }
+
+  async getFileMeta(id: string): Promise<DriveFile> {
+    return this.get(id);
+  }
+
+  async downloadJson<T>(id: string): Promise<T> {
+    if (!validId(id)) throw new Error('معرّف ملف Drive غير صالح.');
+    if (Date.now() >= this.token.expiresAt) throw new DriveError(401);
+    const url = new URL(driveApi + '/files/' + id);
+    url.searchParams.set('alt', 'media');
+    const timeout = AbortSignal.timeout(60_000);
+    const response = await fetch(url, {
+      headers: { Authorization: 'Bearer ' + this.token.value },
+      cache: 'no-store',
+      redirect: 'error',
+      credentials: 'omit',
+      signal: this.signal ? AbortSignal.any([this.signal, timeout]) : timeout,
+    }).catch(cause => {
+      throw new Error('تعذّر تحميل بيانات المزامنة من Drive.', { cause });
+    });
+    if (!response.ok) throw new DriveError(response.status);
+    return response.json() as Promise<T>;
+  }
+
+  async createAppJsonFile(
+    parent: string,
+    name: string,
+    appProperties: Record<string, string>,
+    payload: unknown,
+  ): Promise<DriveFile> {
+    if (!validId(parent)) throw new Error('معرّف مجلد Drive غير صالح.');
+    const boundary = 'eqaa-' + crypto.randomUUID();
+    const delimiter = '--' + boundary + '\r\n';
+    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+    const metadata = { name, parents: [parent], mimeType: 'application/json', appProperties };
+    const body = new Blob([
+      delimiter + 'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
+      JSON.stringify(metadata) + '\r\n',
+      delimiter + 'Content-Type: application/json\r\n\r\n', blob,
+      '\r\n--' + boundary + '--\r\n',
+    ]);
+    const url = new URL(uploadApi + '/files');
+    url.search = new URLSearchParams({ uploadType: 'multipart', fields: fileFields }).toString();
+    return this.call<DriveFile>(url, {
+      method: 'POST',
+      body,
+      headers: { 'Content-Type': 'multipart/related; boundary=' + boundary },
+    });
+  }
+
+  async updateAppJsonFile(
+    id: string,
+    name: string,
+    appProperties: Record<string, string>,
+    payload: unknown,
+  ): Promise<DriveFile> {
+    if (!validId(id)) throw new Error('معرّف ملف Drive غير صالح.');
+    const boundary = 'eqaa-' + crypto.randomUUID();
+    const delimiter = '--' + boundary + '\r\n';
+    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+    const metadata = { name, mimeType: 'application/json', appProperties };
+    const body = new Blob([
+      delimiter + 'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
+      JSON.stringify(metadata) + '\r\n',
+      delimiter + 'Content-Type: application/json\r\n\r\n', blob,
+      '\r\n--' + boundary + '--\r\n',
+    ]);
+    const url = new URL(uploadApi + '/files/' + id);
+    url.search = new URLSearchParams({ uploadType: 'multipart', fields: fileFields }).toString();
+    return this.call<DriveFile>(url, {
+      method: 'PATCH',
+      body,
+      headers: { 'Content-Type': 'multipart/related; boundary=' + boundary },
+    });
   }
 }
 

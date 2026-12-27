@@ -1,23 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, User } from 'firebase/auth';
-import { auth, signInWithGoogle, signOutUser } from '../lib/firebase';
 import {
-  createCloudHabit,
-  deleteCloudHabit,
-  deleteCloudHabitsAndLogs,
-  ensureUserProfile,
-  hasAnyCloudHabits,
-  mergeLocalDataToCloud,
-  reorderCloudHabits,
-  setCloudDayNote,
-  setCloudHabitArchived,
-  setCloudLogNote,
-  setCloudLogStatus,
-  subscribeUserDayNotes,
-  subscribeUserHabits,
-  subscribeUserLogs,
-  updateCloudHabit,
-} from '../lib/firestoreStore';
+  connectGoogleDriveInteractive,
+  disconnectGoogleDrive,
+  hydrateGoogleDriveAuth,
+  refreshDriveAccessTokenSilently,
+  setGoogleDriveAuthError,
+  useGoogleDriveAuth,
+} from '../lib/googleDriveAuth';
+import {
+  initEqaaSyncMeta,
+  recordEqaaDeletes,
+  recordEqaaUpserts,
+  scheduleEqaaDriveSync,
+  subscribeEqaaStateChanged,
+  syncEqaaStateWithDrive,
+  useEqaaSyncStatus,
+} from '../lib/eqaaDriveSync';
 import {
   DayNotesMap,
   Habit,
@@ -27,11 +25,9 @@ import {
   HabitLogsMap,
   HABIT_CONSTRAINTS,
 } from '../types/habit';
-import { formatHabitsCount, formatLocalHabitsCount } from '../utils/arabicGrammar';
+import { formatHabitsCount } from '../utils/arabicGrammar';
 import {
-  applyOptimisticLogOverrides,
   makeLogKey,
-  OptimisticLogOverride,
   sanitizeHabitInput,
   toLocalDateKey,
 } from '../utils/habitEngine';
@@ -159,173 +155,118 @@ function generateHabitId(): string {
   return `hab_${Date.now().toString(36)}_${rand}`;
 }
 
+function persistLocalBundle(next: LocalState): void {
+  try {
+    localStorage.setItem(LOCAL_HABITS_KEY, JSON.stringify(next.habits));
+    localStorage.setItem(LOCAL_LOGS_KEY, JSON.stringify(next.logs));
+    localStorage.setItem(LOCAL_EXCUSES_KEY, JSON.stringify(next.excuses));
+    localStorage.setItem(LOCAL_LOG_NOTES_KEY, JSON.stringify(next.logNotes));
+    localStorage.setItem(LOCAL_DAY_NOTES_KEY, JSON.stringify(next.dayNotes));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function useHabitStore() {
   const [todayKey] = useState<string>(() => toLocalDateKey(new Date()));
   const [localData, setLocalData] = useState<LocalState>(() =>
     loadLocalHabitsState(toLocalDateKey(new Date()))
   );
 
-  const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
-  const [cloudHabits, setCloudHabits] = useState<Habit[]>([]);
-  const [cloudLogs, setCloudLogs] = useState<HabitLogsMap>({});
-  const [cloudExcuses, setCloudExcuses] = useState<HabitExcusesMap>({});
-  const [cloudLogNotes, setCloudLogNotes] = useState<HabitLogNotesMap>({});
-  const [cloudDayNotes, setCloudDayNotes] = useState<{ uid: string; notes: DayNotesMap } | null>(null);
-  const [dayNotesReadyUid, setDayNotesReadyUid] = useState<string | null>(null);
-  const [cloudLoaded, setCloudLoaded] = useState(false);
-  const [syncError, setSyncError] = useState<string | null>(null);
+  const driveAuth = useGoogleDriveAuth();
+  const syncStatus = useEqaaSyncStatus();
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
-  const [isMigrating, setIsMigrating] = useState(false);
-  const [isAuthBusy, setIsAuthBusy] = useState(false);
-  const [optimisticOverrides, setOptimisticOverrides] = useState<
-    Record<string, OptimisticLogOverride>
-  >({});
+  const [localSyncError, setLocalSyncError] = useState<string | null>(null);
 
-  const existingLogIdsRef = useRef<Set<string>>(new Set());
-  const existingDayNoteIdsRef = useRef<Set<string>>(new Set());
-  const dayNotesAuthUidRef = useRef<string | null>(null);
   const localDataRef = useRef(localData);
   localDataRef.current = localData;
-  const localDayNotesRef = useRef(localData.dayNotes);
-  localDayNotesRef.current = localData.dayNotes;
-  const logWriteQueuesRef = useRef<Map<string, Promise<void>>>(new Map());
-  const seqRef = useRef(0);
-  const optimisticRef = useRef<Record<string, OptimisticLogOverride>>({});
+  const initialPullDoneRef = useRef(false);
 
-  // Persist local state safely
-  useEffect(() => {
-    try {
-      localStorage.setItem(LOCAL_HABITS_KEY, JSON.stringify(localData.habits));
-      localStorage.setItem(LOCAL_LOGS_KEY, JSON.stringify(localData.logs));
-      localStorage.setItem(LOCAL_EXCUSES_KEY, JSON.stringify(localData.excuses));
-      localStorage.setItem(LOCAL_LOG_NOTES_KEY, JSON.stringify(localData.logNotes));
-      localStorage.setItem(LOCAL_DAY_NOTES_KEY, JSON.stringify(localData.dayNotes));
-    } catch {
-      // ignore storage errors
-    }
-  }, [localData]);
-
-  // Listen to Firebase Auth state
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (nextUser) => {
-      const nextUid = nextUser?.uid ?? null;
-      if (dayNotesAuthUidRef.current !== nextUid) {
-        dayNotesAuthUidRef.current = nextUid;
-        setCloudDayNotes(null);
-        setDayNotesReadyUid(null);
-        existingDayNoteIdsRef.current = new Set();
-      }
-      setUser(nextUser);
-      setAuthReady(true);
-      setSyncError(null);
-      if (!nextUser) {
-        setCloudLoaded(false);
-        setCloudHabits([]);
-        setCloudLogs({});
-        setCloudExcuses({});
-        setCloudLogNotes({});
-        setOptimisticOverrides({});
-        optimisticRef.current = {};
-        existingLogIdsRef.current = new Set();
-        logWriteQueuesRef.current.clear();
-      }
-    });
-    return unsub;
+  const changeLocalData = useCallback((updater: (prev: LocalState) => LocalState): LocalState => {
+    const next = updater(localDataRef.current);
+    localDataRef.current = next;
+    persistLocalBundle(next);
+    setLocalData(next);
+    return next;
   }, []);
 
-  // Subscribe to Firestore when authenticated
-  const uid = user?.uid;
+  // Hydrate unified Google Drive auth & sync metadata once on mount
   useEffect(() => {
-    if (!authReady || !uid) return;
-    let active = true;
-    let unsubHabits: (() => void) | undefined;
-    let unsubLogs: (() => void) | undefined;
-    let unsubDayNotes: (() => void) | undefined;
+    void hydrateGoogleDriveAuth();
+    void initEqaaSyncMeta();
+  }, []);
 
-    ensureUserProfile(uid, user?.displayName || 'مستخدم إيقاع')
-      .then(() => {
-        if (!active) return;
-        unsubHabits = subscribeUserHabits(
-          uid,
-          (items) => {
-            setCloudHabits(items);
-            setCloudLoaded(true);
-          },
-          (err) => {
-            setSyncError(err instanceof Error ? err.message : 'تعذر تحميل العادات من السحابة.');
-          }
-        );
-        unsubLogs = subscribeUserLogs(
-          uid,
-          (map, excusesMap, notesMap, existingIds) => {
-            existingLogIdsRef.current = existingIds;
-            setCloudLogs(map);
-            setCloudExcuses(excusesMap);
-            setCloudLogNotes(notesMap);
-          },
-          (err) => {
-            setSyncError(err instanceof Error ? err.message : 'تعذر تحميل السجلات من السحابة.');
-          }
-        );
-        unsubDayNotes = subscribeUserDayNotes(
-          uid,
-          (notesMap, existingDates, fromCache) => {
-            if (!active || auth.currentUser?.uid !== uid) return;
-            existingDayNoteIdsRef.current = existingDates;
-            setCloudDayNotes({ uid, notes: notesMap });
-            if (!fromCache) setDayNotesReadyUid(uid);
-          },
-          (err) => {
-            if (!active || auth.currentUser?.uid !== uid) return;
-            setDayNotesReadyUid(null);
-            setSyncError(err instanceof Error ? err.message : 'تعذر تحميل ملاحظات الأيام.');
-          }
-        );
-      })
-      .catch((err) => {
-        if (active) {
-          setSyncError(err instanceof Error ? err.message : 'تعذر تهيئة حساب السحابة.');
-        }
-      });
+  // Listen for merged remote updates written by eqaaDriveSync
+  useEffect(() => {
+    return subscribeEqaaStateChanged((snapshot) => {
+      const next: LocalState = {
+        habits: snapshot.habits.map((h, i) => normalizeHabit(h, i)),
+        logs: snapshot.logs,
+        excuses: snapshot.excuses,
+        logNotes: snapshot.logNotes,
+        dayNotes: snapshot.dayNotes,
+      };
+      localDataRef.current = next;
+      setLocalData(next);
+    });
+  }, []);
 
-    return () => {
-      active = false;
-      if (unsubHabits) unsubHabits();
-      if (unsubLogs) unsubLogs();
-      if (unsubDayNotes) unsubDayNotes();
+  // Pull & merge on Drive connect, startup, visibility return, and coming back online
+  useEffect(() => {
+    if (!driveAuth.hydrated) return;
+
+    const triggerPull = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (driveAuth.status === 'connected') {
+        void syncEqaaStateWithDrive();
+      } else if (driveAuth.status === 'needs_reconnect') {
+        void refreshDriveAccessTokenSilently().then((token) => {
+          if (token) void syncEqaaStateWithDrive({ token });
+        });
+      }
     };
-  }, [authReady, uid, user?.displayName]);
 
-  const useCloudView = Boolean(user && cloudLoaded);
-  const habits = useCloudView ? cloudHabits : localData.habits;
-  const mergedCloud = useMemo(
-    () =>
-      useCloudView
-        ? applyOptimisticLogOverrides(cloudLogs, cloudExcuses, optimisticOverrides)
-        : null,
-    [useCloudView, cloudLogs, cloudExcuses, optimisticOverrides]
-  );
-  const logs = mergedCloud ? mergedCloud.logs : localData.logs;
-  const excuses = mergedCloud ? mergedCloud.excuses : localData.excuses;
-  const logNotes = useCloudView ? cloudLogNotes : localData.logNotes;
-  const dayNotesReady = authReady && (!uid || dayNotesReadyUid === uid);
-  const dayNotes = uid
-    ? (cloudDayNotes?.uid === uid ? cloudDayNotes.notes : {})
-    : (authReady ? localData.dayNotes : {});
+    if (driveAuth.status === 'connected' && !initialPullDoneRef.current) {
+      initialPullDoneRef.current = true;
+      triggerPull();
+    } else if (driveAuth.status !== 'connected') {
+      initialPullDoneRef.current = false;
+    }
 
-  const effectiveLogsRef = useRef<HabitLogsMap>(logs);
-  const effectiveExcusesRef = useRef<HabitExcusesMap>(excuses);
-  const logNotesRef = useRef<HabitLogNotesMap>(logNotes);
-  effectiveLogsRef.current = logs;
-  effectiveExcusesRef.current = excuses;
-  logNotesRef.current = logNotes;
+    const onVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        triggerPull();
+      }
+    };
+    const onOnline = () => triggerPull();
 
-  const clearSyncError = useCallback(() => setSyncError(null), []);
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [driveAuth.hydrated, driveAuth.status]);
+
+  const user = driveAuth.user;
+  const authReady = driveAuth.hydrated;
+  const isConnected = driveAuth.status === 'connected';
+  const habits = localData.habits;
+  const logs = localData.logs;
+  const excuses = localData.excuses;
+  const logNotes = localData.logNotes;
+  const dayNotes = localData.dayNotes;
+  const dayNotesReady = true;
+
+  const syncError = localSyncError ?? syncStatus.lastError ?? driveAuth.error;
+  const clearSyncError = useCallback(() => {
+    setLocalSyncError(null);
+    setGoogleDriveAuthError(null);
+  }, []);
 
   const isDemoSeedOnly = useMemo(
-    () => !user && localData.habits.length > 0 && localData.habits.every((h) => isSeedHabitId(h.id)),
-    [user, localData.habits]
+    () => !user && habits.length > 0 && habits.every((h) => isSeedHabitId(h.id)),
+    [user, habits]
   );
 
   const demoHabitCount = useMemo(
@@ -333,115 +274,96 @@ export function useHabitStore() {
     [habits]
   );
 
-  const unsyncedLocalCount = useMemo(() => {
-    if (!user || !cloudLoaded) return 0;
-    const cloudIds = new Set(cloudHabits.map((h) => h.id));
-    return localData.habits.filter((h) => !cloudIds.has(h.id)).length;
-  }, [user, cloudLoaded, cloudHabits, localData.habits]);
-
   const addHabit = useCallback(
     async (rawInput: HabitFormInput): Promise<Habit> => {
       const clean = sanitizeHabitInput(rawInput);
       const id = generateHabitId();
-      const nextOrder = habits.length > 0 ? Math.max(...habits.map((h) => h.order)) + 1 : 0;
+      const currentHabits = localDataRef.current.habits;
+      const nextOrder = currentHabits.length > 0 ? Math.max(...currentHabits.map((h) => h.order)) + 1 : 0;
       const newHabit: Habit = {
         id,
         ...clean,
         archived: false,
         order: nextOrder,
       };
-
-      if (user) {
-        await createCloudHabit(user.uid, id, clean, nextOrder);
-      } else {
-        setLocalData((prev) => ({
-          ...prev,
-          habits: [...prev.habits, newHabit],
-        }));
-      }
+      changeLocalData((prev) => ({
+        ...prev,
+        habits: [...prev.habits, newHabit],
+      }));
+      recordEqaaUpserts('habits', [id]);
+      scheduleEqaaDriveSync();
       return newHabit;
     },
-    [habits, user]
+    [changeLocalData]
   );
 
   const ensureLinkedHabit = useCallback(
     async (habitId: string, rawInput: HabitFormInput): Promise<Habit> => {
-      const existing = habits.find((h) => h.id === habitId);
+      const currentHabits = localDataRef.current.habits;
+      const existing = currentHabits.find((h) => h.id === habitId);
       if (existing) {
         if (existing.archived) {
-          if (user) {
-            await setCloudHabitArchived(user.uid, habitId, false);
-          } else {
-            setLocalData((prev) => ({
-              ...prev,
-              habits: prev.habits.map((h) => (h.id === habitId ? { ...h, archived: false } : h)),
-            }));
-          }
+          changeLocalData((prev) => ({
+            ...prev,
+            habits: prev.habits.map((h) => (h.id === habitId ? { ...h, archived: false } : h)),
+          }));
+          recordEqaaUpserts('habits', [habitId]);
+          scheduleEqaaDriveSync();
           return { ...existing, archived: false };
         }
         return existing;
       }
 
       const clean = sanitizeHabitInput(rawInput);
-      const nextOrder = habits.length > 0 ? Math.max(...habits.map((h) => h.order)) + 1 : 0;
+      const nextOrder = currentHabits.length > 0 ? Math.max(...currentHabits.map((h) => h.order)) + 1 : 0;
       const created: Habit = {
         id: habitId,
         ...clean,
         archived: false,
         order: nextOrder,
       };
-
-      if (user) {
-        await createCloudHabit(user.uid, habitId, clean, nextOrder);
-      } else {
-        setLocalData((prev) => {
-          if (prev.habits.some((h) => h.id === habitId)) return prev;
-          return {
-            ...prev,
-            habits: [...prev.habits, created],
-          };
-        });
-      }
+      changeLocalData((prev) => {
+        if (prev.habits.some((h) => h.id === habitId)) return prev;
+        return {
+          ...prev,
+          habits: [...prev.habits, created],
+        };
+      });
+      recordEqaaUpserts('habits', [habitId]);
+      scheduleEqaaDriveSync();
       return created;
     },
-    [habits, user]
+    [changeLocalData]
   );
 
   const updateHabit = useCallback(
     async (habitId: string, rawInput: HabitFormInput): Promise<void> => {
       const clean = sanitizeHabitInput(rawInput);
-      const existing = habits.find((h) => h.id === habitId);
-      const order = existing?.order ?? 0;
-
-      if (user) {
-        await updateCloudHabit(user.uid, habitId, clean, order);
-      } else {
-        setLocalData((prev) => ({
-          ...prev,
-          habits: prev.habits.map((h) => (h.id === habitId ? { ...h, ...clean } : h)),
-        }));
-      }
+      changeLocalData((prev) => ({
+        ...prev,
+        habits: prev.habits.map((h) => (h.id === habitId ? { ...h, ...clean } : h)),
+      }));
+      recordEqaaUpserts('habits', [habitId]);
+      scheduleEqaaDriveSync();
     },
-    [habits, user]
+    [changeLocalData]
   );
 
   const setHabitArchived = useCallback(
     async (habitId: string, archived: boolean): Promise<void> => {
-      if (user) {
-        await setCloudHabitArchived(user.uid, habitId, archived);
-      } else {
-        setLocalData((prev) => ({
-          ...prev,
-          habits: prev.habits.map((h) => (h.id === habitId ? { ...h, archived } : h)),
-        }));
-      }
+      changeLocalData((prev) => ({
+        ...prev,
+        habits: prev.habits.map((h) => (h.id === habitId ? { ...h, archived } : h)),
+      }));
+      recordEqaaUpserts('habits', [habitId]);
+      scheduleEqaaDriveSync();
     },
-    [user]
+    [changeLocalData]
   );
 
   const moveHabitOrder = useCallback(
     async (habitId: string, direction: 'up' | 'down'): Promise<void> => {
-      const activeList = [...habits]
+      const activeList = [...localDataRef.current.habits]
         .filter((h) => !h.archived)
         .sort((a, b) => a.order - b.order);
       const idx = activeList.findIndex((h) => h.id === habitId);
@@ -456,186 +378,73 @@ export function useHabitStore() {
       const updates = reordered.map((h, i) => ({ id: h.id, order: i }));
       const orderMap = new Map(updates.map((u) => [u.id, u.order]));
 
-      if (user) {
-        await reorderCloudHabits(user.uid, updates);
-      } else {
-        setLocalData((prev) => ({
-          ...prev,
-          habits: prev.habits
-            .map((h) => (orderMap.has(h.id) ? { ...h, order: orderMap.get(h.id)! } : h))
-            .sort((a, b) => a.order - b.order),
-        }));
-      }
+      changeLocalData((prev) => ({
+        ...prev,
+        habits: prev.habits
+          .map((h) => (orderMap.has(h.id) ? { ...h, order: orderMap.get(h.id)! } : h))
+          .sort((a, b) => a.order - b.order),
+      }));
+      recordEqaaUpserts('habits', updates.map((u) => u.id));
+      scheduleEqaaDriveSync();
     },
-    [habits, user]
+    [changeLocalData]
   );
 
   const removeHabit = useCallback(
     async (habitId: string): Promise<void> => {
-      if (user) {
-        await deleteCloudHabit(user.uid, habitId);
-      } else {
-        setLocalData((prev) => {
-          const nextLogs: HabitLogsMap = {};
-          const nextExcuses: HabitExcusesMap = {};
-          const nextLogNotes: HabitLogNotesMap = {};
-          const prefix = `${habitId}_`;
-          for (const [k, v] of Object.entries(prev.logs)) {
-            if (!k.startsWith(prefix)) nextLogs[k] = v;
-          }
-          for (const [k, v] of Object.entries(prev.excuses)) {
-            if (!k.startsWith(prefix)) nextExcuses[k] = v;
-          }
-          for (const [k, v] of Object.entries(prev.logNotes)) {
-            if (!k.startsWith(prefix)) nextLogNotes[k] = v;
-          }
-          return {
-            ...prev,
-            habits: prev.habits.filter((h) => h.id !== habitId),
-            logs: nextLogs,
-            excuses: nextExcuses,
-            logNotes: nextLogNotes,
-          };
-        });
+      const removedLogs: string[] = [];
+      const removedExcuses: string[] = [];
+      const removedLogNotes: string[] = [];
+      const prefix = `${habitId}_`;
+      const prev = localDataRef.current;
+      for (const k of Object.keys(prev.logs)) {
+        if (k.startsWith(prefix)) removedLogs.push(k);
       }
-    },
-    [user]
-  );
-
-  const commitCloudLogStatus = useCallback(
-    (
-      uidToWrite: string,
-      habitId: string,
-      dateKey: string,
-      nextCompleted: boolean,
-      nextExcused: boolean
-    ): Promise<void> => {
-      const key = makeLogKey(habitId, dateKey);
-      const mySeq = ++seqRef.current;
-      const normalizedExcused = !nextCompleted && nextExcused;
-
-      // Apply optimistic state synchronously for instant 0ms UI feedback
-      const nextOverride: OptimisticLogOverride = {
-        completed: nextCompleted,
-        excused: normalizedExcused,
-        seq: mySeq,
-      };
-      optimisticRef.current = { ...optimisticRef.current, [key]: nextOverride };
-      setOptimisticOverrides(optimisticRef.current);
-      setSyncError(null);
-
-      // Update local ref immediately so rapid taps on the same habit never read stale state
-      if (nextCompleted) {
-        effectiveLogsRef.current = { ...effectiveLogsRef.current, [key]: true };
-        const exCopy = { ...effectiveExcusesRef.current };
-        delete exCopy[key];
-        effectiveExcusesRef.current = exCopy;
-      } else if (normalizedExcused) {
-        const lgCopy = { ...effectiveLogsRef.current };
-        delete lgCopy[key];
-        effectiveLogsRef.current = lgCopy;
-        effectiveExcusesRef.current = { ...effectiveExcusesRef.current, [key]: true };
-      } else {
-        const lgCopy = { ...effectiveLogsRef.current };
-        delete lgCopy[key];
-        effectiveLogsRef.current = lgCopy;
-        const exCopy = { ...effectiveExcusesRef.current };
-        delete exCopy[key];
-        effectiveExcusesRef.current = exCopy;
+      for (const k of Object.keys(prev.excuses)) {
+        if (k.startsWith(prefix)) removedExcuses.push(k);
+      }
+      for (const k of Object.keys(prev.logNotes)) {
+        if (k.startsWith(prefix)) removedLogNotes.push(k);
       }
 
-      const prevQueue = logWriteQueuesRef.current.get(key) ?? Promise.resolve();
-      const existingNote = logNotesRef.current[key] || '';
+      changeLocalData((curr) => {
+        const nextLogs: HabitLogsMap = {};
+        const nextExcuses: HabitExcusesMap = {};
+        const nextLogNotes: HabitLogNotesMap = {};
+        for (const [k, v] of Object.entries(curr.logs)) {
+          if (!k.startsWith(prefix)) nextLogs[k] = v;
+        }
+        for (const [k, v] of Object.entries(curr.excuses)) {
+          if (!k.startsWith(prefix)) nextExcuses[k] = v;
+        }
+        for (const [k, v] of Object.entries(curr.logNotes)) {
+          if (!k.startsWith(prefix)) nextLogNotes[k] = v;
+        }
+        return {
+          ...curr,
+          habits: curr.habits.filter((h) => h.id !== habitId),
+          logs: nextLogs,
+          excuses: nextExcuses,
+          logNotes: nextLogNotes,
+        };
+      });
 
-      const nextTask = prevQueue
-        .catch(() => {
-          // Allow subsequent queued writes for this key to run even if an earlier one failed
-        })
-        .then(async () => {
-          const knownExists = existingLogIdsRef.current.has(key);
-          try {
-            const wrote = await setCloudLogStatus(
-              uidToWrite,
-              habitId,
-              dateKey,
-              nextCompleted,
-              normalizedExcused,
-              existingNote,
-              knownExists
-            );
-            if (wrote) {
-              existingLogIdsRef.current.add(key);
-            }
-            // Mirror confirmed state into cloudLogs/cloudExcuses before clearing override to avoid flicker
-            if (optimisticRef.current[key]?.seq === mySeq) {
-              setCloudLogs((prev) => {
-                const copy = { ...prev };
-                if (nextCompleted) copy[key] = true;
-                else delete copy[key];
-                return copy;
-              });
-              setCloudExcuses((prev) => {
-                const copy = { ...prev };
-                if (normalizedExcused) copy[key] = true;
-                else delete copy[key];
-                return copy;
-              });
-              const rest = { ...optimisticRef.current };
-              delete rest[key];
-              optimisticRef.current = rest;
-              setOptimisticOverrides(rest);
-            }
-          } catch {
-            // Roll back optimistic override only if no newer tap superseded it
-            if (optimisticRef.current[key]?.seq === mySeq) {
-              const rest = { ...optimisticRef.current };
-              delete rest[key];
-              optimisticRef.current = rest;
-              setOptimisticOverrides(rest);
-              setSyncError('تعذّر حفظ التغيير في السحابة. تحقق من الاتصال وحاول مرة أخرى.');
-            }
-          }
-        })
-        .finally(() => {
-          if (logWriteQueuesRef.current.get(key) === nextTask) {
-            logWriteQueuesRef.current.delete(key);
-          }
-        });
-
-      logWriteQueuesRef.current.set(key, nextTask);
-      return nextTask;
+      const at = new Date().toISOString();
+      recordEqaaDeletes('habits', [habitId], at);
+      if (removedLogs.length) recordEqaaDeletes('logs', removedLogs, at);
+      if (removedExcuses.length) recordEqaaDeletes('excuses', removedExcuses, at);
+      if (removedLogNotes.length) recordEqaaDeletes('logNotes', removedLogNotes, at);
+      scheduleEqaaDriveSync();
     },
-    []
+    [changeLocalData]
   );
 
   const toggleCompletion = useCallback(
     async (habitId: string, dateKey: string): Promise<boolean> => {
       const key = makeLogKey(habitId, dateKey);
-      const nextCompleted = !effectiveLogsRef.current[key];
-
-      if (user && cloudLoaded) {
-        void commitCloudLogStatus(user.uid, habitId, dateKey, nextCompleted, false);
-        return nextCompleted;
-      }
-
-      if (user) {
-        try {
-          const wrote = await setCloudLogStatus(
-            user.uid,
-            habitId,
-            dateKey,
-            nextCompleted,
-            false,
-            logNotesRef.current[key] || ''
-          );
-          if (wrote) existingLogIdsRef.current.add(key);
-        } catch {
-          setSyncError('تعذّر حفظ الإنجاز في السحابة. حاول مرة أخرى.');
-        }
-        return nextCompleted;
-      }
-
-      setLocalData((prev) => {
+      const nextCompleted = !localDataRef.current.logs[key];
+      const hadExcuse = Boolean(localDataRef.current.excuses[key]);
+      changeLocalData((prev) => {
         const nextLogs = { ...prev.logs };
         const nextExcuses = { ...prev.excuses };
         if (nextCompleted) {
@@ -646,41 +455,27 @@ export function useHabitStore() {
         }
         return { ...prev, logs: nextLogs, excuses: nextExcuses };
       });
+      const at = new Date().toISOString();
+      if (nextCompleted) {
+        recordEqaaUpserts('logs', [key], at);
+        if (hadExcuse) recordEqaaDeletes('excuses', [key], at);
+      } else {
+        recordEqaaDeletes('logs', [key], at);
+      }
+      scheduleEqaaDriveSync();
       return nextCompleted;
     },
-    [user, cloudLoaded, commitCloudLogStatus]
+    [changeLocalData]
   );
 
   const setCompletionForDate = useCallback(
     async (habitId: string, dateKey: string, completed: boolean): Promise<void> => {
       const key = makeLogKey(habitId, dateKey);
-      if (Boolean(effectiveLogsRef.current[key]) === completed) {
+      if (Boolean(localDataRef.current.logs[key]) === completed) {
         return;
       }
-
-      if (user && cloudLoaded) {
-        void commitCloudLogStatus(user.uid, habitId, dateKey, completed, false);
-        return;
-      }
-
-      if (user) {
-        try {
-          const wrote = await setCloudLogStatus(
-            user.uid,
-            habitId,
-            dateKey,
-            completed,
-            false,
-            logNotesRef.current[key] || ''
-          );
-          if (wrote) existingLogIdsRef.current.add(key);
-        } catch {
-          setSyncError('تعذّر حفظ الإنجاز في السحابة. حاول مرة أخرى.');
-        }
-        return;
-      }
-
-      setLocalData((prev) => {
+      const hadExcuse = Boolean(localDataRef.current.excuses[key]);
+      changeLocalData((prev) => {
         const nextLogs = { ...prev.logs };
         const nextExcuses = { ...prev.excuses };
         if (completed) {
@@ -691,38 +486,24 @@ export function useHabitStore() {
         }
         return { ...prev, logs: nextLogs, excuses: nextExcuses };
       });
+      const at = new Date().toISOString();
+      if (completed) {
+        recordEqaaUpserts('logs', [key], at);
+        if (hadExcuse) recordEqaaDeletes('excuses', [key], at);
+      } else {
+        recordEqaaDeletes('logs', [key], at);
+      }
+      scheduleEqaaDriveSync();
     },
-    [user, cloudLoaded, commitCloudLogStatus]
+    [changeLocalData]
   );
 
   const toggleExcused = useCallback(
     async (habitId: string, dateKey: string): Promise<boolean> => {
       const key = makeLogKey(habitId, dateKey);
-      const nextExcused = !effectiveExcusesRef.current[key];
-
-      if (user && cloudLoaded) {
-        void commitCloudLogStatus(user.uid, habitId, dateKey, false, nextExcused);
-        return nextExcused;
-      }
-
-      if (user) {
-        try {
-          const wrote = await setCloudLogStatus(
-            user.uid,
-            habitId,
-            dateKey,
-            false,
-            nextExcused,
-            logNotesRef.current[key] || ''
-          );
-          if (wrote) existingLogIdsRef.current.add(key);
-        } catch {
-          setSyncError('تعذّر حفظ يوم العذر في السحابة. حاول مرة أخرى.');
-        }
-        return nextExcused;
-      }
-
-      setLocalData((prev) => {
+      const nextExcused = !localDataRef.current.excuses[key];
+      const hadLog = Boolean(localDataRef.current.logs[key]);
+      changeLocalData((prev) => {
         const nextLogs = { ...prev.logs };
         const nextExcuses = { ...prev.excuses };
         if (nextExcused) {
@@ -733,266 +514,158 @@ export function useHabitStore() {
         }
         return { ...prev, logs: nextLogs, excuses: nextExcuses };
       });
+      const at = new Date().toISOString();
+      if (nextExcused) {
+        recordEqaaUpserts('excuses', [key], at);
+        if (hadLog) recordEqaaDeletes('logs', [key], at);
+      } else {
+        recordEqaaDeletes('excuses', [key], at);
+      }
+      scheduleEqaaDriveSync();
       return nextExcused;
     },
-    [user, cloudLoaded, commitCloudLogStatus]
+    [changeLocalData]
   );
 
   const saveHabitLogNote = useCallback(
     async (habitId: string, dateKey: string, rawNote: string): Promise<void> => {
       const key = makeLogKey(habitId, dateKey);
       const clean = rawNote.trim().slice(0, HABIT_CONSTRAINTS.logNoteMaxLength);
-      const isDone = Boolean(effectiveLogsRef.current[key]);
-      const isExc = !isDone && Boolean(effectiveExcusesRef.current[key]);
-
-      if (user) {
-        const prevNote = logNotesRef.current[key];
-        if (cloudLoaded) {
-          setCloudLogNotes((prev) => {
-            const copy = { ...prev };
-            if (clean) copy[key] = clean;
-            else delete copy[key];
-            return copy;
-          });
-        }
-        const prevQueue = logWriteQueuesRef.current.get(key) ?? Promise.resolve();
-        const task = prevQueue
-          .catch(() => {})
-          .then(async () => {
-            const knownExists = existingLogIdsRef.current.has(key);
-            try {
-              const wrote = await setCloudLogNote(
-                user.uid,
-                habitId,
-                dateKey,
-                clean,
-                isDone,
-                isExc,
-                knownExists
-              );
-              if (wrote) existingLogIdsRef.current.add(key);
-            } catch {
-              setCloudLogNotes((prev) => {
-                const copy = { ...prev };
-                if (prevNote) copy[key] = prevNote;
-                else delete copy[key];
-                return copy;
-              });
-              setSyncError('تعذّر حفظ التحديث في السحابة. حاول مرة أخرى.');
-            }
-          })
-          .finally(() => {
-            if (logWriteQueuesRef.current.get(key) === task) {
-              logWriteQueuesRef.current.delete(key);
-            }
-          });
-        logWriteQueuesRef.current.set(key, task);
-        await task;
-      } else {
-        setLocalData((prev) => {
-          const nextLogNotes = { ...prev.logNotes };
-          if (clean) {
-            nextLogNotes[key] = clean;
-          } else {
-            delete nextLogNotes[key];
-          }
-          return { ...prev, logNotes: nextLogNotes };
-        });
-      }
+      changeLocalData((prev) => {
+        const nextLogNotes = { ...prev.logNotes };
+        if (clean) nextLogNotes[key] = clean;
+        else delete nextLogNotes[key];
+        return { ...prev, logNotes: nextLogNotes };
+      });
+      if (clean) recordEqaaUpserts('logNotes', [key]);
+      else recordEqaaDeletes('logNotes', [key]);
+      scheduleEqaaDriveSync();
     },
-    [user, cloudLoaded]
+    [changeLocalData]
   );
 
   const saveDayNote = useCallback(
     async (dateKey: string, rawContent: string): Promise<{ ok: boolean; error?: string }> => {
-      if (!dayNotesReady || (auth.currentUser?.uid ?? null) !== (uid ?? null)) {
-        return { ok: false, error: 'انتظر اكتمال تحميل ملاحظات اليوم.' };
-      }
       const clean = rawContent.trim().slice(0, HABIT_CONSTRAINTS.dayNoteMaxLength);
-      if (uid) {
-        try {
-          const knownExists = existingDayNoteIdsRef.current.has(dateKey) ? true : undefined;
-          const wrote = await setCloudDayNote(uid, dateKey, clean, knownExists);
-          if (wrote && auth.currentUser?.uid === uid) existingDayNoteIdsRef.current.add(dateKey);
-        } catch {
-          const error = 'تعذّر حفظ ملاحظة اليوم في السحابة. حاول مرة أخرى.';
-          if (auth.currentUser?.uid === uid) setSyncError(error);
-          return { ok: false, error };
-        }
-      } else {
-        const nextDayNotes = { ...localDayNotesRef.current };
-        if (clean) nextDayNotes[dateKey] = clean;
-        else delete nextDayNotes[dateKey];
-        try {
-          localStorage.setItem(LOCAL_DAY_NOTES_KEY, JSON.stringify(nextDayNotes));
-        } catch {
-          return { ok: false, error: 'تعذّر حفظ ملاحظة اليوم على هذا الجهاز.' };
-        }
-        localDayNotesRef.current = nextDayNotes;
-        setLocalData(prev => ({ ...prev, dayNotes: nextDayNotes }));
+      const nextDayNotes = { ...localDataRef.current.dayNotes };
+      if (clean) nextDayNotes[dateKey] = clean;
+      else delete nextDayNotes[dateKey];
+      try {
+        localStorage.setItem(LOCAL_DAY_NOTES_KEY, JSON.stringify(nextDayNotes));
+      } catch {
+        return { ok: false, error: 'تعذّر حفظ ملاحظة اليوم على هذا الجهاز.' };
       }
+      const next = { ...localDataRef.current, dayNotes: nextDayNotes };
+      localDataRef.current = next;
+      setLocalData(next);
+      if (clean) recordEqaaUpserts('dayNotes', [dateKey]);
+      else recordEqaaDeletes('dayNotes', [dateKey]);
+      scheduleEqaaDriveSync();
       return { ok: true };
     },
-    [dayNotesReady, uid]
+    []
   );
 
   const handleGoogleSignIn = useCallback(async () => {
-    setIsAuthBusy(true);
-    setSyncError(null);
+    setLocalSyncError(null);
     setSyncNotice(null);
-    try {
-      const cred = await signInWithGoogle();
-      const signedInUser = cred.user;
-      if (signedInUser) {
-        await ensureUserProfile(signedInUser.uid, signedInUser.displayName || 'مستخدم إيقاع');
-        const cloudHasData = await hasAnyCloudHabits(signedInUser.uid);
-        const migration = !cloudHasData && getAutomaticHabitMigration(localDataRef.current);
-        if (migration) {
-          setIsMigrating(true);
-          const count = await mergeLocalDataToCloud(
-            signedInUser.uid,
-            signedInUser.displayName || 'مستخدم إيقاع',
-            migration.habits,
-            migration.logs,
-            migration.excuses,
-            migration.logNotes,
-            migration.dayNotes
-          );
-          setSyncNotice(
-            count > 0
-              ? `تم نقل ${formatHabitsCount(count)} وسجلاتك المحلية تلقائياً إلى حسابك في Google.`
-              : 'تمت مزامنة ملاحظات أيامك المحلية مع حسابك السحابي.'
-          );
-        }
-      }
-    } catch (err) {
-      setSyncError(
-        err instanceof Error && err.message.includes('popup-closed')
-          ? 'تم إغلاق نافذة تسجيل الدخول قبل إتمامها.'
-          : 'تعذّر تسجيل الدخول بحساب Google. حاول مرة أخرى.'
-      );
-    } finally {
-      setIsMigrating(false);
-      setIsAuthBusy(false);
+    const token = await connectGoogleDriveInteractive();
+    if (!token) return;
+    const result = await syncEqaaStateWithDrive({ token, forceUpload: true });
+    if (result.ok) {
+      setSyncNotice('تم ربط Google Drive ومزامنة بياناتك بنجاح.');
+    } else if (result.error) {
+      setLocalSyncError(result.error);
     }
   }, []);
 
   const handleSignOut = useCallback(async () => {
-    setIsAuthBusy(true);
-    setSyncError(null);
+    setLocalSyncError(null);
     setSyncNotice(null);
-    try {
-      await signOutUser();
-    } finally {
-      setIsAuthBusy(false);
-    }
+    await disconnectGoogleDrive();
   }, []);
 
   const mergeLocalIntoCloud = useCallback(async () => {
-    if (!user) return;
-    setIsMigrating(true);
-    setSyncError(null);
+    setLocalSyncError(null);
     setSyncNotice(null);
-    try {
-      const existingIds = new Set(cloudHabits.map((h) => h.id));
-      const addedCount = await mergeLocalDataToCloud(
-        user.uid,
-        user.displayName || 'مستخدم إيقاع',
-        localData.habits,
-        localData.logs,
-        localData.excuses,
-        localData.logNotes,
-        localData.dayNotes,
-        existingIds
-      );
+    const result = await syncEqaaStateWithDrive({ forceUpload: true });
+    if (result.ok) {
       setSyncNotice(
-        addedCount > 0
-          ? `تم دمج ${formatLocalHabitsCount(addedCount)} وملاحظاتها مع حسابك السحابي بنجاح.`
-          : 'تمت مزامنة السجلات والملاحظات المحلية مع حسابك السحابي.'
+        result.mergedFromRemote
+          ? 'تم سحب ودمج أحدث التغييرات من Google Drive بنجاح.'
+          : 'بياناتك متزامنة بالكامل مع Google Drive.'
       );
-    } catch (err) {
-      setSyncError(err instanceof Error ? err.message : 'تعذّر دمج العادات المحلية.');
-    } finally {
-      setIsMigrating(false);
+    } else if (result.error) {
+      setLocalSyncError(result.error);
     }
-  }, [cloudHabits, localData, user]);
+  }, []);
 
   const resetDemoData = useCallback(() => {
-    if (user) return;
     try {
       localStorage.removeItem(DEMO_HABITS_CLEARED_KEY);
     } catch {
       // ignore storage errors
     }
     const fresh = createDeterministicSeedData(todayKey);
-    setLocalData(fresh);
+    changeLocalData(() => fresh);
+    const at = new Date().toISOString();
+    recordEqaaUpserts('habits', fresh.habits.map((h) => h.id), at);
+    recordEqaaUpserts('logs', Object.keys(fresh.logs), at);
+    recordEqaaUpserts('excuses', Object.keys(fresh.excuses), at);
+    recordEqaaUpserts('logNotes', Object.keys(fresh.logNotes), at);
+    recordEqaaUpserts('dayNotes', Object.keys(fresh.dayNotes), at);
+    scheduleEqaaDriveSync();
     setSyncNotice('تمت استعادة العادات التجريبية بنجاح.');
-  }, [todayKey, user]);
+  }, [changeLocalData, todayKey]);
 
   const startFresh = useCallback(() => {
-    if (user) return;
+    const prev = localDataRef.current;
     try {
       localStorage.setItem(DEMO_HABITS_CLEARED_KEY, '1');
     } catch {
       // ignore storage errors
     }
-    setLocalData({
+    changeLocalData(() => ({
       habits: [],
       logs: {},
       excuses: {},
       logNotes: {},
       dayNotes: {},
-    });
+    }));
+    const at = new Date().toISOString();
+    if (prev.habits.length) recordEqaaDeletes('habits', prev.habits.map((h) => h.id), at);
+    if (Object.keys(prev.logs).length) recordEqaaDeletes('logs', Object.keys(prev.logs), at);
+    if (Object.keys(prev.excuses).length) recordEqaaDeletes('excuses', Object.keys(prev.excuses), at);
+    if (Object.keys(prev.logNotes).length) recordEqaaDeletes('logNotes', Object.keys(prev.logNotes), at);
+    if (Object.keys(prev.dayNotes).length) recordEqaaDeletes('dayNotes', Object.keys(prev.dayNotes), at);
+    scheduleEqaaDriveSync();
     setSyncNotice('تم مسح العادات التجريبية — يمكنك الآن البدء بصفحة بيضاء.');
-  }, [user]);
+  }, [changeLocalData]);
 
   const removeDemoHabits = useCallback(async (): Promise<number> => {
-    const matchedActiveIds = habits.filter((h) => isSeedHabitId(h.id)).map((h) => h.id);
-    const matchedActiveIdSet = new Set(matchedActiveIds);
-
-    if (user && matchedActiveIds.length > 0) {
-      const logDocIds = Array.from(existingLogIdsRef.current).filter((logId) =>
-        matchedActiveIdSet.has(extractHabitIdFromLogKey(logId))
-      );
-      await deleteCloudHabitsAndLogs(user.uid, matchedActiveIds, logDocIds);
-      for (const logId of logDocIds) {
-        existingLogIdsRef.current.delete(logId);
-      }
-      if (Object.keys(optimisticRef.current).length > 0) {
-        const nextOpt: Record<string, OptimisticLogOverride> = {};
-        for (const [k, v] of Object.entries(optimisticRef.current)) {
-          if (!matchedActiveIdSet.has(extractHabitIdFromLogKey(k))) {
-            nextOpt[k] = v;
-          }
-        }
-        optimisticRef.current = nextOpt;
-        setOptimisticOverrides(nextOpt);
-      }
-    }
-
-    const { next: cleanedLocal, removedHabitIds: localRemovedIds } =
-      removeSeedHabitsFromLocalData(localDataRef.current);
+    const prev = localDataRef.current;
+    const { next: cleanedLocal, removedHabitIds } = removeSeedHabitsFromLocalData(prev);
+    const removedIdSet = new Set(removedHabitIds);
+    const removedLogs = Object.keys(prev.logs).filter((k) => removedIdSet.has(extractHabitIdFromLogKey(k)));
+    const removedExcuses = Object.keys(prev.excuses).filter((k) => removedIdSet.has(extractHabitIdFromLogKey(k)));
+    const removedLogNotes = Object.keys(prev.logNotes).filter((k) => removedIdSet.has(extractHabitIdFromLogKey(k)));
 
     try {
       localStorage.setItem(DEMO_HABITS_CLEARED_KEY, '1');
-      if (
-        localRemovedIds.length > 0 ||
-        Object.keys(cleanedLocal.logs).length !== Object.keys(localDataRef.current.logs).length ||
-        Object.keys(cleanedLocal.excuses).length !== Object.keys(localDataRef.current.excuses).length ||
-        Object.keys(cleanedLocal.logNotes).length !== Object.keys(localDataRef.current.logNotes).length
-      ) {
-        localStorage.setItem(LOCAL_HABITS_KEY, JSON.stringify(cleanedLocal.habits));
-        localStorage.setItem(LOCAL_LOGS_KEY, JSON.stringify(cleanedLocal.logs));
-        localStorage.setItem(LOCAL_EXCUSES_KEY, JSON.stringify(cleanedLocal.excuses));
-        localStorage.setItem(LOCAL_LOG_NOTES_KEY, JSON.stringify(cleanedLocal.logNotes));
-        setLocalData(cleanedLocal);
-      }
     } catch {
       // ignore storage errors
     }
 
-    return matchedActiveIds.length;
-  }, [habits, user]);
+    changeLocalData(() => cleanedLocal);
+    const at = new Date().toISOString();
+    if (removedHabitIds.length) recordEqaaDeletes('habits', removedHabitIds, at);
+    if (removedLogs.length) recordEqaaDeletes('logs', removedLogs, at);
+    if (removedExcuses.length) recordEqaaDeletes('excuses', removedExcuses, at);
+    if (removedLogNotes.length) recordEqaaDeletes('logNotes', removedLogNotes, at);
+    scheduleEqaaDriveSync();
+
+    return removedHabitIds.length;
+  }, [changeLocalData]);
 
   const exportBackupJson = useCallback((): string => {
     return JSON.stringify(
@@ -1072,40 +745,26 @@ export function useHabitStore() {
         }
       }
 
-      if (user) {
-        setIsMigrating(true);
-        try {
-          const existingIds = new Set(cloudHabits.map((h) => h.id));
-          const added = await mergeLocalDataToCloud(
-            user.uid,
-            user.displayName || 'مستخدم إيقاع',
-            sanitizedHabits,
-            cleanLogs,
-            cleanExcuses,
-            cleanLogNotes,
-            cleanDayNotes,
-            existingIds
-          );
-          const msg = `تم استيراد ${formatHabitsCount(added)} إلى حسابك السحابي بنجاح.`;
-          setSyncNotice(msg);
-          return msg;
-        } finally {
-          setIsMigrating(false);
-        }
-      } else {
-        setLocalData({
-          habits: sanitizedHabits,
-          logs: cleanLogs,
-          excuses: cleanExcuses,
-          logNotes: cleanLogNotes,
-          dayNotes: cleanDayNotes,
-        });
-        const msg = `تم استيراد ${formatHabitsCount(sanitizedHabits.length)} وسجلاتها بنجاح.`;
-        setSyncNotice(msg);
-        return msg;
-      }
+      changeLocalData(() => ({
+        habits: sanitizedHabits,
+        logs: cleanLogs,
+        excuses: cleanExcuses,
+        logNotes: cleanLogNotes,
+        dayNotes: cleanDayNotes,
+      }));
+      const at = new Date().toISOString();
+      recordEqaaUpserts('habits', sanitizedHabits.map((h) => h.id), at);
+      recordEqaaUpserts('logs', Object.keys(cleanLogs), at);
+      recordEqaaUpserts('excuses', Object.keys(cleanExcuses), at);
+      recordEqaaUpserts('logNotes', Object.keys(cleanLogNotes), at);
+      recordEqaaUpserts('dayNotes', Object.keys(cleanDayNotes), at);
+      scheduleEqaaDriveSync();
+
+      const msg = `تم استيراد ${formatHabitsCount(sanitizedHabits.length)} وسجلاتها بنجاح.`;
+      setSyncNotice(msg);
+      return msg;
     },
-    [cloudHabits, user]
+    [changeLocalData]
   );
 
   return {
@@ -1119,16 +778,16 @@ export function useHabitStore() {
     isDemoSeedOnly,
     demoHabitCount,
     localHabitCount: localData.habits.length,
-    unsyncedLocalCount,
+    unsyncedLocalCount: 0,
     authReady,
     user,
-    isCloudMode: Boolean(user),
-    cloudLoaded,
+    isCloudMode: isConnected,
+    cloudLoaded: isConnected,
     syncError,
     syncNotice,
     clearSyncError,
-    isAuthBusy,
-    isMigrating,
+    isAuthBusy: driveAuth.status === 'connecting' || driveAuth.gisLoading,
+    isMigrating: syncStatus.syncing,
     addHabit,
     ensureLinkedHabit,
     updateHabit,
