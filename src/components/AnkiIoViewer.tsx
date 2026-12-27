@@ -1,17 +1,30 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, Minus, Plus, RotateCcw } from 'lucide-react';
-import type { RichAnkiCard } from '../types/anki';
+import type { AmbossRecognizedPhrase, RichAnkiCard } from '../types/anki';
+import type { AmbossSelectionPayload, AnkiAmbossFrameConfig } from './AnkiRichCard';
 import { extractIoImageName, parseClosetIoOneByOne, parseNativeIo, parseSvgViewBox } from '../lib/ankiIo';
 import type { CardResourceItem } from './anki/AnkiResourceTabs';
-import { ankiResourceHasMedia } from '../lib/ankiResourceFields';
+import { ankiResourceHasMedia, isResourceFieldHidden } from '../lib/ankiResourceFields';
 
 type ReadMedia = (name: string) => Promise<Blob | undefined>;
+export interface AnkiIoAmbossFrameProps {
+  amboss?: AnkiAmbossFrameConfig;
+  onAmbossSelect?: (payload: AmbossSelectionPayload) => void;
+  onAmbossHoverLeave?: () => void;
+  onAmbossDismiss?: (doc?: Document | null) => void;
+  onAmbossOutsideClick?: () => void;
+  onAmbossEscape?: () => boolean;
+  onAmbossCycle?: (direction: 'next' | 'prev') => boolean;
+  registerFrame?: (frameId: string, iframe: HTMLIFrameElement | null, phraseLookup?: Map<string, AmbossRecognizedPhrase>) => void;
+}
 type FrameComponent = React.ComponentType<{
   markup: string; css: string; dark: boolean; media: ReadMedia;
   covered: number; hideMasks: boolean; requireImage: boolean; onReady: (ready: boolean) => void;
+  frameId?: string;
+  isQuestionSide?: boolean;
   isActive?: boolean;
   surfaceBg?: string;
-}>;
+} & AnkiIoAmbossFrameProps>;
 type ResourceTabsComponent = React.ComponentType<{
   resources: CardResourceItem[];
   resetKey: string;
@@ -20,7 +33,7 @@ type ResourceTabsComponent = React.ComponentType<{
   media: ReadMedia;
   isActive?: boolean;
   surfaceBg?: string;
-}>;
+} & AnkiIoAmbossFrameProps>;
 
 const floatingIconBtn = 'eq-anki-io-icon';
 const floatingActionPill = 'eq-anki-io-pill inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-semibold cursor-pointer transition-opacity hover:opacity-95 disabled:opacity-45 disabled:cursor-default whitespace-nowrap';
@@ -35,6 +48,7 @@ export const isEditableTarget = (target: EventTarget | null) => {
 
 export function AnkiIoViewer({
   card, revealed, media, dark, onReady, onReveal, TextFrame, ResourceTabs, headerShownInTopBar, isActive = true,
+  hiddenResourceFields, ambossFrameProps,
 }: {
   card: RichAnkiCard;
   revealed: boolean;
@@ -46,6 +60,8 @@ export function AnkiIoViewer({
   ResourceTabs?: ResourceTabsComponent;
   headerShownInTopBar?: boolean;
   isActive?: boolean;
+  hiddenResourceFields?: readonly string[];
+  ambossFrameProps?: AnkiIoAmbossFrameProps;
 }) {
   const isOneByOne = card.mode === 'io-one-by-one';
   const imageName = useMemo(() => extractIoImageName(card.fields.Image), [card.fields.Image]);
@@ -283,7 +299,7 @@ export function AnkiIoViewer({
         ['io-missed', 'Missed Questions', card.fields['Missed Questions']],
       ];
       return sections
-        .filter(([, , value]) => Boolean(value?.trim()))
+        .filter(([, name, value]) => Boolean(value?.trim()) && !isResourceFieldHidden(name, hiddenResourceFields))
         .map(([id, name, value]) => ({
           id,
           name,
@@ -291,7 +307,7 @@ export function AnkiIoViewer({
           html: '<div class="ht-resource-panel-content" dir="auto">' + value + '</div>',
         }));
     }
-    if (card.fields.Comments?.trim()) {
+    if (card.fields.Comments?.trim() && !isResourceFieldHidden('Comments', hiddenResourceFields)) {
       return [{
         id: 'io-comments',
         name: 'Comments',
@@ -300,7 +316,7 @@ export function AnkiIoViewer({
       }];
     }
     return [];
-  }, [revealed, isOneByOne, card.fields]);
+  }, [revealed, isOneByOne, card.fields, hiddenResourceFields]);
 
   const viewBox = isOneByOne
     ? `0 0 ${resolvedDims?.width ?? 1} ${resolvedDims?.height ?? 1}`
@@ -358,8 +374,9 @@ export function AnkiIoViewer({
         {headerHtml && !headerShownInTopBar && (
           <div className="shrink-0 mb-2">
             <TextFrame markup={headerHtml} css={card.css} dark={dark} media={media}
-              covered={0} hideMasks={false} requireImage={false} onReady={noopReady.current} isActive={isActive}
-              surfaceBg={dark ? '#2b2c2b' : '#FFFFFF'} />
+              covered={0} hideMasks={false} requireImage={false} onReady={noopReady.current}
+              frameId="header" isQuestionSide={!revealed} isActive={isActive}
+              surfaceBg={dark ? '#2b2c2b' : '#FFFFFF'} {...ambossFrameProps} />
           </div>
         )}
 
@@ -674,8 +691,9 @@ export function AnkiIoViewer({
                 EXTRA
               </div>
               <TextFrame markup={backExtraHtml} css={card.css} dark={dark} media={media}
-                covered={0} hideMasks={false} requireImage={false} onReady={noopReady.current} isActive={isActive}
-                surfaceBg={dark ? '#2D2E2A' : '#FCFBF8'} />
+                covered={0} hideMasks={false} requireImage={false} onReady={noopReady.current}
+                frameId="side" isQuestionSide={false} isActive={isActive}
+                surfaceBg={dark ? '#2D2E2A' : '#FCFBF8'} {...ambossFrameProps} />
             </div>
           )}
 
@@ -688,6 +706,7 @@ export function AnkiIoViewer({
               media={media}
               isActive={isActive}
               surfaceBg={dark ? '#252623' : '#FAF8F3'}
+              {...ambossFrameProps}
             />
           )}
         </aside>

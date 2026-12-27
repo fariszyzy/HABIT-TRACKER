@@ -1,8 +1,14 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { BookmarkCheck, BookmarkPlus, Check, ExternalLink, Loader2, Maximize2, RefreshCw, X } from 'lucide-react';
 import type { AmbossConnectionStatus, AmbossDefinition, AmbossRecognizedPhrase } from '../types/anki';
-import { isSafeAmbossMediaUrl, isSafeAmbossUrl } from '../lib/ankiAmboss';
+import {
+  AMBOSS_DISMISS_GRACE_MS,
+  getAmbossMonotonicNow,
+  isSafeAmbossMediaUrl,
+  isSafeAmbossUrl,
+  shouldIgnoreAmbossDismiss,
+} from '../lib/ankiAmboss';
 import {
   AMBOSS_AUTH_EXPIRED_MESSAGE,
   AMBOSS_ERROR_MESSAGE,
@@ -36,6 +42,7 @@ export interface AnkiAmbossPopoverProps {
   onRetry: () => void;
   onClose: () => void;
   restoreFocus?: () => void;
+  openedAtRef?: MutableRefObject<number>;
 }
 
 const POPOVER_WIDTH = 420;
@@ -141,10 +148,13 @@ export function computeAmbossPopoverLayout(
   const spaceAbove = rect.top - minTop;
 
   if (safeVw < NARROW_BREAKPOINT || (spaceBelow < 180 && spaceAbove < 180)) {
+    const sheetBottom = safeOffsetTop !== 0 || safeLayoutVh > safeVh + 40
+      ? Math.max(0, safeLayoutVh - (safeOffsetTop + safeVh))
+      : 0;
     return {
       mode: 'sheet',
       left: 0,
-      bottom: 0,
+      bottom: sheetBottom,
       width: safeVw,
       maxHeight: Math.max(160, Math.min(Math.round(safeVh * 0.72), 480)),
       placeAbove: false,
@@ -161,11 +171,15 @@ export function computeAmbossPopoverLayout(
   const placeAbove = spaceBelow < 220 && spaceAbove > spaceBelow;
   const clampedBottomEdge = Math.min(maxBottom, rect.top - ANCHOR_GAP);
   const effectiveSpaceAbove = Math.max(0, clampedBottomEdge - minTop);
-  const maxHeight = Math.max(160, Math.min(POPOVER_MAX_HEIGHT, placeAbove ? effectiveSpaceAbove : spaceBelow - ANCHOR_GAP));
   const useExplicitTopForAbove = safeOffsetTop !== 0;
   const top = placeAbove
-    ? (useExplicitTopForAbove ? Math.max(minTop, clampedBottomEdge - maxHeight) : undefined)
-    : Math.min(Math.max(minTop, maxBottom - 140), Math.max(minTop, rect.bottom + ANCHOR_GAP));
+    ? (useExplicitTopForAbove
+      ? Math.max(minTop, clampedBottomEdge - Math.max(120, Math.min(POPOVER_MAX_HEIGHT, effectiveSpaceAbove)))
+      : undefined)
+    : Math.min(Math.max(minTop, maxBottom - 160), Math.max(minTop, rect.bottom + ANCHOR_GAP));
+  const maxHeight = placeAbove
+    ? Math.max(120, Math.min(POPOVER_MAX_HEIGHT, effectiveSpaceAbove))
+    : Math.max(80, Math.min(POPOVER_MAX_HEIGHT, maxBottom - (top as number)));
   const bottom = placeAbove && !useExplicitTopForAbove
     ? Math.max(VIEWPORT_MARGIN, safeLayoutVh - clampedBottomEdge)
     : undefined;
@@ -214,9 +228,11 @@ export function AnkiAmbossPopover({
   onRetry,
   onClose,
   restoreFocus,
+  openedAtRef: externalOpenedAtRef,
 }: AnkiAmbossPopoverProps) {
   const popoverRef = useRef<HTMLDivElement>(null);
-  const openedAtRef = useRef<number>(typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const internalOpenedAtRef = useRef<number>(getAmbossMonotonicNow());
+  const openedAtRef = externalOpenedAtRef ?? internalOpenedAtRef;
   const [mounted, setMounted] = useState(false);
   const [viewport, setViewport] = useState(readVisualViewportBounds);
   const [failedMedia, setFailedMedia] = useState<Set<string>>(() => new Set());
@@ -227,17 +243,21 @@ export function AnkiAmbossPopover({
 
   useEffect(() => {
     setMounted(true);
-    openedAtRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  }, []);
+    if (!Number.isFinite(openedAtRef.current) || openedAtRef.current <= 0) {
+      openedAtRef.current = getAmbossMonotonicNow();
+    }
+  }, [openedAtRef]);
 
   useEffect(() => {
-    openedAtRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (!externalOpenedAtRef) {
+      openedAtRef.current = getAmbossMonotonicNow();
+    }
     setFailedMedia(new Set());
     setSaving(false);
     setSavedNotice(null);
     setSaveError(null);
     setLocalSaved(alreadySaved);
-  }, [phrase.phraseGroupId, alreadySaved]);
+  }, [phrase.phraseGroupId, alreadySaved, externalOpenedAtRef, openedAtRef]);
 
   useEffect(() => {
     const onResize = () => {
@@ -259,9 +279,8 @@ export function AnkiAmbossPopover({
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
       if (document.querySelector('dialog[open]')) return;
-      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
       // Guard against iPadOS / touch ghost pointerdown events from the same tap that opened this popover.
-      if (now - openedAtRef.current < 220) return;
+      if (shouldIgnoreAmbossDismiss(openedAtRef.current, getAmbossMonotonicNow(), AMBOSS_DISMISS_GRACE_MS)) return;
       const target = event.target as Node | null;
       const targetEl = target && target.nodeType === 3 ? target.parentElement : (target as Element | null);
       if (targetEl && typeof targetEl.closest === 'function' && targetEl.closest('.ht-amboss-marker')) return;
@@ -288,7 +307,7 @@ export function AnkiAmbossPopover({
       document.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [onClose, restoreFocus]);
+  }, [onClose, restoreFocus, openedAtRef]);
 
   const safeMedia = useMemo(() => (
     (definition?.media ?? [])
@@ -336,7 +355,7 @@ export function AnkiAmbossPopover({
     : 'fixed z-[55] flex flex-col overflow-hidden rounded-2xl border border-[var(--anki-border-strong)] bg-[var(--anki-surface)] text-[var(--anki-text)] shadow-2xl max-w-[calc(100vw-16px)]';
 
   const dialogStyle = isSheet
-    ? { maxHeight: layout.maxHeight }
+    ? { maxHeight: layout.maxHeight, bottom: layout.bottom ?? 0 }
     : {
       left: layout.left,
       top: layout.top,
@@ -354,7 +373,18 @@ export function AnkiAmbossPopover({
           aria-hidden="true"
           data-testid="anki-amboss-backdrop"
           className="fixed inset-0 z-[54] bg-black/35 backdrop-blur-[1px] touch-manipulation"
-          onClick={() => {
+          onPointerDown={event => {
+            if (shouldIgnoreAmbossDismiss(openedAtRef.current, getAmbossMonotonicNow(), AMBOSS_DISMISS_GRACE_MS)) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }}
+          onClick={event => {
+            if (shouldIgnoreAmbossDismiss(openedAtRef.current, getAmbossMonotonicNow(), AMBOSS_DISMISS_GRACE_MS)) {
+              event.preventDefault();
+              event.stopPropagation();
+              return;
+            }
             onClose();
             restoreFocus?.();
           }}

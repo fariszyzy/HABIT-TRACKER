@@ -648,8 +648,24 @@ export function updateAmbossMarkerStyle(doc: Document | null | undefined, highli
   existing.textContent = buildMarkerCss(highlightColor);
 }
 
-const AMBOSS_TAP_MOVE_THRESHOLD_PX = 10;
+export const AMBOSS_TAP_MOVE_THRESHOLD_PX = 18;
+export const AMBOSS_DISMISS_GRACE_MS = 450;
 const AMBOSS_TAP_DEDUP_MS = 450;
+const AMBOSS_TOUCH_HOVER_SUPPRESS_MS = 1000;
+
+export function getAmbossMonotonicNow(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
+
+export function shouldIgnoreAmbossDismiss(
+  openedAt: number,
+  now = getAmbossMonotonicNow(),
+  graceMs = AMBOSS_DISMISS_GRACE_MS,
+): boolean {
+  return Number.isFinite(openedAt) && now - openedAt < graceMs;
+}
 
 function isHoverPointerCapable(doc: Document): boolean {
   const view = doc.defaultView;
@@ -685,10 +701,16 @@ function buildMarkerCss(highlightColor: string): string {
     'background:inherit;',
     'color:inherit;',
     `border-bottom:2px solid ${color};`,
+    'padding-block:1px;',
+    'padding-inline:1px;',
+    'box-decoration-break:clone;',
+    '-webkit-box-decoration-break:clone;',
     'cursor:pointer;',
     'touch-action:manipulation;',
     '-webkit-tap-highlight-color:transparent;',
     '-webkit-touch-callout:none;',
+    '-webkit-user-select:none;',
+    'user-select:none;',
     'border-radius:2px;',
     'transition:background-color 120ms ease;',
     '}',
@@ -752,6 +774,35 @@ export function applyAmbossHighlights(
   const { nodes } = extractVisibleCardText(doc);
   const detachFns: Array<() => void> = [];
 
+  // Track pointer modality across the whole card document so touch/Pencil taps on one
+  // element never let a synthetic mouseenter on another marker open a hover-only popover.
+  let docLastPointerType = '';
+  let docLastTouchAt = -Infinity;
+  const markTouchInteraction = (type: 'touch' | 'pen') => {
+    docLastPointerType = type;
+    docLastTouchAt = getAmbossMonotonicNow();
+  };
+  const onDocPointerDown = (event: Event) => {
+    const pe = event as PointerEvent;
+    const type = pe.pointerType || '';
+    if (type === 'touch' || type === 'pen') {
+      markTouchInteraction(type);
+    } else if (type === 'mouse' && getAmbossMonotonicNow() - docLastTouchAt > AMBOSS_TOUCH_HOVER_SUPPRESS_MS) {
+      docLastPointerType = 'mouse';
+    }
+  };
+  const onDocTouchStart = () => {
+    markTouchInteraction('touch');
+  };
+  if (typeof doc.addEventListener === 'function' && typeof doc.removeEventListener === 'function') {
+    doc.addEventListener('pointerdown', onDocPointerDown, true);
+    doc.addEventListener('touchstart', onDocTouchStart, { capture: true, passive: true });
+    detachFns.push(() => {
+      doc.removeEventListener('pointerdown', onDocPointerDown, true);
+      doc.removeEventListener('touchstart', onDocTouchStart, true);
+    });
+  }
+
   for (const textNode of nodes) {
     const parent = textNode.parentNode;
     if (!parent) continue;
@@ -789,8 +840,17 @@ export function applyAmbossHighlights(
         }
       };
 
+      const isTouchSuppressed = () => (
+        lastPointerType === 'touch' ||
+        lastPointerType === 'pen' ||
+        docLastPointerType === 'touch' ||
+        docLastPointerType === 'pen' ||
+        getAmbossMonotonicNow() - docLastTouchAt < AMBOSS_TOUCH_HOVER_SUPPRESS_MS ||
+        !isHoverPointerCapable(doc)
+      );
+
       const activateFromTap = (event: Event) => {
-        const now = Date.now();
+        const now = getAmbossMonotonicNow();
         if (now - lastTapActivatedAt < AMBOSS_TAP_DEDUP_MS) {
           event.stopPropagation();
           if (event.type === 'click' && isInsideLink()) event.preventDefault();
@@ -802,14 +862,24 @@ export function applyAmbossHighlights(
         options.onSelect(phrase, span, 'click');
       };
 
+      const preventGhostClick = (event: Event) => {
+        if ((event as Event & { cancelable?: boolean }).cancelable !== false) {
+          event.preventDefault();
+        }
+      };
+
       const onPointerDown = (event: Event) => {
         const pe = event as PointerEvent;
         lastPointerType = pe.pointerType || '';
         if (pe.pointerType === 'touch' || pe.pointerType === 'pen') {
+          markTouchInteraction(pe.pointerType);
           event.stopPropagation();
           const pt = getTouchOrPointerPoint(event);
           pointerStart = pt ? { id: pe.pointerId ?? -1, x: pt.x, y: pt.y } : null;
         } else {
+          if (pe.pointerType === 'mouse' && getAmbossMonotonicNow() - docLastTouchAt > AMBOSS_TOUCH_HOVER_SUPPRESS_MS) {
+            docLastPointerType = 'mouse';
+          }
           pointerStart = null;
         }
       };
@@ -827,12 +897,15 @@ export function applyAmbossHighlights(
         const pe = event as PointerEvent;
         if (pe.pointerType !== 'touch' && pe.pointerType !== 'pen') return;
         lastPointerType = pe.pointerType;
+        markTouchInteraction(pe.pointerType);
         if (!pointerStart) return;
         if (pe.pointerId !== undefined && pointerStart.id !== -1 && pe.pointerId !== pointerStart.id) return;
         const pt = getTouchOrPointerPoint(event);
         const start = pointerStart;
         pointerStart = null;
         if (pt && Math.hypot(pt.x - start.x, pt.y - start.y) > AMBOSS_TAP_MOVE_THRESHOLD_PX) return;
+        // Stop delayed compatibility click/mouseenter on touch & Pencil taps.
+        preventGhostClick(event);
         activateFromTap(event);
       };
       const onPointerCancel = () => {
@@ -840,6 +913,7 @@ export function applyAmbossHighlights(
       };
       const onTouchStart = (event: Event) => {
         lastPointerType = 'touch';
+        markTouchInteraction('touch');
         touchCancelled = false;
         const te = event as TouchEvent;
         const touch = te.touches?.[0];
@@ -868,8 +942,8 @@ export function applyAmbossHighlights(
         touchStart = null;
         const pt = getTouchOrPointerPoint(event);
         if (pt && Math.hypot(pt.x - start.x, pt.y - start.y) > AMBOSS_TAP_MOVE_THRESHOLD_PX) return;
-        // Prevent WebKit from turning the first tap into a delayed hover/ghost click on links or text.
-        if (isInsideLink()) event.preventDefault();
+        // Prevent WebKit from firing a delayed ghost click onto the newly mounted backdrop or re-toggling.
+        preventGhostClick(event);
         activateFromTap(event);
       };
       const onTouchCancel = () => {
@@ -887,12 +961,12 @@ export function applyAmbossHighlights(
         options.onSelect(phrase, span, 'keyboard');
       };
       const onMouseEnter = () => {
-        // Ignore emulated mouseenter on iPadOS / touch devices so first tap opens pinned popover directly.
-        if (lastPointerType === 'touch' || lastPointerType === 'pen' || !isHoverPointerCapable(doc)) return;
+        // Ignore emulated mouseenter on iPadOS / touch / Pencil devices so taps always open pinned.
+        if (isTouchSuppressed()) return;
         options.onSelect(phrase, span, 'hover');
       };
       const onMouseLeave = () => {
-        if (lastPointerType === 'touch' || lastPointerType === 'pen' || !isHoverPointerCapable(doc)) return;
+        if (isTouchSuppressed()) return;
         options.onHoverLeave?.(phrase, span);
       };
 

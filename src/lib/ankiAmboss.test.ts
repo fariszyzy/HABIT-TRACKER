@@ -5,7 +5,9 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { AmbossDefinition, AmbossDefinitionCacheMap, AmbossRecognizedPhrase, CollectionSnapshot, PcCard, PcModel, PcNote } from '../types/anki.ts';
 import {
+  AMBOSS_DISMISS_GRACE_MS,
   AMBOSS_HIGHLIGHT_COLOR_PRESETS,
+  AMBOSS_TAP_MOVE_THRESHOLD_PX,
   appendAmbossDefinitionToFieldHtml,
   applyAmbossHighlights,
   clearAmbossHighlights,
@@ -22,6 +24,7 @@ import {
   selectAmbossSaveTargetField,
   shouldDismissAmbossForClearReason,
   shouldDismissAmbossForClearedDoc,
+  shouldIgnoreAmbossDismiss,
   updateAmbossMarkerStyle,
 } from './ankiAmboss.ts';
 import {
@@ -1452,7 +1455,7 @@ describe('Track C: iPadOS Touch Activation, Self-Dismiss Guard & VisualViewport 
     marker.dispatchEvent(makeFakeEvent('mouseenter'));
     assert.equal(events.length, 0);
 
-    // Scroll drag (>10px movement) must NOT open the popover.
+    // Scroll drag (>18px movement) must NOT open the popover.
     marker.dispatchEvent({ ...makeFakeEvent('touchstart'), touches: [{ clientX: 100, clientY: 100, identifier: 1 }] } as unknown as FakeEvent);
     marker.dispatchEvent({ ...makeFakeEvent('touchmove'), touches: [{ clientX: 100, clientY: 124, identifier: 1 }] } as unknown as FakeEvent);
     marker.dispatchEvent({ ...makeFakeEvent('touchend'), changedTouches: [{ clientX: 100, clientY: 124, identifier: 1 }] } as unknown as FakeEvent);
@@ -1591,5 +1594,137 @@ describe('Track C: iPadOS Touch Activation, Self-Dismiss Guard & VisualViewport 
     assert.ok(popover.includes('readVisualViewportBounds'));
     assert.ok(popover.includes('openedAtRef'));
     assert.ok(popover.includes('touch-manipulation'));
+  });
+});
+
+describe('Wave 2 Track 2B: iPadOS Touch AMBOSS Hardening & IO Wiring', () => {
+  it('enforces 18px tap threshold, 450ms dismiss grace, preventDefault ghost-click kill, and doc-level hover suppression', () => {
+    assert.equal(AMBOSS_TAP_MOVE_THRESHOLD_PX, 18);
+    assert.equal(AMBOSS_DISMISS_GRACE_MS, 450);
+    assert.equal(shouldIgnoreAmbossDismiss(1000, 1449), true);
+    assert.equal(shouldIgnoreAmbossDismiss(1000, 1450), false);
+    assert.equal(shouldIgnoreAmbossDismiss(-Infinity, 1000), false);
+
+    const head = makeEl('head', {}, []);
+    const body = makeEl('body', {}, []);
+    const p = makeEl('p', {}, ['Acute myocardial infarction and heart failure.']);
+    body.appendChild(p);
+    const docListeners = new Map<string, Set<(ev: FakeEvent) => void>>();
+    const doc = {
+      head,
+      body,
+      defaultView: { matchMedia: () => ({ matches: true }) },
+      addEventListener: (type: string, fn: (ev: FakeEvent) => void) => {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: (ev: FakeEvent) => void) => {
+        docListeners.get(type)?.delete(fn);
+      },
+      createElement: (tag: string) => makeEl(tag, {}, []),
+      createTextNode: (value: string) => new FakeText(value),
+      createDocumentFragment: () => new FakeFragment(),
+      querySelectorAll: (sel: string) => [...head.querySelectorAll(sel), ...body.querySelectorAll(sel)],
+      querySelector: (sel: string) => head.querySelector(sel) ?? body.querySelector(sel),
+    } as unknown as Document;
+
+    const events: Array<{ term: string; mode: string }> = [];
+    const detach = applyAmbossHighlights(doc, [
+      { ...SAMPLE_PHRASE, term: 'myocardial infarction', phraseGroupId: 'pg-mi' },
+      { ...SAMPLE_PHRASE, term: 'heart failure', phraseGroupId: 'pg-hf' },
+    ], {
+      highlightColor: '#0fcad4',
+      onSelect: (phrase, _el, mode) => events.push({ term: phrase.term, mode }),
+    });
+
+    const css = head.querySelector('style[data-ht-amboss-style]')?.textContent ?? '';
+    assert.match(css, /-webkit-user-select:none/);
+    assert.match(css, /user-select:none/);
+    assert.match(css, /-webkit-touch-callout:none/);
+    assert.match(css, /touch-action:manipulation/);
+
+    const markers = p.querySelectorAll('.ht-amboss-marker');
+    assert.equal(markers.length, 2);
+    const [miMarker, hfMarker] = markers;
+
+    // Document-level touch interaction suppresses synthetic mouseenter on a DIFFERENT marker.
+    for (const fn of docListeners.get('touchstart') ?? []) fn(makeFakeEvent('touchstart'));
+    hfMarker.dispatchEvent(makeFakeEvent('mouseenter'));
+    assert.equal(events.length, 0, 'Synthetic mouseenter after touch must not open hover popover');
+
+    // Drag >18px (22px) neither activates nor calls preventDefault.
+    const dragEnd = Object.assign(makeFakeEvent('touchend'), { changedTouches: [{ clientX: 100, clientY: 122, identifier: 9 }] });
+    miMarker.dispatchEvent(Object.assign(makeFakeEvent('touchstart'), { touches: [{ clientX: 100, clientY: 100, identifier: 9 }] }) as unknown as FakeEvent);
+    miMarker.dispatchEvent(Object.assign(makeFakeEvent('touchmove'), { touches: [{ clientX: 100, clientY: 122, identifier: 9 }] }) as unknown as FakeEvent);
+    miMarker.dispatchEvent(dragEnd as unknown as FakeEvent);
+    assert.equal(events.length, 0);
+    assert.equal(dragEnd.defaultPrevented, false);
+
+    // Slight finger roll <=18px (14px) activates pinned AND calls preventDefault() on touchend.
+    const rollEnd = Object.assign(makeFakeEvent('touchend'), { changedTouches: [{ clientX: 100, clientY: 114, identifier: 10 }] });
+    miMarker.dispatchEvent(Object.assign(makeFakeEvent('touchstart'), { touches: [{ clientX: 100, clientY: 100, identifier: 10 }] }) as unknown as FakeEvent);
+    miMarker.dispatchEvent(Object.assign(makeFakeEvent('touchmove'), { touches: [{ clientX: 100, clientY: 114, identifier: 10 }] }) as unknown as FakeEvent);
+    miMarker.dispatchEvent(rollEnd as unknown as FakeEvent);
+    assert.equal(rollEnd.defaultPrevented, true, 'Touch tap must call preventDefault to kill ghost clicks');
+    assert.deepEqual(events, [{ term: 'myocardial infarction', mode: 'click' }]);
+
+    // Pointerup (pen) also calls preventDefault() to stop Pencil synthetic click traps.
+    const penUp = Object.assign(makeFakeEvent('pointerup'), { pointerType: 'pen', pointerId: 11, clientX: 52, clientY: 54 });
+    hfMarker.dispatchEvent(Object.assign(makeFakeEvent('pointerdown'), { pointerType: 'pen', pointerId: 11, clientX: 50, clientY: 50 }) as unknown as FakeEvent);
+    hfMarker.dispatchEvent(penUp as unknown as FakeEvent);
+    assert.equal(penUp.defaultPrevented, true);
+    assert.equal(events.length, 2);
+    assert.deepEqual(events[1], { term: 'heart failure', mode: 'click' });
+
+    detach();
+    assert.equal(docListeners.get('pointerdown')?.size ?? 0, 0);
+    assert.equal(docListeners.get('touchstart')?.size ?? 0, 0);
+    clearAmbossHighlights(doc);
+  });
+
+  it('strictly clamps floating popovers and keyboard-open sheets inside visualViewport bounds', () => {
+    const tightFloating = computeAmbossPopoverLayout(
+      { left: 200, top: 20, right: 320, bottom: 260, width: 120, height: 24 },
+      820,
+      460,
+    );
+    assert.equal(tightFloating.mode, 'floating');
+    assert.ok(tightFloating.top !== undefined && tightFloating.top >= 8);
+    assert.ok(tightFloating.top + tightFloating.maxHeight <= 460 - 8);
+
+    const narrowSheetWithKb = computeAmbossPopoverLayout(
+      { left: 40, top: 200, right: 160, bottom: 224, width: 120, height: 24 },
+      430,
+      500,
+      0,
+      0,
+      932,
+    );
+    assert.equal(narrowSheetWithKb.mode, 'sheet');
+    assert.equal(narrowSheetWithKb.bottom, 432);
+    assert.ok(narrowSheetWithKb.maxHeight <= 480);
+  });
+
+  it('verifies backdrop grace guard, Cloze overlay exclusion, iframe scroll tracking, touch-action, and IO AMBOSS wiring', () => {
+    const frameSrc = readFileSync(resolve('src/lib/ankiFrame.ts'), 'utf8');
+    assert.match(frameSrc, /touch-action:manipulation/);
+
+    const popSrc = readFileSync(resolve('src/components/AnkiAmbossPopover.tsx'), 'utf8');
+    assert.match(popSrc, /data-testid="anki-amboss-backdrop"[\s\S]{0,400}onPointerDown[\s\S]{0,400}shouldIgnoreAmbossDismiss/);
+    assert.match(popSrc, /onClick=[\s\S]{0,200}shouldIgnoreAmbossDismiss/);
+    assert.match(popSrc, /AMBOSS_DISMISS_GRACE_MS/);
+    assert.doesNotMatch(popSrc, /openedAtRef\.current < 220/);
+
+    const richSrc = readFileSync(resolve('src/components/AnkiRichCard.tsx'), 'utf8');
+    assert.match(richSrc, /ambossOpenedAtRef/);
+    assert.match(richSrc, /handleAmbossOutsideClick[\s\S]{0,300}shouldIgnoreAmbossDismiss/);
+    assert.match(richSrc, /if\s*\(\s*!hidden\s*\)\s*\{\s*node\.setAttribute\('data-ht-direct-cloze',\s*'1'\);\s*continue;/);
+    assert.match(richSrc, /frameWin\?\.addEventListener\('scroll',\s*scheduleReposition/);
+    assert.match(richSrc, /<AnkiIoViewer[\s\S]{0,500}ambossFrameProps=\{ambossFrameProps\}/);
+    assert.match(richSrc, /<AnkiIoViewer[\s\S]{0,500}hiddenResourceFields=\{hiddenResourceFields\}/);
+
+    const ioSrc = readFileSync(resolve('src/components/AnkiIoViewer.tsx'), 'utf8');
+    assert.match(ioSrc, /isResourceFieldHidden/);
+    assert.match(ioSrc, /\.\.\.ambossFrameProps/);
   });
 });

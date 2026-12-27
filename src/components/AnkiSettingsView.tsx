@@ -1,13 +1,22 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Check, ChevronDown, Copy, Eye, EyeOff, KeyRound, RefreshCw, Trash2 } from 'lucide-react';
 import type { useAnkiStore } from '../hooks/useAnkiStore';
 import { AMBOSS_HIGHLIGHT_COLOR_PRESETS } from '../lib/ankiAmboss';
 import { DEFAULT_PROFILE_SETTINGS, type ProfileSettings } from '../lib/ankiDb';
 import { formatLastSyncedArabic } from '../lib/ankiCloze';
 import { buildDeckTree } from '../lib/ankiDeckTree';
+import {
+  collectCardKnownFieldNames,
+  discoverProfileResourceFieldNames,
+  isResourceFieldHidden,
+  normalizeResourceFieldName,
+  toggleHiddenResourceField,
+} from '../lib/ankiResourceFields';
 import type { QueuedEvent, ReviewHorizon } from '../types/anki';
 import { useGoogleDriveAuth } from '../lib/googleDriveAuth';
 import { AnkiDeckPicker } from './AnkiDeckPicker';
+
+const EMPTY_RESOURCE_FIELDS: readonly string[] = [];
 
 export type AnkiSettingsSection = 'pc' | 'drive' | 'prefs' | 'dev' | 'all';
 
@@ -377,6 +386,10 @@ export function AnkiSettingsView({
   const [ambossSnippetSavedMsg, setAmbossSnippetSavedMsg] = useState('');
   const [ambossHelpOpen, setAmbossHelpOpen] = useState(false);
   const [ambossManualOpen, setAmbossManualOpen] = useState(false);
+  const [optimisticHiddenFields, setOptimisticHiddenFields] = useState<readonly string[] | null>(null);
+  const pendingHiddenRef = useRef<readonly string[]>(EMPTY_RESOURCE_FIELDS);
+  const hiddenInFlightRef = useRef(0);
+  const hiddenWriteChainRef = useRef<Promise<unknown>>(Promise.resolve());
   const copyTimerRef = useRef<number | undefined>(undefined);
   const mountedRef = useRef(true);
 
@@ -452,6 +465,42 @@ export function AnkiSettingsView({
 
   const selectedSpecialtyDeck = store.snapshot.decks.find(item => item.deckName === specialtyDeck);
   const poller = listing?.drivePoller;
+  const storedHiddenResourceFields = store.config.hiddenResourceFields ?? EMPTY_RESOURCE_FIELDS;
+  const hiddenResourceFields = optimisticHiddenFields ?? storedHiddenResourceFields;
+  useEffect(() => {
+    if (hiddenInFlightRef.current === 0) {
+      pendingHiddenRef.current = storedHiddenResourceFields;
+    }
+  }, [storedHiddenResourceFields]);
+
+  const applyHiddenUpdate = (updater: (current: readonly string[]) => string[]) => {
+    const base = hiddenInFlightRef.current > 0 ? pendingHiddenRef.current : storedHiddenResourceFields;
+    const next = updater(base);
+    pendingHiddenRef.current = next;
+    hiddenInFlightRef.current += 1;
+    setOptimisticHiddenFields(next);
+    run(async () => {
+      const task = hiddenWriteChainRef.current.then(() => store.updateConfig({ hiddenResourceFields: next }));
+      hiddenWriteChainRef.current = task.catch(() => {});
+      try {
+        await task;
+      } finally {
+        hiddenInFlightRef.current -= 1;
+        if (hiddenInFlightRef.current === 0 && mountedRef.current) setOptimisticHiddenFields(null);
+      }
+    });
+  };
+  const availableResourceFields = useMemo(() => {
+    const known = collectCardKnownFieldNames(
+      [...store.snapshot.dueCards, ...store.reviewCards],
+      hiddenResourceFields,
+    );
+    return discoverProfileResourceFieldNames(store.newNoteModels, [], known);
+  }, [store.snapshot.dueCards, store.reviewCards, store.newNoteModels, hiddenResourceFields]);
+  const hiddenResourceCount = useMemo(
+    () => new Set(hiddenResourceFields.map(normalizeResourceFieldName).filter(Boolean)).size,
+    [hiddenResourceFields],
+  );
 
   const navItems: { id: Exclude<AnkiSettingsSection, 'all'>; label: string; dot?: boolean }[] = [
     { id: 'pc', label: 'الحاسوب والتنزيل', dot: pcConnected },
@@ -1128,6 +1177,75 @@ export function AnkiSettingsView({
               <p className="text-xs text-[var(--anki-text-faint)] pt-1 border-t border-[var(--anki-border)]">
                 يمكنك تبديل المظهر النهاري والليلي مباشرة من الشريط العلوي.
               </p>
+            </div>
+
+            {/* Card 3A-bis: Global extra-field / hint buttons visibility */}
+            <div className="anki-s-card" data-testid="anki-settings-resource-card">
+              <div className="anki-s-card-header">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="anki-s-card-title">أزرار الحقول الإضافية</h3>
+                    {hiddenResourceCount > 0 && (
+                      <span
+                        data-testid="anki-settings-resource-badge"
+                        className="rounded-full bg-[var(--anki-amber-bg)] border border-[var(--anki-amber-border)] px-2 py-0.5 text-[11px] font-semibold text-[var(--anki-amber)] whitespace-nowrap"
+                      >
+                        مخفي {hiddenResourceCount}
+                      </span>
+                    )}
+                  </div>
+                  <p className="anki-s-card-subtitle">
+                    يُطبّق على جميع البطاقات (بما فيها بطاقات إخفاء الصور) لإظهار أو إخفاء أزرار الموارد والتلميحات.
+                  </p>
+                </div>
+                {hiddenResourceCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="anki-settings-resource-show-all"
+                    onClick={() => applyHiddenUpdate(() => [])}
+                    className="anki-v3-btn !min-h-8 !px-3 !text-xs whitespace-nowrap"
+                  >
+                    إظهار الكل
+                  </button>
+                )}
+              </div>
+
+              {availableResourceFields.length === 0 ? (
+                <p className="text-xs text-[var(--anki-text-muted)]">
+                  لا توجد حقول إضافية في البطاقات الحالية.
+                </p>
+              ) : (
+                <div
+                  className="max-h-56 overflow-y-auto divide-y divide-[var(--anki-border)] rounded-xl border border-[var(--anki-border)] bg-[var(--anki-surface-subtle)]"
+                  data-testid="anki-settings-resource-list"
+                >
+                  {availableResourceFields.map(name => {
+                    const visible = !isResourceFieldHidden(name, hiddenResourceFields);
+                    return (
+                      <label
+                        key={name}
+                        data-testid={`anki-settings-resource-item-${name}`}
+                        className="flex min-h-[40px] items-center justify-between gap-3 px-3 py-2 text-sm hover:bg-[var(--anki-surface-inset)] cursor-pointer touch-manipulation"
+                      >
+                        <bdi
+                          dir="ltr"
+                          className={`min-w-0 truncate font-medium ${visible ? 'text-[var(--anki-text)]' : 'text-[var(--anki-text-muted)] line-through'}`}
+                        >
+                          {name}
+                        </bdi>
+                        <input
+                          type="checkbox"
+                          checked={visible}
+                          onChange={event => {
+                            const visible = event.target.checked;
+                            applyHiddenUpdate(current => toggleHiddenResourceField(current, name, visible));
+                          }}
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Card 3B: Deck-to-specialty mapping */}

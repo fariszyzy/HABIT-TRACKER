@@ -3,6 +3,10 @@ import { Link2, SlidersHorizontal } from 'lucide-react';
 import type { useAnkiStore } from '../hooks/useAnkiStore';
 import { isAmbossTermSavedInHtml, selectAmbossSaveTargetField } from '../lib/ankiAmboss';
 import { stripAnkiHtml } from '../lib/ankiCloze';
+import {
+  collectCardKnownFieldNames,
+  discoverProfileResourceFieldNames,
+} from '../lib/ankiResourceFields';
 import { getAnkiFlagMeta, type AnkiEase, type AnkiFlag, type AnkiReviewCard } from '../types/anki';
 import type { LectureTopic } from '../types/smle';
 import { AnkiAddNoteModal } from './AnkiAddNoteModal';
@@ -92,6 +96,7 @@ function getPlainIoHeader(card: AnkiReviewCard): string {
 const AnkiIoEditor = lazy(() => import('./AnkiIoEditor').then(m => ({ default: m.AnkiIoEditor })));
 
 const EMPTY_CLOZE_SET: ReadonlySet<number> = new Set();
+const EMPTY_RESOURCE_FIELDS: readonly string[] = [];
 
 export function resolveUndoAction(hasCardReveal: boolean, canUndoReview: boolean): UndoActionKind {
   if (hasCardReveal) return 'hide';
@@ -108,6 +113,7 @@ function ReviewStage({
   card, store, lectures, run, skip, suspend, dark, isActive = true, shortcutsDisabled, onNotify, onEditingChange,
   revealed, revealedClozeIndices, onReveal, onRevealedClozeIndicesChange, onFlagPopoverOpenChange, onLecturePopoverOpenChange, onAmbossPopoverOpenChange,
   focusMode, rim, undo,
+  hiddenResourceFields,
 }: {
   focusMode: boolean;
   rim: AnkiRimControls;
@@ -130,6 +136,7 @@ function ReviewStage({
   onFlagPopoverOpenChange?: (open: boolean) => void;
   onLecturePopoverOpenChange?: (open: boolean) => void;
   onAmbossPopoverOpenChange?: (open: boolean) => void;
+  hiddenResourceFields?: readonly string[];
 }) {
   const [editing, setEditing] = useState(false);
   const [richReady, setRichReady] = useState(false);
@@ -353,6 +360,7 @@ function ReviewStage({
                       setAmbossPopoverOpen(open);
                       onAmbossPopoverOpenChange?.(open);
                     }}
+                    hiddenResourceFields={hiddenResourceFields}
                   />
                 ) : (
                   <div
@@ -494,6 +502,10 @@ export function AnkiView({
     clozeIndices: new Set(),
   });
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [optimisticHiddenFields, setOptimisticHiddenFields] = useState<readonly string[] | null>(null);
+  const pendingHiddenRef = useRef<readonly string[]>(EMPTY_RESOURCE_FIELDS);
+  const hiddenInFlightRef = useRef(0);
+  const hiddenWriteChainRef = useRef<Promise<unknown>>(Promise.resolve());
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const filterBtnRef = useRef<HTMLButtonElement>(null);
   const [inIframe] = useState(() => isEmbeddedIframe());
@@ -661,6 +673,39 @@ export function AnkiView({
   const hasActiveProfile = Boolean(store.profileId);
   const deckPickerDueCards = hasActiveProfile ? store.snapshot.dueCards : undefined;
   const deckPickerTotalDue = hasActiveProfile ? store.snapshot.dueCards.length : remainingCount;
+  const storedHiddenResourceFields = store.config.hiddenResourceFields ?? EMPTY_RESOURCE_FIELDS;
+  const hiddenResourceFields = optimisticHiddenFields ?? storedHiddenResourceFields;
+  useEffect(() => {
+    if (hiddenInFlightRef.current === 0) {
+      pendingHiddenRef.current = storedHiddenResourceFields;
+    }
+  }, [storedHiddenResourceFields]);
+
+  const updateHiddenResourceFields = useCallback((updater: (current: readonly string[]) => string[]) => {
+    const base = hiddenInFlightRef.current > 0 ? pendingHiddenRef.current : storedHiddenResourceFields;
+    const next = updater(base);
+    pendingHiddenRef.current = next;
+    hiddenInFlightRef.current += 1;
+    setOptimisticHiddenFields(next);
+    run(async () => {
+      const task = hiddenWriteChainRef.current.then(() => store.updateConfig({ hiddenResourceFields: next }));
+      hiddenWriteChainRef.current = task.catch(() => {});
+      try {
+        await task;
+      } finally {
+        hiddenInFlightRef.current -= 1;
+        if (hiddenInFlightRef.current === 0) setOptimisticHiddenFields(null);
+      }
+    });
+  }, [storedHiddenResourceFields, store.updateConfig]);
+
+  const availableResourceFields = useMemo(() => {
+    const known = collectCardKnownFieldNames(
+      [...store.snapshot.dueCards, ...store.reviewCards],
+      hiddenResourceFields,
+    );
+    return discoverProfileResourceFieldNames(store.newNoteModels, [], known);
+  }, [store.snapshot.dueCards, store.reviewCards, store.newNoteModels, hiddenResourceFields]);
 
   const toggleDryRun = () => {
     setSkipped(new Set());
@@ -723,7 +768,10 @@ export function AnkiView({
         <>
           <AnkiFilterPopover open={isActive && !focusMode && filterOpen} anchor={filterBtnRef} store={store}
             remaining={remainingCount} run={run} onDismiss={() => setFilterOpen(false)}
-            onToggleDryRun={toggleDryRun} onSettings={openSettings} />
+            onToggleDryRun={toggleDryRun} onSettings={openSettings}
+            availableResourceFields={availableResourceFields}
+            hiddenResourceFields={hiddenResourceFields}
+            onChangeHiddenResourceFields={updateHiddenResourceFields} />
           <div className="eq-anki-frame">
             {!focusMode && <div className="eq-anki-prog-line" role="progressbar" aria-valuemin={0}
               aria-valuemax={100} aria-valuenow={progressPct} aria-label="تقدم المراجعة اليومي"
@@ -731,6 +779,7 @@ export function AnkiView({
             {active ? <ReviewStage key={activeCardKey}
               card={active} store={store} lectures={lectures} run={run} dark={theme === 'dark'}
               isActive={isActive} focusMode={focusMode} rim={rim} undo={undo}
+              hiddenResourceFields={hiddenResourceFields}
               shortcutsDisabled={!isActive || filterOpen || deckPickerOpen || addNoteOpen}
               onNotify={showToast}
               onEditingChange={setStageEditing}
