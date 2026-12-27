@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ARABIC_WEEKDAYS, type ElapsedWeekStats, type Habit, type HabitExcusesMap, type HabitLogsMap } from '../../types/habit';
 import { addDays, computeElapsedWeekStats, getHabitLifecycleState, getWeekdayIndex, getWeekStartKey } from '../../utils/habitEngine';
 import { isPendingHabitCell, type HabitFilter, type HabitSort, type SmlePreviewQueue } from '../../utils/habitPresentation';
@@ -35,6 +35,36 @@ export function HabitsWorkspace({
   const [pending, setPending] = useState(false);
   const [sort, setSort] = useState<HabitSort>('priority');
   const [search, setSearch] = useState('');
+  const [subbarStuck, setSubbarStuck] = useState(false);
+  const subbarRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!active) return;
+    let rafId = 0;
+
+    const updateStuck = () => {
+      rafId = 0;
+      const el = subbarRef.current;
+      if (!el) return;
+      const stickyTop = Number.parseFloat(window.getComputedStyle(el).top) || 0;
+      const isStuck = window.scrollY > 4 && el.getBoundingClientRect().top <= stickyTop + 1;
+      setSubbarStuck((prev) => (prev === isStuck ? prev : isStuck));
+    };
+
+    const scheduleUpdate = () => {
+      if (!rafId) rafId = window.requestAnimationFrame(updateStuck);
+    };
+
+    updateStuck();
+    window.addEventListener('scroll', scheduleUpdate, { passive: true });
+    window.addEventListener('resize', scheduleUpdate);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', scheduleUpdate);
+      window.removeEventListener('resize', scheduleUpdate);
+    };
+  }, [active]);
+
   const weekStart = addDays(getWeekStartKey(today), offset * 7);
   const week = useMemo(() => computeElapsedWeekStats(habits, logs, weekStart, today, excuses),
     [habits, logs, weekStart, today, excuses]);
@@ -67,7 +97,8 @@ export function HabitsWorkspace({
 
   return (
     <section className="eq-habits-workspace" dir="rtl" aria-label="العادات" data-testid="habits-workspace">
-      <HabitFilters weekStart={weekStart} isCurrent={offset === 0} percentage={week.elapsedPercentage}
+      <HabitFilters subbarRef={subbarRef} stuck={subbarStuck}
+        weekStart={weekStart} isCurrent={offset === 0} percentage={week.elapsedPercentage}
         completed={week.elapsedCompleted} scheduled={week.elapsedScheduled}
         pending={pending} pendingCount={pendingCount} dayLabel={dayLabel} search={search}
         filter={filter} sort={sort} archiveCount={archiveCount} onSearch={setSearch} onPending={setPending}

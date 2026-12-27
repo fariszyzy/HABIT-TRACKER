@@ -1,4 +1,12 @@
-html { scrollbar-gutter: stable; }
+html {
+  scrollbar-gutter: stable;
+  scroll-padding-top: calc(var(--eq-topbar-height, calc(53px + env(safe-area-inset-top))) + 1rem);
+}
+@media (max-width: 679px) {
+  html {
+    scroll-padding-top: calc(var(--eq-topbar-height, calc(98px + env(safe-area-inset-top))) + 1rem);
+  }
+}
 .eq-app { background: var(--eq-bg); color: var(--eq-ink); }
 .eq-main {
   padding-left: max(var(--eq-gutter, 12px), env(safe-area-inset-left));
@@ -8,10 +16,13 @@ html { scrollbar-gutter: stable; }
 @media (min-width: 681px) { .eq-main { --eq-gutter: 22px; } }
 .eq-topbar {
   position: sticky;
+  top: 0;
   inset-block-start: 0;
   z-index: 30;
+  box-sizing: border-box;
   padding-top: env(safe-area-inset-top);
   background: var(--eq-surface-folio);
+  background-color: var(--eq-surface-folio);
   color: var(--eq-ink);
   border-bottom: 1px solid var(--eq-border);
   font-family: var(--eq-font-sans);

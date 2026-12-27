@@ -350,6 +350,148 @@ describe('Habits Drawer regression tests', () => {
     assert.ok(drawerSrc.includes('errors.color'));
     assert.ok(drawerSrc.includes('data-testid="habit-color-error"'));
   });
+
+  it('removes امتناع from HabitDrawer UI and renders clean single-chevron icon accordions', () => {
+    const data = makeSeedWithSmleAndFreeze();
+
+    const addHtml = renderToStaticMarkup(
+      <HabitDrawer
+        open
+        editingHabit={null}
+        todayKey={TODAY}
+        onClose={noop}
+        onSave={async () => {}}
+      />,
+    );
+    assert.match(addHtml, /data-testid="habit-type-quit"[^>]*>.*?<span>قطع عادة<\/span>/s);
+    assert.doesNotMatch(addHtml, /امتناع/);
+
+    const editHabit: Habit = {
+      ...data.habits[0],
+      reminderTime: '08:15',
+      note: 'ملاحظة مهمة',
+      durationType: 'week',
+      endDate: '2026-12-31',
+    };
+    const editHtml = renderToStaticMarkup(
+      <HabitDrawer
+        open
+        editingHabit={editHabit}
+        todayKey={TODAY}
+        onClose={noop}
+        onSave={async () => {}}
+      />,
+    );
+    assert.doesNotMatch(editHtml, /امتناع/);
+
+    for (const accId of ['habit-acc-duration', 'habit-acc-reminder', 'habit-acc-note']) {
+      const match = editHtml.match(new RegExp(`data-testid="${accId}"[^>]*>\\s*<summary[^>]*>([\\s\\S]*?)<\\/summary>`));
+      assert.ok(match, `Missing summary for ${accId}`);
+      const summaryHtml = match[1];
+      assert.equal((summaryHtml.match(/eq-h-opt-acc-chevron/g) ?? []).length, 1, `${accId} must have one chevron`);
+      assert.equal((summaryHtml.match(/eq-h-opt-acc-icon/g) ?? []).length, 1, `${accId} must have one leading icon`);
+      assert.equal((summaryHtml.match(/eq-h-opt-acc-title/g) ?? []).length, 1, `${accId} must have a separate title slot`);
+      assert.equal((summaryHtml.match(/eq-h-opt-acc-value/g) ?? []).length, 1, `${accId} must have a separate summary slot`);
+      assert.doesNotMatch(summaryHtml, /[◄▾📅🔔📝]/, `${accId} summary must not use raw arrows or OS emojis`);
+    }
+
+    const reminderSummaryMatch = editHtml.match(/data-testid="habit-reminder-summary"[^>]*>([\s\S]*?)<\/span>/);
+    assert.ok(reminderSummaryMatch, 'Missing reminder summary');
+    assert.match(reminderSummaryMatch[1], /08:15/);
+    assert.doesNotMatch(reminderSummaryMatch[1], /[🔔▾]/);
+
+    const addReminderSummaryMatch = addHtml.match(/data-testid="habit-reminder-summary"[^>]*>([\s\S]*?)<\/span>/);
+    assert.ok(addReminderSummaryMatch, 'Missing add reminder summary');
+    assert.match(addReminderSummaryMatch[1], /اختياري/);
+    assert.doesNotMatch(addReminderSummaryMatch[1], /[🔔▾]/);
+  });
+
+  it('renders 4-option cadence segmented control and locks/unlocks weekday strip cleanly', () => {
+    const data = makeSeedWithSmleAndFreeze();
+
+    const dailyHtml = renderToStaticMarkup(
+      <HabitDrawer
+        open
+        editingHabit={null}
+        todayKey={TODAY}
+        onClose={noop}
+        onSave={async () => {}}
+      />,
+    );
+    assert.match(dailyHtml, /data-testid="habit-freq-daily"[^>]*aria-pressed="true"/);
+    assert.match(dailyHtml, /data-testid="habit-freq-every_other_day"[^>]*aria-pressed="false"/);
+    assert.match(dailyHtml, /data-testid="habit-freq-specific_days"[^>]*aria-pressed="false"/);
+    assert.match(dailyHtml, /data-testid="habit-freq-every_n_days"[^>]*aria-pressed="false"/);
+    assert.match(dailyHtml, /class="eq-h-day-pickers"[^>]*data-locked="true"/);
+    assert.match(dailyHtml, /مفعّلة يومياً — اضغط على أي يوم لتخصيص أيام محددة/);
+    for (let i = 0; i < 7; i++) {
+      assert.match(dailyHtml, new RegExp(`data-testid="habit-day-btn-${i}"[^>]*aria-pressed="true"`));
+    }
+
+    const specificHabit: Habit = {
+      ...data.habits[0],
+      id: 'specific_test',
+      cadenceType: 'specific_days',
+      weekdays: [0, 2, 4],
+    };
+    const specificHtml = renderToStaticMarkup(
+      <HabitDrawer
+        open
+        editingHabit={specificHabit}
+        todayKey={TODAY}
+        onClose={noop}
+        onSave={async () => {}}
+      />,
+    );
+    assert.match(specificHtml, /data-testid="habit-freq-specific_days"[^>]*aria-pressed="true"/);
+    assert.match(specificHtml, /class="eq-h-day-pickers"[^>]*data-locked="false"/);
+    assert.doesNotMatch(specificHtml, /مفعّلة يومياً — اضغط على أي يوم لتخصيص أيام محددة/);
+    for (const dayIdx of [0, 2, 4]) {
+      assert.match(specificHtml, new RegExp(`data-testid="habit-day-btn-${dayIdx}"[^>]*aria-pressed="true"`));
+    }
+    for (const dayIdx of [1, 3, 5, 6]) {
+      assert.match(specificHtml, new RegExp(`data-testid="habit-day-btn-${dayIdx}"[^>]*aria-pressed="false"`));
+    }
+
+    const altHabit: Habit = {
+      ...data.habits[0],
+      id: 'alt_test',
+      cadenceType: 'every_other_day',
+      everyOtherOffset: 1,
+    };
+    const altHtml = renderToStaticMarkup(
+      <HabitDrawer
+        open
+        editingHabit={altHabit}
+        todayKey={TODAY}
+        onClose={noop}
+        onSave={async () => {}}
+      />,
+    );
+    assert.match(altHtml, /data-testid="habit-freq-every_other_day"[^>]*aria-pressed="true"/);
+    assert.match(altHtml, /إثنين · أربعاء · جمعة/);
+    assert.match(altHtml, /class="eq-h-day-pickers"[^>]*data-locked="false"/);
+  });
+
+  it('wires TopBar height variable and sticky Habits sub-bar CSS safeguards', () => {
+    const topBarSrc = readFileSync(resolve('src/components/TopBar.tsx'), 'utf8');
+    assert.ok(topBarSrc.includes('--eq-topbar-height'));
+    assert.ok(topBarSrc.includes('ResizeObserver'));
+    assert.ok(topBarSrc.includes("root.style.setProperty('--eq-topbar-height', '0px')"));
+
+    const shellCss = readFileSync(resolve('src/styles/eqaa-shell.css'), 'utf8');
+    assert.ok(shellCss.includes('scroll-padding-top:'));
+    assert.ok(shellCss.includes('padding-top: env(safe-area-inset-top);'));
+    assert.ok(shellCss.includes('top: 0;'));
+
+    const habitsCss = readFileSync(resolve('src/styles/eqaa-habits.css'), 'utf8');
+    assert.match(habitsCss, /\.eq-h-subbar\s*\{[\s\S]*?position:\s*sticky;/);
+    assert.match(habitsCss, /top:\s*var\(--eq-topbar-height/);
+    assert.match(habitsCss, /\.eq-h-subbar\[data-stuck="true"\]/);
+    assert.match(habitsCss, /\.eq-h-opt-acc-summary::-webkit-details-marker\s*\{\s*display:\s*none;\s*\}/);
+    assert.match(habitsCss, /grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/);
+    assert.match(habitsCss, /@media\s*\(max-width:\s*420px\)[\s\S]*?repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
+  });
 });
 
 describe('Existing overlay Escape precedence', () => {

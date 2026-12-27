@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Archive, Target, Trash2 } from 'lucide-react';
+import { Archive, Bell, CalendarDays, ChevronDown, StickyNote, Target, Trash2 } from 'lucide-react';
 import {
   ARABIC_WEEKDAYS,
   CadenceType,
@@ -416,7 +416,7 @@ function HabitDrawerInner({
             onClick={() => handleHabitTypeChange('quit')}
           >
             <QuitShieldIcon className="w-4 h-4 shrink-0" />
-            <span>قطع عادة (امتناع)</span>
+            <span>قطع عادة</span>
           </button>
         </div>
 
@@ -563,9 +563,18 @@ function HabitDrawerInner({
         )}
 
         {/* 5. Clean Frequency Selector */}
-        <div>
-          <div style={{ fontSize: 12.5, fontWeight: 800, marginBottom: 8 }}>
-            تكرار العادة
+        <div className="eq-h-freq-block">
+          <div className="eq-h-freq-head">
+            <span className="eq-h-freq-title">تكرار العادة</span>
+            <span className="eq-h-freq-meta" data-testid="habit-freq-meta">
+              {form.cadenceType === 'daily'
+                ? 'جميع الأيام (7/7)'
+                : form.cadenceType === 'every_other_day'
+                  ? 'يوم بعد يوم'
+                  : form.cadenceType === 'every_n_days'
+                    ? `كل ${intervalDaysInput.trim() || form.intervalDays} أيام`
+                    : `${scheduledDaysCount} أيام بالأسبوع`}
+            </span>
           </div>
           <div className="eq-h-freq-pills" role="group" aria-label="نوع التكرار">
             {(
@@ -593,26 +602,16 @@ function HabitDrawerInner({
             <div className="grid grid-cols-2 gap-2 mt-2.5">
               <button
                 type="button"
-                className="eq-h-mini-act justify-center py-2"
+                className="eq-h-mini-act eq-h-alt-choice"
                 aria-pressed={form.everyOtherOffset === 0}
-                style={
-                  form.everyOtherOffset === 0
-                    ? { borderColor: 'var(--eq-accent-soft)', color: 'var(--eq-ink)', fontWeight: 800 }
-                    : undefined
-                }
                 onClick={() => setForm((prev) => ({ ...prev, everyOtherOffset: 0 }))}
               >
                 أحد · ثلاثاء · خميس · سبت
               </button>
               <button
                 type="button"
-                className="eq-h-mini-act justify-center py-2"
+                className="eq-h-mini-act eq-h-alt-choice"
                 aria-pressed={form.everyOtherOffset === 1}
-                style={
-                  form.everyOtherOffset === 1
-                    ? { borderColor: 'var(--eq-accent-soft)', color: 'var(--eq-ink)', fontWeight: 800 }
-                    : undefined
-                }
                 onClick={() => setForm((prev) => ({ ...prev, everyOtherOffset: 1 }))}
               >
                 إثنين · أربعاء · جمعة
@@ -623,12 +622,8 @@ function HabitDrawerInner({
           {form.cadenceType === 'every_n_days' && (
             <div className="mt-2.5 space-y-1.5">
               <div
-                className="flex items-center justify-between gap-2 px-3 py-2.5"
-                style={{
-                  border: `1px solid ${errors.intervalDays ? 'var(--eq-danger)' : 'var(--eq-border)'}`,
-                  borderRadius: 10,
-                  backgroundColor: 'var(--eq-surface-warm)',
-                }}
+                className="eq-h-interval-box"
+                data-invalid={errors.intervalDays ? 'true' : undefined}
               >
                 <label htmlFor="interval-days-input" style={{ fontSize: 12.5, fontWeight: 700 }}>
                   تتكرر كل كم يوم؟
@@ -679,6 +674,7 @@ function HabitDrawerInner({
 
           <div
             className="eq-h-day-pickers"
+            data-locked={form.cadenceType === 'daily' ? 'true' : 'false'}
             style={{ ['--eq-h-color' as string]: form.color }}
             role="group"
             aria-label="أيام الأسبوع"
@@ -699,6 +695,12 @@ function HabitDrawerInner({
             ))}
           </div>
 
+          {form.cadenceType === 'daily' && (
+            <p className="eq-h-freq-hint">
+              مفعّلة يومياً — اضغط على أي يوم لتخصيص أيام محددة
+            </p>
+          )}
+
           {errors.weekdays && (
             <p role="alert" style={{ fontSize: 12, color: 'var(--eq-danger)', fontWeight: 600, marginTop: 6 }}>
               {errors.weekdays}
@@ -708,10 +710,19 @@ function HabitDrawerInner({
 
         {/* 6. Three Progressive Optional Accordions (collapsed by default) */}
         <details className="eq-h-opt-acc" data-testid="habit-acc-duration">
-          <summary>
-            <span>📅 المدة وتاريخ البداية</span>
-            <span style={{ fontSize: 12, color: 'var(--eq-ink-secondary)', fontWeight: 500 }}>
-              {durationSummaryLabel} ▾
+          <summary className="eq-h-opt-acc-summary">
+            <span className="eq-h-opt-acc-title">
+              <CalendarDays className="eq-h-opt-acc-icon" size={16} strokeWidth={2} aria-hidden="true" />
+              <span>المدة وتاريخ البداية</span>
+            </span>
+            <span className="eq-h-opt-acc-end">
+              <span
+                className="eq-h-opt-acc-value"
+                data-has-value={form.durationType !== 'infinite' || form.startDate !== todayKey ? 'true' : undefined}
+              >
+                {durationSummaryLabel}
+              </span>
+              <ChevronDown className="eq-h-opt-acc-chevron" size={16} strokeWidth={2} aria-hidden="true" />
             </span>
           </summary>
           <div className="eq-h-opt-acc-body">
@@ -727,16 +738,8 @@ function HabitDrawerInner({
                 <button
                   key={opt.id}
                   type="button"
+                  aria-pressed={form.durationType === opt.id}
                   className="eq-h-mini-act"
-                  style={
-                    form.durationType === opt.id
-                      ? {
-                          backgroundColor: 'var(--eq-accent-soft)',
-                          color: 'var(--eq-accent)',
-                          borderColor: 'var(--eq-accent-soft)',
-                        }
-                      : undefined
-                  }
                   onClick={() => handleDurationChange(opt.id)}
                 >
                   {opt.label}
@@ -755,12 +758,8 @@ function HabitDrawerInner({
                   <button
                     key={preset.label}
                     type="button"
+                    aria-pressed={form.startDate === target}
                     className="eq-h-mini-act"
-                    style={
-                      form.startDate === target
-                        ? { borderColor: 'var(--eq-accent-soft)', color: 'var(--eq-ink)', fontWeight: 800 }
-                        : undefined
-                    }
                     onClick={() =>
                       setForm((prev) => ({
                         ...prev,
@@ -828,13 +827,24 @@ function HabitDrawerInner({
         </details>
 
         <details className="eq-h-opt-acc" data-testid="habit-acc-reminder">
-          <summary>
-            <span>🔔 التذكير اليومي</span>
-            <span
-              data-testid="habit-reminder-summary"
-              style={{ fontSize: 12, color: 'var(--eq-ink-secondary)', fontWeight: 500 }}
-            >
-              {form.reminderTime ? `🔔 ${form.reminderTime} ▾` : 'اختياري ▾'}
+          <summary className="eq-h-opt-acc-summary">
+            <span className="eq-h-opt-acc-title">
+              <Bell className="eq-h-opt-acc-icon" size={16} strokeWidth={2} aria-hidden="true" />
+              <span>التذكير اليومي</span>
+            </span>
+            <span className="eq-h-opt-acc-end">
+              <span
+                className="eq-h-opt-acc-value"
+                data-testid="habit-reminder-summary"
+                data-has-value={form.reminderTime ? 'true' : undefined}
+              >
+                {form.reminderTime ? (
+                  <bdi dir="ltr" className="eq-ltr-iso eq-tabular">{form.reminderTime}</bdi>
+                ) : (
+                  'اختياري'
+                )}
+              </span>
+              <ChevronDown className="eq-h-opt-acc-chevron" size={16} strokeWidth={2} aria-hidden="true" />
             </span>
           </summary>
           <div className="eq-h-opt-acc-body">
@@ -848,6 +858,7 @@ function HabitDrawerInner({
                 <button
                   key={preset.label}
                   type="button"
+                  aria-pressed={preset.value !== '' ? form.reminderTime === preset.value : undefined}
                   className="eq-h-mini-act"
                   onClick={() => setForm((prev) => ({ ...prev, reminderTime: preset.value }))}
                 >
@@ -885,10 +896,19 @@ function HabitDrawerInner({
         </details>
 
         <details className="eq-h-opt-acc" data-testid="habit-acc-note">
-          <summary>
-            <span>📝 ملاحظة عامة عن العادة</span>
-            <span style={{ fontSize: 12, color: 'var(--eq-ink-secondary)', fontWeight: 500 }}>
-              {form.note.trim() ? 'مضافة ▾' : 'اختياري ▾'}
+          <summary className="eq-h-opt-acc-summary">
+            <span className="eq-h-opt-acc-title">
+              <StickyNote className="eq-h-opt-acc-icon" size={16} strokeWidth={2} aria-hidden="true" />
+              <span>ملاحظة عامة عن العادة</span>
+            </span>
+            <span className="eq-h-opt-acc-end">
+              <span
+                className="eq-h-opt-acc-value"
+                data-has-value={form.note.trim() ? 'true' : undefined}
+              >
+                {form.note.trim() ? 'مضافة' : 'اختياري'}
+              </span>
+              <ChevronDown className="eq-h-opt-acc-chevron" size={16} strokeWidth={2} aria-hidden="true" />
             </span>
           </summary>
           <div className="eq-h-opt-acc-body">
