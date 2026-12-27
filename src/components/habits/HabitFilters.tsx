@@ -1,4 +1,4 @@
-import { useCallback, useId, useRef, useState } from 'react';
+import { useCallback, useId, useRef, useState, type RefObject } from 'react';
 import { Archive, ArrowDownUp, CalendarDays, ChevronLeft, ChevronRight, ListFilter, Search, X } from 'lucide-react';
 import { formatArabicWeekRange } from '../../utils/habitEngine';
 import type { HabitFilter, HabitSort } from '../../utils/habitPresentation';
@@ -22,6 +22,7 @@ interface HabitFiltersProps {
   onWeek: (direction: number) => void; onToday: () => void;
   onPending: (pending: boolean) => void; onSearch: (query: string) => void;
   onFilter: (filter: HabitFilter) => void; onSort: (sort: HabitSort) => void; onArchive: () => void;
+  stuck?: boolean; subbarRef?: RefObject<HTMLDivElement | null>;
 }
 
 export function HabitFilters(props: HabitFiltersProps) {
@@ -32,7 +33,7 @@ export function HabitFilters(props: HabitFiltersProps) {
   const searchBox = useRef<HTMLInputElement>(null);
   const popupId = useId();
   return (
-    <div className="eq-h-subbar">
+    <div ref={props.subbarRef} className="eq-h-subbar" data-stuck={props.stuck ? 'true' : undefined}>
       <div className="eq-h-week-nav" aria-label="التنقل بين الأسابيع">
         <IconButton label="الأسبوع السابق" onClick={() => props.onWeek(-1)}><ChevronRight size={16} /></IconButton>
         <button type="button" className="eq-h-week-label" onClick={props.onToday}
