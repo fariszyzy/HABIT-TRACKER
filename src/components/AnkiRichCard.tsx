@@ -71,6 +71,41 @@ interface AmbossSelectionPayload {
 const AMBOSS_HOVER_OPEN_DELAY_MS = 150;
 const AMBOSS_HOVER_CLOSE_GRACE_MS = 220;
 
+export function closestFromEventTarget(target: EventTarget | null, selector: string): Element | null {
+  if (!target) return null;
+  const asNode = target as { nodeType?: number; parentElement?: Element | null; closest?: (sel: string) => Element | null };
+  // WebKit/iPadOS touch events can set event.target to a Text node, which lacks .closest().
+  const candidate = asNode.nodeType === 3 ? asNode.parentElement : asNode;
+  if (!candidate || typeof candidate.closest !== 'function') return null;
+  return candidate.closest(selector);
+}
+
+export function measureAmbossAnchorRect(
+  frame: Pick<HTMLIFrameElement, 'getBoundingClientRect' | 'clientLeft' | 'clientTop'>,
+  el: Pick<HTMLElement, 'getBoundingClientRect' | 'getClientRects'>,
+): AmbossAnchorRect {
+  const frameRect = frame.getBoundingClientRect();
+  let markerRect = el.getBoundingClientRect();
+  if ((!markerRect || (markerRect.width === 0 && markerRect.height === 0)) && typeof el.getClientRects === 'function') {
+    const rects = el.getClientRects();
+    if (rects && rects.length > 0) markerRect = rects[0];
+  }
+  const leftOffset = frameRect.left + (frame.clientLeft || 0);
+  const topOffset = frameRect.top + (frame.clientTop || 0);
+  const left = leftOffset + markerRect.left;
+  const top = topOffset + markerRect.top;
+  const width = markerRect.width;
+  const height = markerRect.height;
+  return {
+    left,
+    top,
+    right: left + width,
+    bottom: top + height,
+    width,
+    height,
+  };
+}
+
 function isEditableFrameTarget(target: EventTarget | null): boolean {
   if (!target || typeof (target as Element).tagName !== 'string') return false;
   const el = target as HTMLElement;
@@ -752,21 +787,13 @@ function CardFrame({
       ambossDetachRef.current = applyAmbossHighlights(doc, result.phrases, {
         highlightColor: ambossRef.current?.settings.highlightColor ?? '#0fcad4',
         onSelect: (phrase, el, mode) => {
-          const frameRect = iframe.current?.getBoundingClientRect();
-          if (!frameRect) return;
-          const markerRect = el.getBoundingClientRect();
+          const frameEl = iframe.current;
+          if (!frameEl) return;
           onAmbossSelectRef.current?.({
             phrase,
             mode,
             markerEl: el,
-            anchorRect: {
-              left: frameRect.left + markerRect.left,
-              top: frameRect.top + markerRect.top,
-              right: frameRect.left + markerRect.right,
-              bottom: frameRect.top + markerRect.bottom,
-              width: markerRect.width,
-              height: markerRect.height,
-            },
+            anchorRect: measureAmbossAnchorRect(frameEl, el),
             restoreFocus: () => {
               if (el?.isConnected) el.focus();
             },
@@ -964,16 +991,14 @@ function CardFrame({
               }
 
               const onDocPointerDown = (event: PointerEvent) => {
-                const rawTarget = event.target as { closest?: (selector: string) => Element | null } | null;
-                if (typeof rawTarget?.closest === 'function' && rawTarget.closest('.ht-amboss-marker')) return;
+                if (closestFromEventTarget(event.target, '.ht-amboss-marker')) return;
                 onAmbossOutsideClickRef.current?.();
               };
 
               const onDocClickDirect = (event: MouseEvent) => {
-                const rawTarget = event.target as { closest?: (selector: string) => Element | null } | null;
-                if (typeof rawTarget?.closest === 'function' && rawTarget.closest('.ht-amboss-marker')) return;
+                if (closestFromEventTarget(event.target, '.ht-amboss-marker')) return;
                 if (openLightbox) {
-                  const img = typeof rawTarget?.closest === 'function' ? rawTarget.closest('img') as HTMLImageElement | null : null;
+                  const img = closestFromEventTarget(event.target, 'img') as HTMLImageElement | null;
                   if (img && !img.closest('.ht-io')) {
                     const imgSrc = img.currentSrc || img.getAttribute('src') || '';
                     if (imgSrc) {
@@ -990,7 +1015,7 @@ function CardFrame({
                     }
                   }
                 }
-                const directCloze = typeof rawTarget?.closest === 'function' ? rawTarget.closest('[data-ht-direct-cloze="1"]') : null;
+                const directCloze = closestFromEventTarget(event.target, '[data-ht-direct-cloze="1"]');
                 if (directCloze && onToggleClozeRef.current) {
                   const idx = Number(directCloze.getAttribute('data-ht-cloze'));
                   if (Number.isFinite(idx)) {
@@ -1022,9 +1047,8 @@ function CardFrame({
                   }
                 }
                 if (openLightbox && (event.key === 'Enter' || event.key === ' ')) {
-                  const rawTarget = event.target as { closest?: (selector: string) => Element | null } | null;
-                  if (typeof rawTarget?.closest === 'function' && rawTarget.closest('.ht-amboss-marker')) return;
-                  const img = typeof rawTarget?.closest === 'function' ? rawTarget.closest('img') as HTMLImageElement | null : null;
+                  if (closestFromEventTarget(event.target, '.ht-amboss-marker')) return;
+                  const img = closestFromEventTarget(event.target, 'img') as HTMLImageElement | null;
                   if (!img || img.closest('.ht-io')) return;
                   const imgSrc = img.currentSrc || img.getAttribute('src') || '';
                   if (!imgSrc) return;
@@ -2025,25 +2049,67 @@ export function AnkiRichCard({
     if (!target) return false;
     target.el.scrollIntoView?.({ block: 'nearest' });
     target.el.focus?.();
-    const frameRect = target.frame.getBoundingClientRect();
-    const markerRect = target.el.getBoundingClientRect();
     clearAmbossTimers();
     loadAmbossDefinition(
       target.phrase,
-      {
-        left: frameRect.left + markerRect.left,
-        top: frameRect.top + markerRect.top,
-        right: frameRect.left + markerRect.right,
-        bottom: frameRect.top + markerRect.bottom,
-        width: markerRect.width,
-        height: markerRect.height,
-      },
+      measureAmbossAnchorRect(target.frame, target.el),
       true,
       () => restoreFocusToMarker(target.el, target.phrase.phraseGroupId),
       target.el,
     );
     return true;
   }, [clearAmbossTimers, loadAmbossDefinition, restoreFocusToMarker]);
+
+  useEffect(() => {
+    if (!ambossPopover?.markerEl) return;
+    const marker = ambossPopover.markerEl;
+    const ownerDoc = marker.ownerDocument;
+    let ownerFrame: HTMLIFrameElement | undefined;
+    for (const frame of frameElementsRef.current.values()) {
+      if (frame.contentDocument === ownerDoc) {
+        ownerFrame = frame;
+        break;
+      }
+    }
+    if (!ownerFrame) return;
+    const activeFrame = ownerFrame;
+    let rafId: number | undefined;
+    const scheduleReposition = () => {
+      if (rafId !== undefined) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = undefined;
+        if (!marker.isConnected || !activeFrame.isConnected) return;
+        const nextRect = measureAmbossAnchorRect(activeFrame, marker);
+        setAmbossPopover(current => {
+          if (!current || current.markerEl !== marker) return current;
+          const prev = current.anchorRect;
+          if (
+            Math.abs(prev.left - nextRect.left) < 1 &&
+            Math.abs(prev.top - nextRect.top) < 1 &&
+            Math.abs(prev.width - nextRect.width) < 1 &&
+            Math.abs(prev.height - nextRect.height) < 1
+          ) {
+            return current;
+          }
+          return { ...current, anchorRect: nextRect };
+        });
+      });
+    };
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    window.addEventListener('scroll', scheduleReposition, true);
+    window.addEventListener('resize', scheduleReposition);
+    window.addEventListener('orientationchange', scheduleReposition);
+    vv?.addEventListener('resize', scheduleReposition);
+    vv?.addEventListener('scroll', scheduleReposition);
+    return () => {
+      if (rafId !== undefined) cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', scheduleReposition, true);
+      window.removeEventListener('resize', scheduleReposition);
+      window.removeEventListener('orientationchange', scheduleReposition);
+      vv?.removeEventListener('resize', scheduleReposition);
+      vv?.removeEventListener('scroll', scheduleReposition);
+    };
+  }, [ambossPopover?.markerEl]);
 
   useEffect(() => {
     if (!isActive) return;

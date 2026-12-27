@@ -44,6 +44,7 @@ import { isSafeComposedFieldEdit } from './ankiFieldHtml.ts';
 import { synchronize } from './ankiSync.ts';
 import { computeAmbossPopoverLayout, renderSafeAmbossNode } from '../components/AnkiAmbossPopover.tsx';
 import { resolveEditorEscapeAction } from '../components/AnkiCardEditor.tsx';
+import { closestFromEventTarget, measureAmbossAnchorRect } from '../components/AnkiRichCard.tsx';
 
 // --- Minimal faithful DOM mock for Node testing (no external dependencies) ---
 
@@ -1403,5 +1404,159 @@ describe('Phase 3 Closeout Regression Suite (Astra 6.3 Blockers + Polish)', () =
     }
     const textNode = new FakeText('safe text');
     assert.equal(renderSafeAmbossNode(textNode as unknown as Node, 'k-text'), 'safe text');
+  });
+});
+
+describe('Track C: iPadOS Touch Activation, Self-Dismiss Guard & VisualViewport Clamping', () => {
+  it('activates markers once on touch pointerup+click and touchend, cancels scroll drags, and skips hover on touch', () => {
+    const body = makeEl('body', {}, []);
+    const head = makeEl('head', {}, []);
+    const p = makeEl('p', {}, ['Acute myocardial infarction case']);
+    body.appendChild(p);
+    const doc = {
+      body,
+      head,
+      defaultView: {
+        matchMedia: (q: string) => ({ matches: !q.includes('hover: hover') }),
+      },
+      createElement: (tag: string) => makeEl(tag, {}, []),
+      createTextNode: (value: string) => new FakeText(value),
+      createDocumentFragment: () => new FakeFragment(),
+      querySelectorAll: (sel: string) => {
+        const res = [...head.querySelectorAll(sel), ...body.querySelectorAll(sel)];
+        return res;
+      },
+      querySelector: (sel: string) => head.querySelector(sel) ?? body.querySelector(sel),
+    } as unknown as Document;
+
+    const events: Array<{ term: string; mode: string }> = [];
+    const detach = applyAmbossHighlights(doc, [
+      { ...SAMPLE_PHRASE, term: 'myocardial infarction', phraseGroupId: 'pg-ipad' },
+    ], {
+      highlightColor: '#0fcad4',
+      onSelect: (phrase, _el, mode) => events.push({ term: phrase.term, mode }),
+    });
+
+    const styleTag = head.querySelector('style[data-ht-amboss-style]');
+    assert.ok(styleTag);
+    assert.match(styleTag.textContent, /touch-action:manipulation/);
+    assert.match(styleTag.textContent, /-webkit-tap-highlight-color:transparent/);
+    assert.match(styleTag.textContent, /@media \(hover: hover\) and \(pointer: fine\)/);
+
+    const marker = p.querySelector('.ht-amboss-marker');
+    assert.ok(marker);
+    assert.equal(marker.getAttribute('role'), 'button');
+    assert.equal(marker.getAttribute('tabindex'), '0');
+
+    // Hover is suppressed on non-hover touch devices (iPadOS Safari).
+    marker.dispatchEvent(makeFakeEvent('mouseenter'));
+    assert.equal(events.length, 0);
+
+    // Scroll drag (>10px movement) must NOT open the popover.
+    marker.dispatchEvent({ ...makeFakeEvent('touchstart'), touches: [{ clientX: 100, clientY: 100, identifier: 1 }] } as unknown as FakeEvent);
+    marker.dispatchEvent({ ...makeFakeEvent('touchmove'), touches: [{ clientX: 100, clientY: 124, identifier: 1 }] } as unknown as FakeEvent);
+    marker.dispatchEvent({ ...makeFakeEvent('touchend'), changedTouches: [{ clientX: 100, clientY: 124, identifier: 1 }] } as unknown as FakeEvent);
+    assert.equal(events.length, 0);
+
+    // Single tap via pointerdown(touch) + pointerup(touch) + synthetic click fires pinned 'click' exactly once.
+    marker.dispatchEvent({ ...makeFakeEvent('pointerdown'), pointerType: 'touch', pointerId: 1, clientX: 50, clientY: 50 } as unknown as FakeEvent);
+    marker.dispatchEvent({ ...makeFakeEvent('pointerup'), pointerType: 'touch', pointerId: 1, clientX: 52, clientY: 51 } as unknown as FakeEvent);
+    marker.dispatchEvent(makeFakeEvent('click'));
+    assert.deepEqual(events, [{ term: 'myocardial infarction', mode: 'click' }]);
+
+    detach();
+    clearAmbossHighlights(doc);
+  });
+
+  it('activates cleanly via touchend alone on WebKit without pointer events and handles Text node targets', () => {
+    const body = makeEl('body', {}, []);
+    const head = makeEl('head', {}, []);
+    const p = makeEl('p', {}, ['Acute myocardial infarction case']);
+    body.appendChild(p);
+    const doc = {
+      body,
+      head,
+      createElement: (tag: string) => makeEl(tag, {}, []),
+      createTextNode: (value: string) => new FakeText(value),
+      createDocumentFragment: () => new FakeFragment(),
+      querySelectorAll: (sel: string) => [...head.querySelectorAll(sel), ...body.querySelectorAll(sel)],
+      querySelector: (sel: string) => head.querySelector(sel) ?? body.querySelector(sel),
+    } as unknown as Document;
+
+    const events: string[] = [];
+    const detach = applyAmbossHighlights(doc, [
+      { ...SAMPLE_PHRASE, term: 'myocardial infarction', phraseGroupId: 'pg-webkit' },
+    ], {
+      onSelect: (_phrase, _el, mode) => events.push(mode),
+    });
+
+    const marker = p.querySelector('.ht-amboss-marker');
+    assert.ok(marker);
+    marker.dispatchEvent({ ...makeFakeEvent('touchstart'), touches: [{ clientX: 40, clientY: 40, identifier: 2 }] } as unknown as FakeEvent);
+    marker.dispatchEvent({ ...makeFakeEvent('touchend'), changedTouches: [{ clientX: 41, clientY: 41, identifier: 2 }] } as unknown as FakeEvent);
+    assert.deepEqual(events, ['click']);
+
+    // Text node inside marker still resolves closest('.ht-amboss-marker') so outside-dismiss does not misfire.
+    const markerWithClosest = Object.assign(marker, {
+      closest: (sel: string) => (marker.matches(sel) ? marker : null),
+    });
+    const textChild = markerWithClosest.childNodes[0];
+    assert.equal(closestFromEventTarget(textChild as unknown as EventTarget, '.ht-amboss-marker'), markerWithClosest);
+    assert.equal(closestFromEventTarget(null, '.ht-amboss-marker'), null);
+
+    // Iframe coordinate translation adds clientLeft/clientTop and falls back to getClientRects()[0].
+    const frameStub = {
+      getBoundingClientRect: () => ({ left: 40, top: 120 }),
+      clientLeft: 2,
+      clientTop: 3,
+    } as unknown as HTMLIFrameElement;
+    const wrappedEl = {
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+      getClientRects: () => [{ left: 10, top: 20, right: 90, bottom: 44, width: 80, height: 24 }],
+    } as unknown as HTMLElement;
+    assert.deepEqual(measureAmbossAnchorRect(frameStub, wrappedEl), {
+      left: 52, top: 143, right: 132, bottom: 167, width: 80, height: 24,
+    });
+
+    detach();
+    clearAmbossHighlights(doc);
+  });
+
+  it('clamps AnkiAmbossPopover within iPad portrait, landscape, and visualViewport-offset bounds and preserves invariants', () => {
+    // iPad portrait (768x1024) near right edge
+    const portrait = computeAmbossPopoverLayout(
+      { left: 680, top: 240, right: 740, bottom: 264, width: 60, height: 24 },
+      768,
+      1024,
+    );
+    assert.equal(portrait.mode, 'floating');
+    assert.ok(portrait.left >= 8 && portrait.left + portrait.width <= 768 - 8);
+
+    // iPad landscape (1024x768) with visualViewport offsetTop/offsetLeft (zoomed/scrolled)
+    const zoomed = computeAmbossPopoverLayout(
+      { left: 950, top: 680, right: 1020, bottom: 704, width: 70, height: 24 },
+      700,
+      500,
+      200,
+      260,
+    );
+    assert.equal(zoomed.mode, 'floating');
+    assert.equal(zoomed.placeAbove, true);
+    assert.ok(zoomed.left >= 208 && zoomed.left + zoomed.width <= 892);
+    assert.ok(zoomed.top !== undefined && zoomed.top >= 268);
+    assert.equal(zoomed.bottom, undefined);
+
+    // Suspend shortcut '!' dismisses unpinned hover popovers consistently
+    assert.equal(isAmbossReviewShortcutKey({ key: '!', shiftKey: true }), true);
+
+    // Sandbox/CSP/self-dismiss static guards preserved
+    const richCard = readFileSync(resolve('src/components/AnkiRichCard.tsx'), 'utf8');
+    assert.ok(richCard.includes('sandbox="allow-same-origin"'));
+    assert.ok(richCard.includes('closestFromEventTarget'));
+    assert.ok(richCard.includes('measureAmbossAnchorRect'));
+    const popover = readFileSync(resolve('src/components/AnkiAmbossPopover.tsx'), 'utf8');
+    assert.ok(popover.includes('readVisualViewportBounds'));
+    assert.ok(popover.includes('openedAtRef'));
+    assert.ok(popover.includes('touch-manipulation'));
   });
 });

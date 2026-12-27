@@ -262,13 +262,23 @@ export function eventManifest(
       base_revision: event.baseRevision,
       ...(event.previousReviewId ? { previous_review_id: event.previousReviewId } : {}),
     }] : [],
-    note_operations: event.kind === 'review' ? [] : [{
+    note_operations: (event.kind === 'note-edit' || event.kind === 'note-create') ? [{
       ...shared, edited_at: event.createdAt, fields: event.fields,
       ...(event.kind === 'note-edit' ? {
         base_revision: event.baseRevision,
         ...(event.baseFields ? { base_fields: event.baseFields } : {}),
       } : { kind: event.kind, model_id: event.modelId, deck_id: event.deckId, temporary_cards: event.temporaryCards }),
-    }],
+    }] : [],
+    ...(event.kind === 'card-suspend' ? {
+      card_operations: [{
+        ...shared,
+        kind: event.kind,
+        card_id: event.cardId,
+        suspended: event.suspended,
+        suspended_at: event.createdAt,
+        ...(event.baseRevision ? { base_revision: event.baseRevision } : {}),
+      }],
+    } : {}),
     media_refs: media.map(({ ref, sha256: checksum }) => ({
       media_id: ref.id, filename: ref.name, sha256: checksum, size_bytes: ref.size, mime_type: ref.mime,
       ...(fileIds[ref.id] ? { drive_file_id: fileIds[ref.id] } : {}),

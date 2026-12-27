@@ -1835,4 +1835,47 @@ describe('Phase 1 Redesign: 3-Way Theme, Pure Focus, Graphite Dark Frame, Cloze 
       assert.equal(untouched.applied.length, 0, `${untouched.localName} must stay untouched`);
     }
   });
+
+  it('Track C: renders Suspend (تعليق) rim button next to Link/Add/Skip with shortcut ! and suppresses shortcuts behind overlays', () => {
+    const html = renderToStaticMarkup(
+      <AnkiView
+        initialSubTab="review"
+        store={makeMockStore({
+          newNoteModels: [{ id: 1, name: 'Basic', fields: ['Front', 'Back'], templates: {}, css: '' }],
+          noteDecks: [{ id: 10, name: 'Medicine::Cardiology', config: {}, stats: {} }],
+        })}
+        lectures={[]}
+        theme="light"
+        onToggleTheme={() => {}}
+        onJumpToSmle={() => {}}
+      />,
+    );
+    const header = html.slice(html.indexOf('data-testid="anki-review-bar"'), html.indexOf('</header>'));
+    assert.match(header, /data-testid="anki-link-lecture-btn"/);
+    assert.match(header, /data-testid="anki-open-add-note-btn"/);
+    assert.match(header, /data-testid="anki-skip-card"/);
+    assert.match(header, /data-testid="anki-suspend-card"/);
+    assert.match(header, /تعليق/);
+    assert.match(header, /<kbd[^>]*>!<\/kbd>/);
+    assert.ok(header.indexOf('data-testid="anki-skip-card"') < header.indexOf('data-testid="anki-suspend-card"'));
+
+    // Hidden in Focus Mode along with the rest of the rim.
+    const focusHtml = renderToStaticMarkup(
+      <AnkiView
+        initialSubTab="review"
+        store={makeMockStore()}
+        lectures={[]}
+        theme="light"
+        focusMode
+        onToggleTheme={() => {}}
+        onJumpToSmle={() => {}}
+      />,
+    );
+    assert.doesNotMatch(focusHtml, /data-testid="anki-suspend-card"/);
+
+    // Shortcut handler guards against overlays & inputs in AnkiView.tsx.
+    const viewSource = readFileSync(resolve('src/components/AnkiView.tsx'), 'utf8');
+    assert.match(viewSource, /editing \|\| shortcutsDisabled \|\| flagPopoverOpen \|\| lecturePopoverOpen \|\| ambossPopoverOpen \|\| isAmbossPopoverPinnedInDom\(\)/);
+    assert.match(viewSource, /event\.key === '!'/);
+  });
 });

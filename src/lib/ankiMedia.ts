@@ -162,7 +162,7 @@ export function mediaRef(file: LocalMedia): MediaRef {
 
 export async function requiredMedia(db: AnkiDb, event: PendingEvent) {
   const items: { ref: MediaRef; file: LocalMedia; sha256: string }[] = [];
-  if (event.kind !== 'review') {
+  if (event.kind === 'note-edit' || event.kind === 'note-create') {
     const refs = new Set(event.media_refs.map(ref => ref.name));
     for (const content of Object.values(event.fields)) {
       for (const match of content.matchAll(/\bsrc\s*=\s*["'](ht_[0-9a-f]{64}\.(?:png|jpg|webp|gif))["']/gi)) {

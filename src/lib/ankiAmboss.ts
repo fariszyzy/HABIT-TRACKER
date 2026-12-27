@@ -436,7 +436,7 @@ export function isAmbossReviewShortcutKey(event: {
   shiftKey?: boolean;
 }): boolean {
   if (event.metaKey || event.ctrlKey || event.altKey) return false;
-  if (event.key === ' ') return true;
+  if (event.key === ' ' || event.key === '!') return true;
   const lower = event.key.toLowerCase();
   if (/^[1-4]$/.test(event.key)) return true;
   if (lower === 'z' || lower === 'a' || lower === 's' || lower === 'e') return true;
@@ -648,6 +648,36 @@ export function updateAmbossMarkerStyle(doc: Document | null | undefined, highli
   existing.textContent = buildMarkerCss(highlightColor);
 }
 
+const AMBOSS_TAP_MOVE_THRESHOLD_PX = 10;
+const AMBOSS_TAP_DEDUP_MS = 450;
+
+function isHoverPointerCapable(doc: Document): boolean {
+  const view = doc.defaultView;
+  if (!view || typeof view.matchMedia !== 'function') return true;
+  try {
+    return view.matchMedia('(hover: hover) and (pointer: fine)').matches;
+  } catch {
+    return true;
+  }
+}
+
+function getTouchOrPointerPoint(event: Event): { x: number; y: number } | null {
+  const touchEvent = event as TouchEvent;
+  if (touchEvent.changedTouches && touchEvent.changedTouches.length > 0) {
+    const touch = touchEvent.changedTouches[0];
+    return { x: touch.clientX, y: touch.clientY };
+  }
+  if (touchEvent.touches && touchEvent.touches.length > 0) {
+    const touch = touchEvent.touches[0];
+    return { x: touch.clientX, y: touch.clientY };
+  }
+  const pointerEvent = event as PointerEvent;
+  if (typeof pointerEvent.clientX === 'number' && typeof pointerEvent.clientY === 'number') {
+    return { x: pointerEvent.clientX, y: pointerEvent.clientY };
+  }
+  return null;
+}
+
 function buildMarkerCss(highlightColor: string): string {
   const color = SAFE_COLOR_RE.test(highlightColor) ? highlightColor : '#0fcad4';
   return [
@@ -656,12 +686,20 @@ function buildMarkerCss(highlightColor: string): string {
     'color:inherit;',
     `border-bottom:2px solid ${color};`,
     'cursor:pointer;',
+    'touch-action:manipulation;',
+    '-webkit-tap-highlight-color:transparent;',
+    '-webkit-touch-callout:none;',
     'border-radius:2px;',
     'transition:background-color 120ms ease;',
     '}',
-    '.ht-amboss-marker:hover,.ht-amboss-marker:focus-visible{',
+    '.ht-amboss-marker:active,.ht-amboss-marker:focus-visible{',
     `background:${color}22;`,
     'outline:none;',
+    '}',
+    '@media (hover: hover) and (pointer: fine){',
+    '.ht-amboss-marker:hover{',
+    `background:${color}22;`,
+    '}',
     '}',
     '.ht-amboss-marker:focus-visible{',
     `box-shadow:0 0 0 2px ${color}66;`,
@@ -737,9 +775,109 @@ export function applyAmbossHighlights(
       span.textContent = raw.slice(match.start, match.end);
 
       const phrase = match.phrase;
-      const onClick = (event: Event) => {
+      let lastPointerType = '';
+      let lastTapActivatedAt = -Infinity;
+      let pointerStart: { id: number; x: number; y: number } | null = null;
+      let touchStart: { id: number | null; x: number; y: number } | null = null;
+      let touchCancelled = false;
+
+      const isInsideLink = () => {
+        try {
+          return typeof span.closest === 'function' && Boolean(span.closest('a'));
+        } catch {
+          return false;
+        }
+      };
+
+      const activateFromTap = (event: Event) => {
+        const now = Date.now();
+        if (now - lastTapActivatedAt < AMBOSS_TAP_DEDUP_MS) {
+          event.stopPropagation();
+          if (event.type === 'click' && isInsideLink()) event.preventDefault();
+          return;
+        }
+        lastTapActivatedAt = now;
         event.stopPropagation();
+        if (event.type === 'click' && isInsideLink()) event.preventDefault();
         options.onSelect(phrase, span, 'click');
+      };
+
+      const onPointerDown = (event: Event) => {
+        const pe = event as PointerEvent;
+        lastPointerType = pe.pointerType || '';
+        if (pe.pointerType === 'touch' || pe.pointerType === 'pen') {
+          event.stopPropagation();
+          const pt = getTouchOrPointerPoint(event);
+          pointerStart = pt ? { id: pe.pointerId ?? -1, x: pt.x, y: pt.y } : null;
+        } else {
+          pointerStart = null;
+        }
+      };
+      const onPointerMove = (event: Event) => {
+        if (!pointerStart) return;
+        const pe = event as PointerEvent;
+        if (pe.pointerId !== undefined && pointerStart.id !== -1 && pe.pointerId !== pointerStart.id) return;
+        const pt = getTouchOrPointerPoint(event);
+        if (!pt) return;
+        if (Math.hypot(pt.x - pointerStart.x, pt.y - pointerStart.y) > AMBOSS_TAP_MOVE_THRESHOLD_PX) {
+          pointerStart = null;
+        }
+      };
+      const onPointerUp = (event: Event) => {
+        const pe = event as PointerEvent;
+        if (pe.pointerType !== 'touch' && pe.pointerType !== 'pen') return;
+        lastPointerType = pe.pointerType;
+        if (!pointerStart) return;
+        if (pe.pointerId !== undefined && pointerStart.id !== -1 && pe.pointerId !== pointerStart.id) return;
+        const pt = getTouchOrPointerPoint(event);
+        const start = pointerStart;
+        pointerStart = null;
+        if (pt && Math.hypot(pt.x - start.x, pt.y - start.y) > AMBOSS_TAP_MOVE_THRESHOLD_PX) return;
+        activateFromTap(event);
+      };
+      const onPointerCancel = () => {
+        pointerStart = null;
+      };
+      const onTouchStart = (event: Event) => {
+        lastPointerType = 'touch';
+        touchCancelled = false;
+        const te = event as TouchEvent;
+        const touch = te.touches?.[0];
+        if (!touch) {
+          touchStart = null;
+          return;
+        }
+        touchStart = { id: typeof touch.identifier === 'number' ? touch.identifier : null, x: touch.clientX, y: touch.clientY };
+      };
+      const onTouchMove = (event: Event) => {
+        if (!touchStart || touchCancelled) return;
+        const pt = getTouchOrPointerPoint(event);
+        if (!pt) return;
+        if (Math.hypot(pt.x - touchStart.x, pt.y - touchStart.y) > AMBOSS_TAP_MOVE_THRESHOLD_PX) {
+          touchCancelled = true;
+          touchStart = null;
+        }
+      };
+      const onTouchEnd = (event: Event) => {
+        if (!touchStart || touchCancelled) {
+          touchStart = null;
+          touchCancelled = false;
+          return;
+        }
+        const start = touchStart;
+        touchStart = null;
+        const pt = getTouchOrPointerPoint(event);
+        if (pt && Math.hypot(pt.x - start.x, pt.y - start.y) > AMBOSS_TAP_MOVE_THRESHOLD_PX) return;
+        // Prevent WebKit from turning the first tap into a delayed hover/ghost click on links or text.
+        if (isInsideLink()) event.preventDefault();
+        activateFromTap(event);
+      };
+      const onTouchCancel = () => {
+        touchStart = null;
+        touchCancelled = true;
+      };
+      const onClick = (event: Event) => {
+        activateFromTap(event);
       };
       const onKeyDown = (event: Event) => {
         const key = (event as KeyboardEvent).key;
@@ -749,18 +887,37 @@ export function applyAmbossHighlights(
         options.onSelect(phrase, span, 'keyboard');
       };
       const onMouseEnter = () => {
+        // Ignore emulated mouseenter on iPadOS / touch devices so first tap opens pinned popover directly.
+        if (lastPointerType === 'touch' || lastPointerType === 'pen' || !isHoverPointerCapable(doc)) return;
         options.onSelect(phrase, span, 'hover');
       };
       const onMouseLeave = () => {
+        if (lastPointerType === 'touch' || lastPointerType === 'pen' || !isHoverPointerCapable(doc)) return;
         options.onHoverLeave?.(phrase, span);
       };
 
+      span.addEventListener('pointerdown', onPointerDown);
+      span.addEventListener('pointermove', onPointerMove);
+      span.addEventListener('pointerup', onPointerUp);
+      span.addEventListener('pointercancel', onPointerCancel);
+      span.addEventListener('touchstart', onTouchStart, { passive: true });
+      span.addEventListener('touchmove', onTouchMove, { passive: true });
+      span.addEventListener('touchend', onTouchEnd);
+      span.addEventListener('touchcancel', onTouchCancel);
       span.addEventListener('click', onClick);
       span.addEventListener('keydown', onKeyDown);
       span.addEventListener('mouseenter', onMouseEnter);
       if (options.onHoverLeave) span.addEventListener('mouseleave', onMouseLeave);
 
       detachFns.push(() => {
+        span.removeEventListener('pointerdown', onPointerDown);
+        span.removeEventListener('pointermove', onPointerMove);
+        span.removeEventListener('pointerup', onPointerUp);
+        span.removeEventListener('pointercancel', onPointerCancel);
+        span.removeEventListener('touchstart', onTouchStart);
+        span.removeEventListener('touchmove', onTouchMove);
+        span.removeEventListener('touchend', onTouchEnd);
+        span.removeEventListener('touchcancel', onTouchCancel);
         span.removeEventListener('click', onClick);
         span.removeEventListener('keydown', onKeyDown);
         span.removeEventListener('mouseenter', onMouseEnter);

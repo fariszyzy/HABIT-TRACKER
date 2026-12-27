@@ -1,5 +1,5 @@
 import type { ReactNode, RefObject } from 'react';
-import { Link2, Pencil, Plus, SkipForward } from 'lucide-react';
+import { Link2, PauseCircle, Pencil, Plus, SkipForward } from 'lucide-react';
 
 export interface AnkiRimControls {
   deck: ReactNode;
@@ -9,7 +9,7 @@ export interface AnkiRimControls {
   onAdd?: () => void;
 }
 
-export function AnkiReviewHeader({ controls, typeBadge, lectureButton, lectureOpen, onLecture, onEdit, onSkip }: {
+export function AnkiReviewHeader({ controls, typeBadge, lectureButton, lectureOpen, onLecture, onEdit, onSkip, onSuspend }: {
   controls: AnkiRimControls;
   typeBadge?: string;
   lectureButton?: RefObject<HTMLButtonElement | null>;
@@ -17,6 +17,7 @@ export function AnkiReviewHeader({ controls, typeBadge, lectureButton, lectureOp
   onLecture?: () => void;
   onEdit?: () => void;
   onSkip?: () => void;
+  onSuspend?: () => void;
 }) {
   return (
     <header className="eq-anki-rim" data-testid="anki-review-bar">
@@ -43,6 +44,10 @@ export function AnkiReviewHeader({ controls, typeBadge, lectureButton, lectureOp
         {onSkip && <button type="button" className="eq-anki-tool" data-testid="anki-skip-card"
           title="S" aria-label="تخطي البطاقة" onClick={onSkip}>
           <SkipForward size={14} /><span>تخطي</span><kbd className="eq-anki-kbd">S</kbd>
+        </button>}
+        {onSuspend && <button type="button" className="eq-anki-tool eq-anki-tool-suspend" data-testid="anki-suspend-card"
+          title="تعليق البطاقة (!)" aria-label="تعليق البطاقة" onClick={onSuspend}>
+          <PauseCircle size={14} /><span>تعليق</span><kbd className="eq-anki-kbd">!</kbd>
         </button>}
       </div>
     </header>

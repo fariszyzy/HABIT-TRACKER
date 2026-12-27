@@ -118,38 +118,76 @@ export interface PopoverLayout {
   placeAbove: boolean;
 }
 
-export function computeAmbossPopoverLayout(rect: AmbossAnchorRect, vw: number, vh: number): PopoverLayout {
-  const spaceBelow = vh - rect.bottom - VIEWPORT_MARGIN;
-  const spaceAbove = rect.top - VIEWPORT_MARGIN;
+export function computeAmbossPopoverLayout(
+  rect: AmbossAnchorRect,
+  vw: number,
+  vh: number,
+  offsetLeft = 0,
+  offsetTop = 0,
+): PopoverLayout {
+  const safeVw = Number.isFinite(vw) && vw > 0 ? vw : 1024;
+  const safeVh = Number.isFinite(vh) && vh > 0 ? vh : 768;
+  const safeOffsetLeft = Number.isFinite(offsetLeft) ? offsetLeft : 0;
+  const safeOffsetTop = Number.isFinite(offsetTop) ? offsetTop : 0;
 
-  if (vw < NARROW_BREAKPOINT || (spaceBelow < 180 && spaceAbove < 180)) {
+  const minLeft = safeOffsetLeft + VIEWPORT_MARGIN;
+  const maxRight = safeOffsetLeft + safeVw - VIEWPORT_MARGIN;
+  const minTop = safeOffsetTop + VIEWPORT_MARGIN;
+  const maxBottom = safeOffsetTop + safeVh - VIEWPORT_MARGIN;
+
+  const spaceBelow = maxBottom - rect.bottom;
+  const spaceAbove = rect.top - minTop;
+
+  if (safeVw < NARROW_BREAKPOINT || (spaceBelow < 180 && spaceAbove < 180)) {
     return {
       mode: 'sheet',
       left: 0,
       bottom: 0,
-      width: vw,
-      maxHeight: Math.min(Math.round(vh * 0.72), 480),
+      width: safeVw,
+      maxHeight: Math.max(160, Math.min(Math.round(safeVh * 0.72), 480)),
       placeAbove: false,
     };
   }
 
-  const width = Math.min(POPOVER_WIDTH, Math.max(220, vw - VIEWPORT_MARGIN * 2));
+  const width = Math.min(POPOVER_WIDTH, Math.max(220, safeVw - VIEWPORT_MARGIN * 2));
   let left = rect.left;
-  if (left + width > vw - VIEWPORT_MARGIN) {
-    left = vw - VIEWPORT_MARGIN - width;
+  if (left + width > maxRight) {
+    left = maxRight - width;
   }
-  if (left < VIEWPORT_MARGIN) left = VIEWPORT_MARGIN;
+  if (left < minLeft) left = minLeft;
 
   const placeAbove = spaceBelow < 220 && spaceAbove > spaceBelow;
   const maxHeight = Math.max(160, Math.min(POPOVER_MAX_HEIGHT, placeAbove ? spaceAbove - ANCHOR_GAP : spaceBelow - ANCHOR_GAP));
+  const useExplicitTopForAbove = safeOffsetTop !== 0;
   const top = placeAbove
-    ? undefined
-    : Math.min(vh - VIEWPORT_MARGIN - 140, Math.max(VIEWPORT_MARGIN, rect.bottom + ANCHOR_GAP));
-  const bottom = placeAbove
-    ? Math.max(VIEWPORT_MARGIN, vh - rect.top + ANCHOR_GAP)
+    ? (useExplicitTopForAbove ? Math.max(minTop, rect.top - ANCHOR_GAP - maxHeight) : undefined)
+    : Math.min(Math.max(minTop, maxBottom - 140), Math.max(minTop, rect.bottom + ANCHOR_GAP));
+  const bottom = placeAbove && !useExplicitTopForAbove
+    ? Math.max(VIEWPORT_MARGIN, safeVh - rect.top + ANCHOR_GAP)
     : undefined;
 
   return { mode: 'floating', left, top, bottom, width, maxHeight, placeAbove };
+}
+
+function readVisualViewportBounds() {
+  if (typeof window === 'undefined') {
+    return { vw: 1024, vh: 768, offsetLeft: 0, offsetTop: 0 };
+  }
+  const vv = window.visualViewport;
+  if (vv && vv.width > 0 && vv.height > 0) {
+    return {
+      vw: vv.width,
+      vh: vv.height,
+      offsetLeft: vv.offsetLeft || 0,
+      offsetTop: vv.offsetTop || 0,
+    };
+  }
+  return {
+    vw: window.innerWidth,
+    vh: window.innerHeight,
+    offsetLeft: 0,
+    offsetTop: 0,
+  };
 }
 
 export function AnkiAmbossPopover({
@@ -172,11 +210,9 @@ export function AnkiAmbossPopover({
   restoreFocus,
 }: AnkiAmbossPopoverProps) {
   const popoverRef = useRef<HTMLDivElement>(null);
+  const openedAtRef = useRef<number>(typeof performance !== 'undefined' ? performance.now() : Date.now());
   const [mounted, setMounted] = useState(false);
-  const [viewport, setViewport] = useState(() => ({
-    vw: typeof window !== 'undefined' ? window.innerWidth : 1024,
-    vh: typeof window !== 'undefined' ? window.innerHeight : 768,
-  }));
+  const [viewport, setViewport] = useState(readVisualViewportBounds);
   const [failedMedia, setFailedMedia] = useState<Set<string>>(() => new Set());
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
@@ -185,9 +221,11 @@ export function AnkiAmbossPopover({
 
   useEffect(() => {
     setMounted(true);
+    openedAtRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
   }, []);
 
   useEffect(() => {
+    openedAtRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
     setFailedMedia(new Set());
     setSaving(false);
     setSavedNotice(null);
@@ -197,16 +235,31 @@ export function AnkiAmbossPopover({
 
   useEffect(() => {
     const onResize = () => {
-      setViewport({ vw: window.innerWidth, vh: window.innerHeight });
+      setViewport(readVisualViewportBounds());
     };
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
+    vv?.addEventListener('resize', onResize);
+    vv?.addEventListener('scroll', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+      vv?.removeEventListener('resize', onResize);
+      vv?.removeEventListener('scroll', onResize);
+    };
   }, []);
 
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
       if (document.querySelector('dialog[open]')) return;
-      if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      // Guard against iPadOS / touch ghost pointerdown events from the same tap that opened this popover.
+      if (now - openedAtRef.current < 220) return;
+      const target = event.target as Node | null;
+      const targetEl = target && target.nodeType === 3 ? target.parentElement : (target as Element | null);
+      if (targetEl && typeof targetEl.closest === 'function' && targetEl.closest('.ht-amboss-marker')) return;
+      if (popoverRef.current && target && !popoverRef.current.contains(target)) {
         onClose();
       }
     };
@@ -243,7 +296,7 @@ export function AnkiAmbossPopover({
 
   if (!mounted || typeof document === 'undefined') return null;
 
-  const layout = computeAmbossPopoverLayout(anchorRect, viewport.vw, viewport.vh);
+  const layout = computeAmbossPopoverLayout(anchorRect, viewport.vw, viewport.vh, viewport.offsetLeft, viewport.offsetTop);
   const isSheet = layout.mode === 'sheet';
   const safeArticleUrl = isSafeAmbossUrl(definition?.articleUrl);
 
@@ -294,7 +347,7 @@ export function AnkiAmbossPopover({
         <div
           aria-hidden="true"
           data-testid="anki-amboss-backdrop"
-          className="fixed inset-0 z-[54] bg-black/35 backdrop-blur-[1px]"
+          className="fixed inset-0 z-[54] bg-black/35 backdrop-blur-[1px] touch-manipulation"
           onClick={() => {
             onClose();
             restoreFocus?.();
@@ -332,7 +385,7 @@ export function AnkiAmbossPopover({
               onClose();
               restoreFocus?.();
             }}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--anki-text-muted)] hover:bg-[var(--anki-surface-inset)] hover:text-[var(--anki-text)] cursor-pointer"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--anki-text-muted)] hover:bg-[var(--anki-surface-inset)] hover:text-[var(--anki-text)] cursor-pointer touch-manipulation"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -363,7 +416,7 @@ export function AnkiAmbossPopover({
                 type="button"
                 data-testid="anki-amboss-retry-btn"
                 onClick={onRetry}
-                className="anki-v3-btn !min-h-8 !px-3 !text-xs gap-1.5"
+                className="anki-v3-btn !min-h-8 !px-3 !text-xs gap-1.5 touch-manipulation"
               >
                 <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>إعادة المحاولة</span>
@@ -422,7 +475,7 @@ export function AnkiAmbossPopover({
                             },
                           });
                         }}
-                        className="block w-full border-0 bg-transparent p-0 cursor-zoom-in disabled:cursor-default focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--anki-teal,#80d4d3)]"
+                        className="block w-full border-0 bg-transparent p-0 cursor-zoom-in disabled:cursor-default touch-manipulation focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--anki-teal,#80d4d3)]"
                       >
                         <img
                           src={item.canonicalUrl}
@@ -454,7 +507,7 @@ export function AnkiAmbossPopover({
                               },
                             });
                           }}
-                          className="anki-amboss-expand-btn absolute top-2 right-2 inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium cursor-pointer"
+                          className="anki-amboss-expand-btn absolute top-2 right-2 inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium cursor-pointer touch-manipulation"
                         >
                           <Maximize2 className="h-3 w-3 shrink-0" aria-hidden="true" />
                           <span>تكبير</span>
@@ -539,7 +592,7 @@ export function AnkiAmbossPopover({
                     data-testid="anki-amboss-save-card-btn"
                     disabled={saving}
                     onClick={() => void handleSave()}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--anki-border-strong)] bg-[var(--anki-bg)] px-2.5 py-1 text-[11px] font-semibold text-[var(--anki-text)] hover:bg-[var(--anki-surface-inset)] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--anki-border-strong)] bg-[var(--anki-bg)] px-2.5 py-1 text-[11px] font-semibold text-[var(--anki-text)] hover:bg-[var(--anki-surface-inset)] disabled:opacity-60 cursor-pointer whitespace-nowrap touch-manipulation"
                   >
                     {saving ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" aria-hidden="true" />
@@ -565,7 +618,7 @@ export function AnkiAmbossPopover({
                 target="_blank"
                 rel="noopener noreferrer"
                 data-testid="anki-amboss-article-link"
-                className="anki-amboss-lib-link inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap"
+                className="anki-amboss-lib-link inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap touch-manipulation"
               >
                 <span>Open in AMBOSS Library</span>
                 <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
