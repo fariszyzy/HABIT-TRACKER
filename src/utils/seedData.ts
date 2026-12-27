@@ -7,13 +7,79 @@ import {
 } from '../types/habit';
 import { addDays, getWeekStartKey, isHabitDueOnDate, makeLogKey } from './habitEngine';
 
-export function createDeterministicSeedData(todayKey: string): {
+/** Deterministic IDs for built-in demo/preview habits. Never includes SMLE_LINKED_HABIT_ID or user habits. */
+export const SEED_HABIT_IDS = [
+  'seed_gym',
+  'seed_reading',
+  'seed_hydration',
+  'seed_no_sugar',
+  'seed_english',
+  'seed_future_project',
+] as const;
+
+const SEED_HABIT_ID_SET = new Set<string>(SEED_HABIT_IDS);
+
+export function isSeedHabitId(habitId: string): boolean {
+  return SEED_HABIT_ID_SET.has(habitId);
+}
+
+export function extractHabitIdFromLogKey(logKey: string): string {
+  const lastUnderscore = logKey.lastIndexOf('_');
+  return lastUnderscore > 0 ? logKey.slice(0, lastUnderscore) : '';
+}
+
+export function isSeedHabitLogKey(logKey: string): boolean {
+  return SEED_HABIT_ID_SET.has(extractHabitIdFromLogKey(logKey));
+}
+
+export interface LocalHabitBundle {
   habits: Habit[];
   logs: HabitLogsMap;
   excuses: HabitExcusesMap;
   logNotes: HabitLogNotesMap;
   dayNotes: DayNotesMap;
+}
+
+/**
+ * Removes only deterministic demo habits and logs/excuses/logNotes attached exclusively
+ * to those demo habit IDs. Preserves all user-created habits, linked SMLE habit, and dayNotes.
+ */
+export function removeSeedHabitsFromLocalData(data: LocalHabitBundle): {
+  next: LocalHabitBundle;
+  removedHabitIds: string[];
 } {
+  const removedHabitIds = data.habits.filter((h) => isSeedHabitId(h.id)).map((h) => h.id);
+  const removedIdSet = new Set(removedHabitIds);
+  const nextHabits = data.habits.filter((h) => !isSeedHabitId(h.id));
+
+  const nextLogs: HabitLogsMap = {};
+  for (const [k, v] of Object.entries(data.logs)) {
+    if (!removedIdSet.has(extractHabitIdFromLogKey(k)) && !isSeedHabitLogKey(k)) nextLogs[k] = v;
+  }
+
+  const nextExcuses: HabitExcusesMap = {};
+  for (const [k, v] of Object.entries(data.excuses)) {
+    if (!removedIdSet.has(extractHabitIdFromLogKey(k)) && !isSeedHabitLogKey(k)) nextExcuses[k] = v;
+  }
+
+  const nextLogNotes: HabitLogNotesMap = {};
+  for (const [k, v] of Object.entries(data.logNotes)) {
+    if (!removedIdSet.has(extractHabitIdFromLogKey(k)) && !isSeedHabitLogKey(k)) nextLogNotes[k] = v;
+  }
+
+  return {
+    next: {
+      habits: nextHabits,
+      logs: nextLogs,
+      excuses: nextExcuses,
+      logNotes: nextLogNotes,
+      dayNotes: data.dayNotes,
+    },
+    removedHabitIds,
+  };
+}
+
+export function createDeterministicSeedData(todayKey: string): LocalHabitBundle {
   const weekStart = getWeekStartKey(todayKey);
   const weekEnd = addDays(weekStart, 6);
   const monthEnd = addDays(todayKey, 27);

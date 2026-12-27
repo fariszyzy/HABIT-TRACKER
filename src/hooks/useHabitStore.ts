@@ -4,6 +4,7 @@ import { auth, signInWithGoogle, signOutUser } from '../lib/firebase';
 import {
   createCloudHabit,
   deleteCloudHabit,
+  deleteCloudHabitsAndLogs,
   ensureUserProfile,
   hasAnyCloudHabits,
   mergeLocalDataToCloud,
@@ -34,20 +35,27 @@ import {
   sanitizeHabitInput,
   toLocalDateKey,
 } from '../utils/habitEngine';
-import { createDeterministicSeedData } from '../utils/seedData';
+import {
+  createDeterministicSeedData,
+  extractHabitIdFromLogKey,
+  isSeedHabitId,
+  removeSeedHabitsFromLocalData,
+  type LocalHabitBundle,
+} from '../utils/seedData';
 
-const LOCAL_HABITS_KEY = 'iqa_habits_v1';
+export const LOCAL_HABITS_KEY = 'iqa_habits_v1';
 const LOCAL_LOGS_KEY = 'iqa_logs_v1';
 const LOCAL_EXCUSES_KEY = 'iqa_excuses_v1';
 const LOCAL_LOG_NOTES_KEY = 'iqa_log_notes_v1';
 const LOCAL_DAY_NOTES_KEY = 'iqa_day_notes_v1';
+export const DEMO_HABITS_CLEARED_KEY = 'iqa_demo_habits_cleared_v1';
 
-interface LocalState {
-  habits: Habit[];
-  logs: HabitLogsMap;
-  excuses: HabitExcusesMap;
-  logNotes: HabitLogNotesMap;
-  dayNotes: DayNotesMap;
+type LocalState = LocalHabitBundle;
+
+interface StorageLike {
+  getItem: (key: string) => string | null;
+  setItem: (key: string, value: string) => void;
+  removeItem?: (key: string) => void;
 }
 
 function normalizeHabit(raw: Partial<Habit>, index: number): Habit {
@@ -81,13 +89,25 @@ function normalizeHabit(raw: Partial<Habit>, index: number): Habit {
   };
 }
 
-function loadLocalData(todayKey: string): LocalState {
+export function loadLocalHabitsState(
+  todayKey: string,
+  storage: StorageLike | null = typeof localStorage !== 'undefined' ? localStorage : null
+): LocalState {
+  let demoCleared = false;
+  let preservedDayNotes: DayNotesMap = {};
   try {
-    const rawHabits = localStorage.getItem(LOCAL_HABITS_KEY);
-    const rawLogs = localStorage.getItem(LOCAL_LOGS_KEY);
-    const rawExcuses = localStorage.getItem(LOCAL_EXCUSES_KEY);
-    const rawLogNotes = localStorage.getItem(LOCAL_LOG_NOTES_KEY);
-    const rawDayNotes = localStorage.getItem(LOCAL_DAY_NOTES_KEY);
+    demoCleared = storage?.getItem(DEMO_HABITS_CLEARED_KEY) === '1';
+    const rawHabits = storage?.getItem(LOCAL_HABITS_KEY) ?? null;
+    const rawLogs = storage?.getItem(LOCAL_LOGS_KEY) ?? null;
+    const rawExcuses = storage?.getItem(LOCAL_EXCUSES_KEY) ?? null;
+    const rawLogNotes = storage?.getItem(LOCAL_LOG_NOTES_KEY) ?? null;
+    const rawDayNotes = storage?.getItem(LOCAL_DAY_NOTES_KEY) ?? null;
+    if (rawDayNotes) {
+      const parsedDayNotes = JSON.parse(rawDayNotes) as DayNotesMap;
+      if (parsedDayNotes && typeof parsedDayNotes === 'object') {
+        preservedDayNotes = parsedDayNotes;
+      }
+    }
     if (rawHabits !== null) {
       const parsedHabits = JSON.parse(rawHabits) as Partial<Habit>[];
       if (Array.isArray(parsedHabits)) {
@@ -96,20 +116,31 @@ function loadLocalData(todayKey: string): LocalState {
           logs: rawLogs ? (JSON.parse(rawLogs) as HabitLogsMap) : {},
           excuses: rawExcuses ? (JSON.parse(rawExcuses) as HabitExcusesMap) : {},
           logNotes: rawLogNotes ? (JSON.parse(rawLogNotes) as HabitLogNotesMap) : {},
-          dayNotes: rawDayNotes ? (JSON.parse(rawDayNotes) as DayNotesMap) : {},
+          dayNotes: preservedDayNotes,
         };
       }
     }
   } catch {
-    // fallback to seed
+    // fallback below
   }
+
+  if (demoCleared) {
+    return {
+      habits: [],
+      logs: {},
+      excuses: {},
+      logNotes: {},
+      dayNotes: preservedDayNotes,
+    };
+  }
+
   const seeded = createDeterministicSeedData(todayKey);
   try {
-    localStorage.setItem(LOCAL_HABITS_KEY, JSON.stringify(seeded.habits));
-    localStorage.setItem(LOCAL_LOGS_KEY, JSON.stringify(seeded.logs));
-    localStorage.setItem(LOCAL_EXCUSES_KEY, JSON.stringify(seeded.excuses));
-    localStorage.setItem(LOCAL_LOG_NOTES_KEY, JSON.stringify(seeded.logNotes));
-    localStorage.setItem(LOCAL_DAY_NOTES_KEY, JSON.stringify(seeded.dayNotes));
+    storage?.setItem(LOCAL_HABITS_KEY, JSON.stringify(seeded.habits));
+    storage?.setItem(LOCAL_LOGS_KEY, JSON.stringify(seeded.logs));
+    storage?.setItem(LOCAL_EXCUSES_KEY, JSON.stringify(seeded.excuses));
+    storage?.setItem(LOCAL_LOG_NOTES_KEY, JSON.stringify(seeded.logNotes));
+    storage?.setItem(LOCAL_DAY_NOTES_KEY, JSON.stringify(seeded.dayNotes));
   } catch {
     // ignore storage quota errors
   }
@@ -124,7 +155,7 @@ function generateHabitId(): string {
 export function useHabitStore() {
   const [todayKey] = useState<string>(() => toLocalDateKey(new Date()));
   const [localData, setLocalData] = useState<LocalState>(() =>
-    loadLocalData(toLocalDateKey(new Date()))
+    loadLocalHabitsState(toLocalDateKey(new Date()))
   );
 
   const [authReady, setAuthReady] = useState(false);
@@ -147,6 +178,8 @@ export function useHabitStore() {
   const existingLogIdsRef = useRef<Set<string>>(new Set());
   const existingDayNoteIdsRef = useRef<Set<string>>(new Set());
   const dayNotesAuthUidRef = useRef<string | null>(null);
+  const localDataRef = useRef(localData);
+  localDataRef.current = localData;
   const localDayNotesRef = useRef(localData.dayNotes);
   localDayNotesRef.current = localData.dayNotes;
   const logWriteQueuesRef = useRef<Map<string, Promise<void>>>(new Map());
@@ -284,8 +317,13 @@ export function useHabitStore() {
   const clearSyncError = useCallback(() => setSyncError(null), []);
 
   const isDemoSeedOnly = useMemo(
-    () => !user && localData.habits.length > 0 && localData.habits.every((h) => h.id.startsWith('seed_')),
+    () => !user && localData.habits.length > 0 && localData.habits.every((h) => isSeedHabitId(h.id)),
     [user, localData.habits]
+  );
+
+  const demoHabitCount = useMemo(
+    () => habits.filter((h) => isSeedHabitId(h.id)).length,
+    [habits]
   );
 
   const unsyncedLocalCount = useMemo(() => {
@@ -871,6 +909,11 @@ export function useHabitStore() {
 
   const resetDemoData = useCallback(() => {
     if (user) return;
+    try {
+      localStorage.removeItem(DEMO_HABITS_CLEARED_KEY);
+    } catch {
+      // ignore storage errors
+    }
     const fresh = createDeterministicSeedData(todayKey);
     setLocalData(fresh);
     setSyncNotice('تمت استعادة العادات التجريبية بنجاح.');
@@ -878,6 +921,11 @@ export function useHabitStore() {
 
   const startFresh = useCallback(() => {
     if (user) return;
+    try {
+      localStorage.setItem(DEMO_HABITS_CLEARED_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
     setLocalData({
       habits: [],
       logs: {},
@@ -887,6 +935,54 @@ export function useHabitStore() {
     });
     setSyncNotice('تم مسح العادات التجريبية — يمكنك الآن البدء بصفحة بيضاء.');
   }, [user]);
+
+  const removeDemoHabits = useCallback(async (): Promise<number> => {
+    const matchedActiveIds = habits.filter((h) => isSeedHabitId(h.id)).map((h) => h.id);
+    const matchedActiveIdSet = new Set(matchedActiveIds);
+
+    if (user && matchedActiveIds.length > 0) {
+      const logDocIds = Array.from(existingLogIdsRef.current).filter((logId) =>
+        matchedActiveIdSet.has(extractHabitIdFromLogKey(logId))
+      );
+      await deleteCloudHabitsAndLogs(user.uid, matchedActiveIds, logDocIds);
+      for (const logId of logDocIds) {
+        existingLogIdsRef.current.delete(logId);
+      }
+      if (Object.keys(optimisticRef.current).length > 0) {
+        const nextOpt: Record<string, OptimisticLogOverride> = {};
+        for (const [k, v] of Object.entries(optimisticRef.current)) {
+          if (!matchedActiveIdSet.has(extractHabitIdFromLogKey(k))) {
+            nextOpt[k] = v;
+          }
+        }
+        optimisticRef.current = nextOpt;
+        setOptimisticOverrides(nextOpt);
+      }
+    }
+
+    const { next: cleanedLocal, removedHabitIds: localRemovedIds } =
+      removeSeedHabitsFromLocalData(localDataRef.current);
+
+    try {
+      localStorage.setItem(DEMO_HABITS_CLEARED_KEY, '1');
+      if (
+        localRemovedIds.length > 0 ||
+        Object.keys(cleanedLocal.logs).length !== Object.keys(localDataRef.current.logs).length ||
+        Object.keys(cleanedLocal.excuses).length !== Object.keys(localDataRef.current.excuses).length ||
+        Object.keys(cleanedLocal.logNotes).length !== Object.keys(localDataRef.current.logNotes).length
+      ) {
+        localStorage.setItem(LOCAL_HABITS_KEY, JSON.stringify(cleanedLocal.habits));
+        localStorage.setItem(LOCAL_LOGS_KEY, JSON.stringify(cleanedLocal.logs));
+        localStorage.setItem(LOCAL_EXCUSES_KEY, JSON.stringify(cleanedLocal.excuses));
+        localStorage.setItem(LOCAL_LOG_NOTES_KEY, JSON.stringify(cleanedLocal.logNotes));
+        setLocalData(cleanedLocal);
+      }
+    } catch {
+      // ignore storage errors
+    }
+
+    return matchedActiveIds.length;
+  }, [habits, user]);
 
   const exportBackupJson = useCallback((): string => {
     return JSON.stringify(
@@ -1011,6 +1107,7 @@ export function useHabitStore() {
     dayNotes,
     dayNotesReady,
     isDemoSeedOnly,
+    demoHabitCount,
     localHabitCount: localData.habits.length,
     unsyncedLocalCount,
     authReady,
@@ -1038,6 +1135,7 @@ export function useHabitStore() {
     mergeLocalIntoCloud,
     resetDemoData,
     startFresh,
+    removeDemoHabits,
     exportBackupJson,
     importBackupJson,
   };

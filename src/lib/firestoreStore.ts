@@ -316,6 +316,35 @@ export async function deleteCloudHabit(uid: string, habitId: string): Promise<vo
   }
 }
 
+export async function deleteCloudHabitsAndLogs(
+  uid: string,
+  habitIds: readonly string[],
+  logDocIds: readonly string[]
+): Promise<void> {
+  if (habitIds.length === 0 && logDocIds.length === 0) return;
+  const path = `users/${uid}/habits`;
+  try {
+    const ops: Array<{ kind: 'log' | 'habit'; id: string }> = [
+      ...logDocIds.map((id) => ({ kind: 'log' as const, id })),
+      ...habitIds.map((id) => ({ kind: 'habit' as const, id })),
+    ];
+    for (let i = 0; i < ops.length; i += 400) {
+      const chunk = ops.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        if (op.kind === 'log') {
+          batch.delete(doc(db, 'users', uid, 'logs', op.id));
+        } else {
+          batch.delete(doc(db, 'users', uid, 'habits', op.id));
+        }
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 function isFirestoreErrorCode(error: unknown, code: string): boolean {
   if (!error || typeof error !== 'object') return false;
   return 'code' in error && (error as { code?: unknown }).code === code;

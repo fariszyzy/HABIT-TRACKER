@@ -7,6 +7,22 @@ export interface SmleSeedBundle {
   settings: SmleSettings;
 }
 
+/** Deterministic IDs for built-in demo/preview SMLE lectures. Never includes user lectures. */
+export const SEED_LECTURE_IDS = [
+  'smle_hf_mgmt',
+  'smle_dka_protocol',
+  'smle_preeclampsia',
+  'smle_appendicitis',
+  'smle_peds_asthma',
+  'smle_mdd_ssri',
+] as const;
+
+const SEED_LECTURE_ID_SET = new Set<string>(SEED_LECTURE_IDS);
+
+export function isSeedLectureId(lectureId: string): boolean {
+  return SEED_LECTURE_ID_SET.has(lectureId);
+}
+
 /**
  * Deterministic SMLE medical lecture seed bundle showcasing all decay tiers:
  * Critical (<70% Red), Fading (70-84% Amber), Fresh (>=85% Green), and New.

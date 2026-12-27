@@ -20,6 +20,7 @@ import {
   bulkCreateCloudSmleLectures,
   createCloudSmleLecture,
   deleteCloudSmleLecture,
+  deleteCloudSmleLectures,
   hasAnyCloudSmleLectures,
   mergeLocalSmleToCloud,
   recordCloudSmleReview,
@@ -36,7 +37,7 @@ import {
   updateCloudSmleLectureNotes,
   type SmleNotesSaveOutcome,
 } from '../lib/smleFirestoreStore';
-import { createDeterministicSmleSeed } from '../utils/smleSeedData';
+import { createDeterministicSmleSeed, isSeedLectureId } from '../utils/smleSeedData';
 import { auth } from '../lib/firebase';
 import { ensureUserProfile } from '../lib/firestoreStore';
 import {
@@ -44,8 +45,14 @@ import {
   SMLE_BULK_CAP,
 } from '../components/SmleLectureDrawer';
 
-const LOCAL_SMLE_LECTURES_KEY = 'iqa_smle_lectures_v1';
+export const LOCAL_SMLE_LECTURES_KEY = 'iqa_smle_lectures_v1';
 const LOCAL_SMLE_SETTINGS_KEY = 'iqa_smle_settings_v1';
+export const DEMO_LECTURES_CLEARED_KEY = 'iqa_demo_lectures_cleared_v1';
+
+interface StorageLike {
+  getItem: (key: string) => string | null;
+  setItem: (key: string, value: string) => void;
+}
 
 interface LocalSmleState {
   lectures: LectureTopic[];
@@ -72,14 +79,20 @@ function generateLectureId(): string {
   return `lec_${Date.now().toString(36)}_${rand}`;
 }
 
-function loadLocalSmle(todayKey: string): LocalSmleState {
+export function loadLocalSmleState(
+  todayKey: string,
+  storage: StorageLike | null = typeof localStorage !== 'undefined' ? localStorage : null
+): LocalSmleState {
+  let demoCleared = false;
+  let settings = createDefaultSmleSettings(todayKey);
   try {
-    const rawLectures = localStorage.getItem(LOCAL_SMLE_LECTURES_KEY);
-    const rawSettings = localStorage.getItem(LOCAL_SMLE_SETTINGS_KEY);
+    demoCleared = storage?.getItem(DEMO_LECTURES_CLEARED_KEY) === '1';
+    const rawLectures = storage?.getItem(LOCAL_SMLE_LECTURES_KEY) ?? null;
+    const rawSettings = storage?.getItem(LOCAL_SMLE_SETTINGS_KEY) ?? null;
 
-    const settings = rawSettings
-      ? sanitizeSmleSettings(JSON.parse(rawSettings) as Partial<SmleSettings>, todayKey)
-      : createDefaultSmleSettings(todayKey);
+    if (rawSettings) {
+      settings = sanitizeSmleSettings(JSON.parse(rawSettings) as Partial<SmleSettings>, todayKey);
+    }
 
     if (rawLectures !== null) {
       const parsed = JSON.parse(rawLectures) as Partial<LectureTopic>[];
@@ -91,6 +104,8 @@ function loadLocalSmle(todayKey: string): LocalSmleState {
               specialty: String(item.specialty ?? 'Other'),
               highYieldNotes: String(item.highYieldNotes ?? ''),
               resourceLink: String(item.resourceLink ?? ''),
+              resourceUrl: typeof item.resourceUrl === 'string' ? item.resourceUrl : undefined,
+              resourceUrls: Array.isArray(item.resourceUrls) ? item.resourceUrls : undefined,
             });
             const createdAtKey =
               typeof item.createdAtKey === 'string' &&
@@ -113,13 +128,17 @@ function loadLocalSmle(todayKey: string): LocalSmleState {
       }
     }
   } catch {
-    // Fallback to deterministic seed bundle
+    // Fallback below
+  }
+
+  if (demoCleared) {
+    return { lectures: [], settings };
   }
 
   const seeded = createDeterministicSmleSeed(todayKey);
   try {
-    localStorage.setItem(LOCAL_SMLE_LECTURES_KEY, JSON.stringify(seeded.lectures));
-    localStorage.setItem(LOCAL_SMLE_SETTINGS_KEY, JSON.stringify(seeded.settings));
+    storage?.setItem(LOCAL_SMLE_LECTURES_KEY, JSON.stringify(seeded.lectures));
+    storage?.setItem(LOCAL_SMLE_SETTINGS_KEY, JSON.stringify(seeded.settings));
   } catch {
     // Ignore storage quota errors
   }
@@ -127,7 +146,7 @@ function loadLocalSmle(todayKey: string): LocalSmleState {
 }
 
 export function useSmleStore(user: User | null, authReady: boolean, todayKey: string) {
-  const [localState, setLocalState] = useState<LocalSmleState>(() => loadLocalSmle(todayKey));
+  const [localState, setLocalState] = useState<LocalSmleState>(() => loadLocalSmleState(todayKey));
   const [cloudSnapshot, setCloudSnapshot] = useState<{
     uid: string; lectures: LectureTopic[]; ready: boolean;
   } | null>(null);
@@ -279,6 +298,11 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
     [lectures, todayKey]
   );
 
+  const demoLectureCount = useMemo(
+    () => lectures.filter((l) => isSeedLectureId(l.id)).length,
+    [lectures]
+  );
+
   const clearSmleError = useCallback(() => setSmleError(null), []);
 
   const addLecture = useCallback(
@@ -373,6 +397,35 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
     },
     [changeLocalState, user]
   );
+
+  const removeDemoLectures = useCallback(async (): Promise<number> => {
+    const matchedActiveIds = lectures.filter((l) => isSeedLectureId(l.id)).map((l) => l.id);
+
+    if (user && matchedActiveIds.length > 0) {
+      await deleteCloudSmleLectures(user.uid, matchedActiveIds);
+    }
+
+    const nextLocalLectures = localStateRef.current.lectures.filter((l) => !isSeedLectureId(l.id));
+    const localChanged = nextLocalLectures.length !== localStateRef.current.lectures.length;
+
+    try {
+      localStorage.setItem(DEMO_LECTURES_CLEARED_KEY, '1');
+      if (localChanged) {
+        localStorage.setItem(LOCAL_SMLE_LECTURES_KEY, JSON.stringify(nextLocalLectures));
+      }
+    } catch {
+      // ignore storage quota errors
+    }
+
+    if (localChanged) {
+      changeLocalState((prev) => ({
+        ...prev,
+        lectures: prev.lectures.filter((l) => !isSeedLectureId(l.id)),
+      }));
+    }
+
+    return matchedActiveIds.length;
+  }, [changeLocalState, lectures, user]);
 
   const resetLectureSchedule = useCallback(
     async (lectureId: string): Promise<void> => {
@@ -512,6 +565,8 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
             specialty: String(item.specialty ?? 'Other'),
             highYieldNotes: String(item.highYieldNotes ?? ''),
             resourceLink: String(item.resourceLink ?? ''),
+            resourceUrl: typeof item.resourceUrl === 'string' ? item.resourceUrl : undefined,
+            resourceUrls: Array.isArray(item.resourceUrls) ? item.resourceUrls : undefined,
           });
           const id =
             typeof item.id === 'string' && /^[a-zA-Z0-9_\-]{1,128}$/.test(item.id)
@@ -562,6 +617,7 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
     lectures,
     settings,
     retrievedToday,
+    demoLectureCount,
     smleError,
     clearSmleError,
     addLecture,
@@ -570,6 +626,7 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
     updateLectureNotes,
     cloudNotesReady,
     deleteLecture,
+    removeDemoLectures,
     resetLectureSchedule,
     submitReview,
     updateSettings,
