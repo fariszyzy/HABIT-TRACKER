@@ -398,8 +398,10 @@ describe('Phase 3 SMLE Review UI overhaul', () => {
     await drafts.save(key, async text => { assert.equal(text, 'draft note'); return { ok: true }; });
     assert.equal(drafts.get(key)?.status, 'saved');
     drafts.acknowledge(key, 'prior snapshot');
-    assert.equal(drafts.get(key)?.text, 'draft note');
+    assert.equal(drafts.get(key)?.text, '  draft note  ');
     drafts.acknowledge(key, 'draft note');
+    assert.equal(drafts.get(key)?.status, 'saved');
+    drafts.normalize(key, 'draft note');
     assert.equal(drafts.get(key)?.status, 'synced');
   });
 

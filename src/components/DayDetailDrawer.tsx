@@ -69,10 +69,9 @@ function DayDetailDrawerContent({
   const doneCnt = snap.completedHabits.length;
   const pct = snap.percentage ?? 0;
 
-  const pendingHabits = snap.uncompletedHabits;
-  const doneOrFrozenHabits = useMemo(
-    () => [...snap.completedHabits, ...snap.excusedHabits],
-    [snap.completedHabits, snap.excusedHabits]
+  const orderedDueHabits = useMemo(
+    () => [...snap.dueHabits].sort((a, b) => a.order - b.order),
+    [snap.dueHabits]
   );
 
   const handleToggleUpdateEditor = (habitId: string) => {
@@ -236,24 +235,13 @@ function DayDetailDrawerContent({
           </div>
         )}
 
-        {/* Pending Habits Group */}
-        {pendingHabits.length > 0 && (
-          <div data-testid="day-drawer-pending-group">
+        {/* Unified Due Habits List (keeps checked/frozen items strictly in place) */}
+        {orderedDueHabits.length > 0 && (
+          <div data-testid="day-drawer-due-group">
             <div className="eq-h-sec-mini-label">
-              <span>المتبقية ({pendingHabits.length})</span>
-              <span>ابدأ هنا</span>
+              <span>{isToday ? `المجدولة اليوم (${orderedDueHabits.length})` : `المجدولة (${orderedDueHabits.length})`}</span>
             </div>
-            {pendingHabits.map(renderRow)}
-          </div>
-        )}
-
-        {/* Completed & Frozen Habits Group */}
-        {doneOrFrozenHabits.length > 0 && (
-          <div data-testid="day-drawer-done-group">
-            <div className="eq-h-sec-mini-label">
-              <span>المنجزة والمجمدة ({doneOrFrozenHabits.length})</span>
-            </div>
-            {doneOrFrozenHabits.map(renderRow)}
+            {orderedDueHabits.map(renderRow)}
           </div>
         )}
 

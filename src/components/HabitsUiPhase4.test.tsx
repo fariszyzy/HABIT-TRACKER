@@ -154,8 +154,10 @@ describe('Phase 2 Open Book Habits', () => {
     assert.equal(drafts.get(otherUser), undefined);
     await drafts.save(here, async () => ({ ok: true }));
     drafts.acknowledge(here, 'incoming snapshot');
-    assert.equal(drafts.get(here)?.text, 'my note');
+    assert.equal(drafts.get(here)?.text, ' my note ');
     drafts.acknowledge(here, 'my note');
+    assert.equal(drafts.get(here)?.status, 'saved');
+    drafts.normalize(here, 'my note');
     assert.equal(drafts.get(here)?.status, 'clean');
   });
 
@@ -223,8 +225,8 @@ describe('Habits Drawer regression tests', () => {
     );
 
     assert.match(htmlWithNote, /الجمعة \/ 25 ديسمبر 2026/);
-    assert.match(htmlWithNote, /المتبقية \(1\)/);
-    assert.match(htmlWithNote, /المنجزة والمجمدة \(3\)/);
+    assert.match(htmlWithNote, /المجدولة اليوم \(4\)/);
+    assert.doesNotMatch(htmlWithNote, /المنجزة والمجمدة/);
     assert.match(htmlWithNote, /مجمدة اليوم \(لا تكسر السلسلة\)/);
     assert.match(htmlWithNote, /قرأت فصلين/);
     assert.match(htmlWithNote, /في يوم راحة مجدول \(2\)/);

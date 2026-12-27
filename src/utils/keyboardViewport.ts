@@ -21,8 +21,10 @@ export function computeKeyboardViewportMetrics({
   const safeInner = Number.isFinite(innerHeight) ? Math.max(0, innerHeight) : 0;
   const safeVvHeight =
     vvHeight != null && Number.isFinite(vvHeight) && vvHeight > 0 ? vvHeight : safeInner;
-  const safeOffsetTop =
+  const maxOffsetTop = Math.max(0, safeInner - safeVvHeight);
+  const rawOffsetTop =
     vvOffsetTop != null && Number.isFinite(vvOffsetTop) ? Math.max(0, vvOffsetTop) : 0;
+  const safeOffsetTop = Math.min(rawOffsetTop, maxOffsetTop);
   const keyboardInset = Math.max(0, safeInner - safeVvHeight - safeOffsetTop);
   return {
     visibleHeight: safeVvHeight,
@@ -132,14 +134,17 @@ export function ensureElementVisibleInScrollParent(
   const win = doc.defaultView;
   if (!win) return;
 
-  const viewportBottom = viewport.offsetTop + viewport.visibleHeight;
+  const viewportBottom = Math.min(win.innerHeight, viewport.offsetTop + viewport.visibleHeight);
   const revealWithin = (container: Element, top: number, bottom: number) => {
     const field = el.getBoundingClientRect();
+    const containerTop = Math.max(top, viewport.offsetTop);
+    const containerBottom = Math.min(bottom, viewportBottom);
+    if (containerBottom <= containerTop) return;
     const next = computeScrollOffsetToRevealElement({
       elTop: field.top,
       elBottom: field.bottom,
-      containerTop: Math.max(top, viewport.offsetTop),
-      containerBottom: Math.min(bottom, viewportBottom),
+      containerTop,
+      containerBottom,
       currentScrollTop: container.scrollTop,
     });
     if (next !== null && Math.abs(next - container.scrollTop) >= 1) {

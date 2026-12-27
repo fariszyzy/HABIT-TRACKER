@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { SMLE_CONSTRAINTS, type LectureTopic } from '../../types/smle';
 import { smleNoteKey, type SmleNotesSource } from './smleNoteDrafts';
 
@@ -27,9 +27,20 @@ export function LectureNotesEditor({ lecture, source, paused }: {
     if (canSave && write) void drafts?.save(key, text => write(uid, lectureId, text));
   }, [canSave, drafts, key, lectureId, uid, write]);
 
+  const snapshotRef = useRef(snapshot);
+  const readyRef = useRef(ready);
+  useLayoutEffect(() => {
+    snapshotRef.current = snapshot;
+    readyRef.current = ready;
+  }, [ready, snapshot]);
+
   useLayoutEffect(() => {
     if (ready) drafts?.acknowledge(key, snapshot);
   }, [draft, drafts, key, ready, snapshot]);
+
+  useLayoutEffect(() => () => {
+    if (readyRef.current) drafts?.normalize(key, snapshotRef.current);
+  }, [drafts, key]);
 
   useLayoutEffect(() => {
     if (!canSave || uid === null || !editedHere || draft?.status !== 'dirty') return;
@@ -61,6 +72,7 @@ export function LectureNotesEditor({ lecture, source, paused }: {
         aria-describedby={id + '-status'} maxLength={SMLE_CONSTRAINTS.highYieldNotesMaxLength}
         onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
         onChange={event => { setEditedHere(true); drafts?.edit(key, event.target.value); }}
+        onBlur={() => { if (ready) drafts?.normalize(key, snapshotRef.current); }}
         placeholder="دوّن النقاط الحرجة أو الأرقام التي تنساها دائماً…" />
     </div>
   );

@@ -28,9 +28,22 @@ export function createSmleNoteDrafts() {
       const request = drafts.get(key)?.request;
       put(key, { text, status: request ? 'saving' : 'dirty', request });
     },
-    acknowledge(key: string, snapshot: string) {
+    acknowledge(key: string, snapshot: string, allowTrim = false) {
       const draft = drafts.get(key);
-      if (draft?.status === 'saved' && draft.text === snapshot) put(key, { text: '', status: 'synced' });
+      if (draft?.status !== 'saved') return;
+      if (draft.text === snapshot || (allowTrim && draft.text.trim() === snapshot)) {
+        put(key, { text: '', status: 'synced' });
+      }
+    },
+    normalize(key: string, snapshot?: string) {
+      const draft = drafts.get(key);
+      if (!draft || draft.status !== 'saved') return;
+      const trimmed = draft.text.trim();
+      if (snapshot !== undefined && trimmed === snapshot) {
+        put(key, { text: '', status: 'synced' });
+      } else if (draft.text !== trimmed) {
+        put(key, { text: trimmed, status: 'saved' });
+      }
     },
     clear(key: string) {
       if (drafts.delete(key)) notify();
@@ -40,22 +53,23 @@ export function createSmleNoteDrafts() {
       if (!draft || (draft.status !== 'dirty' && draft.status !== 'failed')) return;
 
       const request = Symbol();
-      put(key, { text: draft.text, status: 'saving', request });
-      const text = draft.text.trim();
+      const rawText = draft.text;
+      put(key, { text: rawText, status: 'saving', request });
+      const trimmed = rawText.trim();
       let outcome: SmleNotesSaveOutcome;
       try {
-        outcome = await write(text);
+        outcome = await write(trimmed);
       } catch {
         outcome = { ok: false };
       }
       const current = drafts.get(key);
       if (current?.request !== request) return;
-      if (current.text !== draft.text) {
+      if (current.text !== rawText) {
         put(key, { text: current.text, status: 'dirty' });
       } else if (outcome.ok) {
-        put(key, { text, status: 'saved' });
+        put(key, { text: rawText, status: 'saved' });
       } else {
-        put(key, { text: draft.text, status: 'failed', error: outcome.error ?? 'تعذّر حفظ ملاحظات المحاضرة.' });
+        put(key, { text: rawText, status: 'failed', error: outcome.error ?? 'تعذّر حفظ ملاحظات المحاضرة.' });
       }
     },
   };

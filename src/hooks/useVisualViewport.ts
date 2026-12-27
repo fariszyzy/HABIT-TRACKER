@@ -5,6 +5,8 @@ import {
   readVisualViewport,
 } from '../utils/keyboardViewport';
 
+const VIEWPORT_JITTER_PX = 8;
+
 /** Publish one set of viewport measurements for the workspace and all portaled forms. */
 export function syncVisualViewport(win: Window): () => void {
   const doc = win.document;
@@ -12,25 +14,49 @@ export function syncVisualViewport(win: Window): () => void {
   const viewport = win.visualViewport;
   let frame: number | undefined;
   let revealOnFocus = false;
+  let wasKeyboardOpen = false;
+  let lastVvHeight: number | null = null;
+  let lastOffsetTop: number | null = null;
+  let lastKbInset: number | null = null;
 
   const setPixels = (property: string, value: number | null) => {
     if (value === null) root.style.removeProperty(property);
     else root.style.setProperty(property, `${value}px`);
   };
 
+  const updatePixels = (property: string, value: number | null, prev: number | null): number | null => {
+    if (value === null) {
+      if (prev !== null) root.style.removeProperty(property);
+      return null;
+    }
+    if (prev !== null && Math.abs(value - prev) < VIEWPORT_JITTER_PX) {
+      return prev;
+    }
+    root.style.setProperty(property, `${value}px`);
+    return value;
+  };
+
   const sync = () => {
     frame = undefined;
     const metrics = readVisualViewport(win);
     const { visibleHeight, offsetTop, keyboardInset, isKeyboardOpen } = metrics;
-    setPixels('--app-vv-height', visibleHeight !== win.innerHeight || offsetTop ? visibleHeight : null);
-    setPixels('--app-vv-offset-top', offsetTop || null);
-    setPixels('--app-kb-inset', isKeyboardOpen ? keyboardInset : null);
+    const nextVvHeight = visibleHeight !== win.innerHeight || offsetTop ? visibleHeight : null;
+    const nextOffsetTop = offsetTop || null;
+    const nextKbInset = isKeyboardOpen ? keyboardInset : null;
+
+    lastVvHeight = updatePixels('--app-vv-height', nextVvHeight, lastVvHeight);
+    lastOffsetTop = updatePixels('--app-vv-offset-top', nextOffsetTop, lastOffsetTop);
+    lastKbInset = updatePixels('--app-kb-inset', nextKbInset, lastKbInset);
     root.toggleAttribute('data-keyboard-open', isKeyboardOpen);
 
+    // Only scroll to reveal on explicit focusin or the closed->open keyboard transition.
+    // Never fight iPadOS native caret scrolling on repeated visualViewport scroll events.
+    const keyboardJustOpened = !wasKeyboardOpen && isKeyboardOpen;
     const active = doc.activeElement;
-    if ((isKeyboardOpen || revealOnFocus) && isEditableField(active)) {
+    if ((revealOnFocus || keyboardJustOpened) && isEditableField(active)) {
       ensureElementVisibleInScrollParent(active, 'auto', metrics);
     }
+    wasKeyboardOpen = isKeyboardOpen;
     revealOnFocus = false;
   };
 

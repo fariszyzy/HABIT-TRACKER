@@ -115,7 +115,7 @@
 .eq-drawer-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 1rem 1rem 24px; }
 .eq-drawer-footer { border-top: 1px solid var(--eq-border); }
 .eq-form-scroll { scroll-padding-bottom: 24px; }
-html[data-keyboard-open] :is(.eq-form-scroll, .eq-main) textarea:focus {
+html[data-keyboard-open] .eq-form-scroll textarea:focus {
   max-height: calc(var(--app-vv-height, 100dvh) * .4);
   overflow-y: auto !important; /* AutoGrowTextarea also sets overflow inline. */
 }

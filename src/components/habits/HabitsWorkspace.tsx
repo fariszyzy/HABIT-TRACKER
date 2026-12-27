@@ -87,9 +87,12 @@ export function HabitsWorkspace({
     if (filter === 'build' || filter === 'quit') return (habit.habitType || 'build') === filter;
     return true;
   }).sort((a, b) => compareRows(a, b, week, sort));
+  const isScheduledForDay = (habit: Habit) => {
+    const status = cell(habit);
+    return isPendingHabitCell(status) || (selected <= today && (status === 'completed' || status === 'excused'));
+  };
   const groups = sort === 'priority' ? [
-    { label: 'متبقية ' + dayLabel, items: filtered.filter(habit => isPendingHabitCell(cell(habit))) },
-    { label: 'منجزة ومعذورة', items: filtered.filter(habit => selected <= today && ['completed', 'excused'].includes(cell(habit))) },
+    { label: '', items: filtered.filter(isScheduledForDay) },
     { label: 'راحة مجدولة', items: filtered.filter(habit => cell(habit) === 'rest') },
     { label: 'خارج سجل اليوم', items: filtered.filter(habit => cell(habit) === 'outside'
       || cell(habit) === 'upcoming' || (selected > today && cell(habit) === 'completed')) },
@@ -125,7 +128,7 @@ export function HabitsWorkspace({
             <button className="eq-h-button" type="button" onClick={onAdd}>إضافة عادة</button>
           </div>}
           {groups.filter(group => group.items.length).map(group => (
-            <div key={group.label}>
+            <div key={group.label || 'scheduled'}>
               {group.label && <div className="eq-h-group">{group.label}</div>}
               {group.items.map(habit => <HabitRow key={habit.id} habit={habit} week={week} selected={selected}
                 today={today} logs={logs} excuses={excuses} smle={habit.id === linkedSmleId ? smle : undefined}
