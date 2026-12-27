@@ -1,0 +1,86 @@
+:root {
+  --eq-bg: #F6F4EE;
+  --eq-surface: #FFFFFF;
+  --eq-surface-warm: #FAF8F3;
+  --eq-surface-folio: #FCFBF8;
+  --eq-tab: #EFEBE2;
+  --eq-tab-hover: #F5F2EA;
+  --eq-today: #FAF5E7;
+  --eq-today-edge: #EAE0C6;
+  --eq-border: #E6E1D7;
+  --eq-border-soft: #F0ECE3;
+  --eq-ink: #1A1917;
+  --eq-ink-secondary: #66625A;
+  --eq-ink-muted: #999389;
+  --eq-accent: #856D30;
+  --eq-accent-soft: #F3ECD9;
+  --eq-success: #128554;
+  --eq-success-bg: #EEF9F3;
+  --eq-success-bd: #C5E8D6;
+  --eq-danger: #D63B2F;
+  --eq-danger-bg: #FEF2F1;
+  --eq-danger-bd: #F7D4D1;
+  --eq-warning: #D47A14;
+  --eq-warning-bg: #FEF7EC;
+  --eq-warning-bd: #F5DFBE;
+  --eq-info: #2563EB;
+  --eq-info-bg: #EFF5FF;
+  --eq-info-bd: #CFE0FC;
+  --eq-upcoming: #D14A82;
+  --eq-upcoming-bg: #FDF1F6;
+  --eq-upcoming-bd: #F4D3E1;
+  --eq-calendar-done: #246A4F;
+  --eq-cloze: #2557D6;
+  --eq-cloze-bg: #EBF1FF;
+  --eq-cloze-bd: #C9DAFE;
+  --eq-amboss: #0E7B7A;
+  --eq-shadow-sm: 0 1px 2px rgba(26, 25, 23, 0.035);
+  --eq-shadow-book: 0 4px 24px rgba(26, 25, 23, 0.048);
+  --eq-font-sans: 'IBM Plex Sans Arabic', -apple-system, BlinkMacSystemFont, 'SF Arabic', sans-serif;
+}
+
+html[data-theme='dark'] {
+  --eq-bg: #202120;
+  --eq-surface: #292A28;
+  --eq-surface-warm: #252623;
+  --eq-surface-folio: #2D2E2A;
+  --eq-tab: #30312D;
+  --eq-tab-hover: #393A35;
+  --eq-today: #383124;
+  --eq-today-edge: #5A4C33;
+  --eq-border: #454640;
+  --eq-border-soft: #3B3C36;
+  --eq-ink: #F6F4EE;
+  --eq-ink-secondary: #CDC8BC;
+  --eq-ink-muted: #A8A397;
+  --eq-accent: #DFC381;
+  --eq-accent-soft: #403721;
+  --eq-success: #80D8A9;
+  --eq-success-bg: #20382D;
+  --eq-success-bd: #3E664F;
+  --eq-danger: #FF9B93;
+  --eq-danger-bg: #432927;
+  --eq-danger-bd: #794642;
+  --eq-warning: #F5BD72;
+  --eq-warning-bg: #3B3022;
+  --eq-warning-bd: #6E5434;
+  --eq-info: #A4C3FF;
+  --eq-info-bg: #25334C;
+  --eq-info-bd: #446088;
+  --eq-upcoming: #F4A4CA;
+  --eq-upcoming-bg: #442C3A;
+  --eq-upcoming-bd: #794860;
+  --eq-calendar-done: #8BD4B4;
+  --eq-cloze: #ABC4FF;
+  --eq-cloze-bg: #263451;
+  --eq-cloze-bd: #475E8B;
+  --eq-amboss: #80D7D3;
+  --eq-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --eq-shadow-book: 0 4px 24px rgba(0, 0, 0, 0.32);
+  --eq-font-sans: 'IBM Plex Sans Arabic', -apple-system, BlinkMacSystemFont, 'SF Arabic', sans-serif;
+}
+
+.eq-tabular { font-variant-numeric: tabular-nums; }
+.eq-ltr-iso, .eq-med-title { direction: ltr; unicode-bidi: isolate; }
+.eq-ltr-block { direction: ltr; unicode-bidi: isolate; text-align: start; }
+.eq-med-title { display: inline-block; font-family: var(--eq-font-sans); }

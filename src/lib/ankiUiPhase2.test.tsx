@@ -1,3 +1,4 @@
+import { AnkiResourceTabs } from '../components/anki/AnkiResourceTabs.tsx';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -238,7 +239,7 @@ describe('Phase 2 Anki UI components', () => {
     assert.match(html, /max-w-\[95vw\]/);
   });
 
-  it('renders Phase 2 progress strip, deck picker trigger, below-card bar, skip in header, and content-hugging stage', () => {
+  it('renders the Eqaa study frame with a rim, one card scroller, and a dock', () => {
     const html = renderToStaticMarkup(
       <AnkiView
         initialSubTab="review"
@@ -254,8 +255,8 @@ describe('Phase 2 Anki UI components', () => {
     );
     assert.match(html, /data-testid="anki-progress-strip"/);
     assert.match(html, /5 من 100 اليوم/);
-    assert.match(html, /data-testid="anki-remaining-count"[^>]*>المتبقي 1</);
-    assert.match(html, /لم تتم المزامنة بعد/);
+    assert.match(html, /class="eq-anki-frame"/);
+    assert.match(html, /class="eq-anki-prog-line" role="progressbar"[^>]*aria-valuenow="5"/);
     // DailyCard is no longer rendered inside AnkiView Review tab
     assert.doesNotMatch(html, /data-testid="anki-daily-card"/);
     assert.match(html, /data-testid="anki-review-bar"/);
@@ -269,22 +270,38 @@ describe('Phase 2 Anki UI components', () => {
     // Filter & deck popovers start closed
     assert.doesNotMatch(html, /data-testid="anki-filter-popover"/);
     assert.doesNotMatch(html, /data-testid="anki-deck-picker-popover"/);
-    // Below-card action bar with Add Note (kbd A), Undo (kbd Z, disabled), and AnkiMobile link
-    assert.match(html, /data-testid="anki-below-card-bar"/);
+    // Add Note stays in the rim; Undo and Flag live together in the dock.
+    const header = html.slice(html.indexOf('data-testid="anki-review-bar"'), html.indexOf('</header>'));
+    const dock = html.slice(html.indexOf('data-testid="anki-review-dock"'));
+    assert.match(header, /data-testid="anki-open-add-note-btn"/);
+    assert.match(dock, /data-testid="anki-flag-btn"/);
     assert.match(html, /data-testid="anki-open-add-note-btn"/);
     assert.match(html, /<kbd[^>]*>A<\/kbd>/);
     assert.match(html, /data-testid="anki-undo-review"[^>]*disabled/);
     assert.match(html, /<kbd[^>]*>Z<\/kbd>/);
-    assert.match(html, /href="anki:\/\/"[^>]*data-testid="anki-open-mobile-link"/);
+    const filterSource = readFileSync(resolve('src/components/anki/AnkiFilterPopover.tsx'), 'utf8');
+    assert.match(filterSource, /href="anki:\/\/"[^>]*data-testid="anki-open-mobile-link"/);
+    assert.match(filterSource, /formatLastSyncedArabic\(store.snapshot.lastSyncedAt\)/);
+    assert.match(filterSource, /data-testid="anki-remaining-count"[^>]*>المتبقي \{remaining\}/);
     // Skip button moved to card header (appears once total)
     assert.equal((html.match(/data-testid="anki-skip-card"/g) ?? []).length, 1);
     assert.match(html, /data-testid="anki-skip-card"[^>]*title="S"/);
     // Show Answer has Space kbd hint
     assert.match(html, /data-testid="anki-show-answer-btn"/);
     assert.match(html, /Space/);
-    // Content-hugging stage (no fixed viewport height stretching)
-    assert.match(html, /min-h-\[260px\]/);
-    assert.doesNotMatch(html, /lg:h-\[calc\(100dvh-76px\)\]/);
+    assert.equal((html.match(/data-testid="anki-card-scroll"/g) ?? []).length, 1);
+    assert.ok(html.indexOf('data-testid="anki-card-scroll"') < html.indexOf('data-testid="anki-review-dock"'));
+  });
+
+  it('renders LTR resource pills with media indicators and no open panel by default', () => {
+    const html = renderToStaticMarkup(<AnkiResourceTabs resources={[
+      { id: 'notes', name: 'Lecture Notes', html: '<p>Notes</p>', hasMedia: false },
+      { id: 'custom-atlas', name: 'Atlas', html: '<img src="atlas.png">', hasMedia: true },
+    ]} renderFrame={() => <iframe sandbox="allow-same-origin" title="Resource" />} />);
+    assert.match(html, /class="eq-anki-resource-row" dir="ltr"/);
+    assert.match(html, /data-testid="anki-resource-tab-notes"/);
+    assert.match(html, /data-testid="anki-resource-tab-custom-atlas"[^>]*>[\s\S]*aria-label="وسائط"/);
+    assert.doesNotMatch(html, /anki-resource-reading-panel|<iframe/);
   });
 
   it('renders AnkiDeckPicker trigger with selected deck leaf name and due pill styling', () => {
@@ -301,7 +318,7 @@ describe('Phase 2 Anki UI components', () => {
     );
     assert.match(dueHtml, /data-testid="anki-deck-picker-trigger"/);
     assert.match(dueHtml, /Cardiology/);
-    assert.match(dueHtml, /anki-deck-due-pill-active[^>]*>4 مستحقة</);
+    assert.match(dueHtml, /eq-anki-due-pill-active[^>]*>4 مستحقة</);
 
     const emptyHtml = renderToStaticMarkup(
       <AnkiDeckPicker
@@ -315,7 +332,7 @@ describe('Phase 2 Anki UI components', () => {
       />,
     );
     assert.match(emptyHtml, /Surgery/);
-    assert.match(emptyHtml, /anki-deck-due-pill-muted[^>]*>0 مستحقة</);
+    assert.match(emptyHtml, /eq-anki-due-pill-muted[^>]*>0 مستحقة</);
   });
 
   it('renders AnkiAddNoteModal with standard fields and Image Occlusion editor branch', () => {
@@ -374,10 +391,10 @@ describe('Phase 2 Anki UI components', () => {
         onRate={() => {}}
       />,
     );
-    assert.match(html, /grid-cols-2 sm:grid-cols-4/);
+    assert.match(html, /class="eq-anki-ratings"/);
     for (const ease of [1, 2, 3, 4] as const) {
       assert.match(html, new RegExp(`data-testid="anki-rate-${ease}"`));
-      assert.match(html, new RegExp(`anki-rate-btn-${ease}`));
+      assert.match(html, new RegExp('eq-anki-notch-btn eq-anki-notch-' + ease));
       assert.match(html, new RegExp(`data-testid="anki-rate-interval-${ease}"`));
       assert.match(html, new RegExp(`<kbd[^>]*>${ease}</kbd>`));
     }
@@ -414,8 +431,8 @@ describe('Phase 2 Anki UI components', () => {
         onJumpToSmle={() => {}}
       />,
     );
-    assert.match(pcHtml, /data-testid="anki-connection-pill"[^>]*anki-status-pill-ok/);
-    assert.match(pcHtml, /متصل بالحاسوب/);
+    assert.match(pcHtml, /class="eq-anki-settings anki-settings-shell"/);
+    assert.match(pcHtml, /data-testid="anki-saved-token-indicator"[^>]*anki-status-pill-ok/);
     assert.match(pcHtml, /data-testid="anki-settings-shell"/);
     assert.match(pcHtml, /data-testid="anki-settings-nav"/);
     assert.match(pcHtml, /data-testid="anki-settings-section-pc"/);
@@ -560,7 +577,8 @@ describe('Phase 2 Anki UI components', () => {
       />,
     );
     assert.match(normalHtml, /aria-label="التنقل الرئيسي"/);
-    assert.match(normalHtml, /aria-label="التنقل للجوال"/);
+    assert.match(normalHtml, /<nav class="eq-nav eq-mobile-nav" aria-label="التنقل الرئيسي">/);
+    assert.equal((normalHtml.match(/<nav /g) ?? []).length, 1);
     assert.match(normalHtml, /aria-label="إضافة عادة جديدة"/);
     assert.match(normalHtml, /data-testid="topbar-anki-due-badge"[^>]*>12</);
     assert.match(normalHtml, /data-testid="topbar-focus-toggle"[^>]*aria-pressed="false"/);
@@ -983,7 +1001,7 @@ describe('Phase 2 Anki UI components', () => {
         onJumpToSmle={() => {}}
       />,
     );
-    assert.match(html, /data-testid="anki-deck-picker-due-pill"[^>]*anki-deck-due-pill-muted[^>]*>0 مستحقة</);
+    assert.match(html, /data-testid="anki-deck-picker-due-pill"[^>]*eq-anki-due-pill-muted[^>]*>0 مستحقة</);
     assert.doesNotMatch(html, /data-testid="anki-deck-picker-due-pill"[^>]*>1 مستحقة</);
   });
 
@@ -1400,13 +1418,13 @@ describe('Phase 1 Redesign: 3-Way Theme, Pure Focus, Graphite Dark Frame, Cloze 
     applyResolvedTheme('light', fakeDoc);
     assert.equal(attrs.get('data-theme'), 'light');
     assert.equal(metaAttrs.get('content'), LIGHT_THEME_COLOR);
-    assert.equal(LIGHT_THEME_COLOR, '#f6f3ed');
+    assert.equal(LIGHT_THEME_COLOR, '#F6F4EE');
 
     const indexHtml = readFileSync(resolve('index.html'), 'utf8');
     assert.ok(indexHtml.includes('iqa_theme_mode_v1'));
     assert.ok(indexHtml.includes("prefers-color-scheme: dark"));
     assert.ok(indexHtml.includes('#202120'));
-    assert.ok(indexHtml.includes('#f6f3ed'));
+    assert.ok(indexHtml.includes('#F6F4EE'));
 
     const hookSource = readFileSync(resolve('src/hooks/useThemeMode.ts'), 'utf8');
     assert.ok(hookSource.includes("addEventListener('change', onChange)"));
@@ -1564,6 +1582,16 @@ describe('Phase 1 Redesign: 3-Way Theme, Pure Focus, Graphite Dark Frame, Cloze 
     assert.equal(resolveEditorEscapeAction(false, false, false), 'close-editor');
   });
 
+  it('Major #4: AnkiCardEditor Escape defers to open FloatingPopover and other dialogs', () => {
+    const editorSource = readFileSync(resolve('src/components/AnkiCardEditor.tsx'), 'utf8');
+    assert.ok(editorSource.includes('[data-testid="anki-amboss-popover"], .eq-popover'));
+    assert.ok(editorSource.includes("document.querySelectorAll('dialog[open], [role=\"dialog\"]')"));
+    assert.ok(editorSource.includes('!formRef.current?.contains(el) && !el.contains(formRef.current)'));
+    assert.ok(editorSource.includes("window.addEventListener('keydown', onKeyDown, true);"));
+    assert.equal(resolveEditorEscapeAction(false, false, true), 'ignore');
+    assert.equal(resolveEditorEscapeAction(false, false, false), 'close-editor');
+  });
+
   it('Astra 6.3 Blocker 3: AnkiImageLightbox sets referrerPolicy=no-referrer and validates AMBOSS URLs', () => {
     const html = renderToStaticMarkup(
       <AnkiImageLightbox
@@ -1617,11 +1645,21 @@ describe('Phase 1 Redesign: 3-Way Theme, Pure Focus, Graphite Dark Frame, Cloze 
     assert.ok(ankiViewSource.includes('setFlagPopoverOpen(false);'));
     assert.ok(ankiViewSource.includes('setLecturePopoverOpen(false);'));
     assert.ok(ankiViewSource.includes('isActive={isActive}'));
-    assert.ok(ankiViewSource.includes("document.addEventListener('keydown', onKeyDown, true);"));
+    const floating = readFileSync(resolve('src/components/ui/FloatingPopover.tsx'), 'utf8');
+    assert.ok(floating.includes("document.addEventListener('keydown', escape);"));
+    assert.ok(floating.includes('dismissOnEscape(event'));
+    assert.ok(floating.includes('trigger.focus({ preventScroll: true })'));
+    assert.ok(floating.includes('window.visualViewport'));
+    assert.match(floating, /createPortal\([\s\S]+document\.body/);
+    for (const name of ['AnkiFilterPopover', 'AnkiFlagPopover', 'AnkiLecturePopover', 'AnkiDeckPicker']) {
+      const path = name === 'AnkiDeckPicker' ? 'src/components/' : 'src/components/anki/';
+      assert.match(readFileSync(resolve(path + name + '.tsx'), 'utf8'), /<FloatingPopover/);
+    }
 
     const richSource = readFileSync(resolve('src/components/AnkiRichCard.tsx'), 'utf8');
     assert.ok(richSource.includes('if (!isActiveRef.current) {'));
     assert.ok(richSource.includes('if (!isFrameVisible()) return;'));
+    assert.match(richSource, /if \(!doc\?\.body\) return;\s+doc\.body\.classList\.toggle/);
     assert.ok(richSource.includes('resolveSafeAmbossLightboxImage(image)'));
     assert.ok(richSource.includes('if (!isActive) return;'));
 

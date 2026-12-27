@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Pencil } from 'lucide-react';
 import {
   ARABIC_WEEKDAYS,
-  DayNotesMap,
   Habit,
   HabitExcusesMap,
   HabitLogNotesMap,
@@ -17,7 +16,8 @@ import {
   parseDateKeyUTC,
 } from '../utils/habitEngine';
 import { resolveHabitIcon } from '../utils/habitIcons';
-import { acquireBodyScrollLock } from '../utils/scrollLock';
+import { DrawerShell } from './ui/DrawerShell';
+import { DayJournalEditor, type DayJournalSource } from './DayJournalEditor';
 import { AutoGrowTextarea } from './AutoGrowTextarea';
 import { QuitShieldIcon } from './QuitShieldIcon';
 
@@ -28,12 +28,11 @@ export interface DayDetailDrawerProps {
   logs: HabitLogsMap;
   excuses: HabitExcusesMap;
   logNotes: HabitLogNotesMap;
-  dayNotes: DayNotesMap;
+  journal: DayJournalSource;
   onClose: () => void;
   onToggleDay: (habitId: string, dateKey: string) => void;
   onToggleExcused: (habitId: string, dateKey: string) => void;
   onSaveHabitLogNote: (habitId: string, dateKey: string, note: string) => Promise<void>;
-  onSaveDayNote: (dateKey: string, content: string) => Promise<void>;
   onEditHabit?: (habit: Habit) => void;
 }
 
@@ -44,50 +43,18 @@ function DayDetailDrawerContent({
   logs,
   excuses,
   logNotes,
-  dayNotes,
+  journal,
   onClose,
   onToggleDay,
   onToggleExcused,
   onSaveHabitLogNote,
-  onSaveDayNote,
   onEditHabit,
 }: Omit<DayDetailDrawerProps, 'dateKey'> & { dateKey: string }) {
-  const existingNote = dayNotes[dateKey] || '';
-  const [dayDraft, setDayDraft] = useState(existingNote);
-  const [journalDirty, setJournalDirty] = useState(false);
+  const existingNote = journal.notes[dateKey] ?? '';
   const [journalOpen, setJournalOpen] = useState(() => Boolean(existingNote.trim()));
-  const [dayNoteSaved, setDayNoteSaved] = useState(false);
   const [openUpdateId, setOpenUpdateId] = useState<string | null>(null);
   const [updateDraft, setUpdateDraft] = useState('');
   const [savingNote, setSavingNote] = useState(false);
-  const savedTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    if (!journalDirty) {
-      setDayDraft(existingNote);
-    }
-  }, [existingNote, journalDirty]);
-
-  useEffect(() => {
-    return () => {
-      if (savedTimerRef.current !== null) {
-        window.clearTimeout(savedTimerRef.current);
-      }
-    };
-  }, []);
-
-  useEffect(() => acquireBodyScrollLock(), []);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
 
   const snap = useMemo(
     () => computeDaySnapshot(habits, logs, dateKey, excuses),
@@ -107,24 +74,6 @@ function DayDetailDrawerContent({
     () => [...snap.completedHabits, ...snap.excusedHabits],
     [snap.completedHabits, snap.excusedHabits]
   );
-
-  const handleSaveDayJournal = async () => {
-    setSavingNote(true);
-    try {
-      await onSaveDayNote(dateKey, dayDraft.trim());
-      setJournalDirty(false);
-      setDayNoteSaved(true);
-      if (savedTimerRef.current !== null) {
-        window.clearTimeout(savedTimerRef.current);
-      }
-      savedTimerRef.current = window.setTimeout(() => {
-        setDayNoteSaved(false);
-        savedTimerRef.current = null;
-      }, 2000);
-    } finally {
-      setSavingNote(false);
-    }
-  };
 
   const handleToggleUpdateEditor = (habitId: string) => {
     if (openUpdateId === habitId) {
@@ -159,15 +108,15 @@ function DayDetailDrawerContent({
       <div
         key={habit.id}
         data-testid={`day-drawer-item-${habit.id}`}
-        className={`ht-dh-item ${isDone ? 'done' : ''}`}
-        style={{ ['--c' as string]: habit.color }}
+        className={`eq-h-dh-item ${isDone ? 'done' : ''}`}
+        style={{ ['--eq-h-color' as string]: habit.color }}
       >
-        <div className="ht-dh-top">
-          <div className="ht-dh-main">
+        <div className="eq-h-dh-top">
+          <div className="eq-h-dh-main">
             <button
               type="button"
               disabled={isFuture}
-              className={`ht-dot-btn ${dotClass}`}
+              className={`eq-h-dot-btn ${dotClass}`}
               style={{ width: 32, height: 32, borderRadius: 10, flexShrink: 0 }}
               data-testid={`day-drawer-toggle-${habit.id}`}
               aria-label={`${isDone ? 'إلغاء' : 'تسجيل'} ${habit.title}`}
@@ -177,20 +126,19 @@ function DayDetailDrawerContent({
               {isDone ? (isQuit ? <QuitShieldIcon className="w-4 h-4" filled /> : '✓') : isFrozen ? '❄️' : '+'}
             </button>
             <div className="min-w-0">
-              <div className="ht-dh-title">{habit.title}</div>
-              <div className="ht-dh-sub">
-                {isFrozen
-                  ? 'مجمدة اليوم (لا تكسر السلسلة)'
-                  : note || habit.note || (isQuit ? 'قطع عادة' : 'عادة مجدولة')}
+              <div className="eq-h-dh-title">{habit.title}</div>
+              <div className="eq-h-dh-sub">
+                {isFrozen && <div>مجمدة اليوم (لا تكسر السلسلة)</div>}
+                {note || (!isFrozen && (habit.note || (isQuit ? 'قطع عادة' : 'عادة مجدولة')))}
               </div>
             </div>
           </div>
 
-          <div className="ht-dh-actions">
+          <div className="eq-h-dh-actions">
             {!isFuture && !isDone && (
               <button
                 type="button"
-                className={`ht-mini-act ${isFrozen ? 'frozen-on' : ''}`}
+                className={`eq-h-mini-act ${isFrozen ? 'frozen-on' : ''}`}
                 data-testid={`day-drawer-freeze-${habit.id}`}
                 aria-label={isFrozen ? `إلغاء تجميد ${habit.title}` : `تجميد ${habit.title}`}
                 aria-pressed={isFrozen}
@@ -202,7 +150,7 @@ function DayDetailDrawerContent({
             )}
             <button
               type="button"
-              className="ht-mini-act"
+              className="eq-h-mini-act"
               data-testid={`day-drawer-note-toggle-${habit.id}`}
               aria-label={`تحديث عادة ${habit.title}`}
               title="تحديث"
@@ -213,7 +161,7 @@ function DayDetailDrawerContent({
             {onEditHabit && (
               <button
                 type="button"
-                className="ht-mini-act"
+                className="eq-h-mini-act"
                 data-testid={`day-drawer-edit-${habit.id}`}
                 aria-label={`تعديل عادة ${habit.title}`}
                 title="تعديل"
@@ -226,7 +174,7 @@ function DayDetailDrawerContent({
         </div>
 
         {openUpdateId === habit.id && (
-          <div className="ht-inline-update">
+          <div className="eq-h-inline-update">
             <AutoGrowTextarea
               singleLine
               minHeight={34}
@@ -244,11 +192,11 @@ function DayDetailDrawerContent({
               type="button"
               disabled={savingNote}
               data-testid={`day-drawer-note-save-${habit.id}`}
-              className="ht-mini-act"
+              className="eq-h-mini-act"
               style={{
-                backgroundColor: 'var(--ht-primary)',
-                color: 'var(--ht-primary-text)',
-                borderColor: 'var(--ht-primary)',
+                backgroundColor: 'var(--eq-accent-soft)',
+                color: 'var(--eq-accent)',
+                borderColor: 'var(--eq-accent-soft)',
               }}
               onClick={() => void handleSaveHabitUpdate(habit.id)}
             >
@@ -261,192 +209,117 @@ function DayDetailDrawerContent({
   };
 
   return (
-    <div
-      className="ht-drawer-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="day-detail-title"
-      data-testid="day-detail-drawer"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <aside className="ht-drawer">
-        <div className="ht-drawer-head">
-          <div className="min-w-0">
-            <h2 id="day-detail-title">
-              {weekday.full}، {formatArabicShortDate(dateKey)} {year}
-            </h2>
-            <div
-              data-testid="day-detail-subtitle"
-              style={{ fontSize: 12.5, color: 'var(--ht-text-muted)', marginTop: 2 }}
-            >
-              {isFuture
-                ? 'يوم قادم — لا توجد سجلات بعد'
-                : effectiveTotal === 0
-                  ? `${isToday ? 'اليوم · ' : ''}لا توجد عادات مجدولة للتقييم`
-                  : `${isToday ? 'اليوم · ' : ''}أنجزت ${doneCnt} من ${effectiveTotal} عادات (${pct}%)`}
-            </div>
-          </div>
-          <button
-            type="button"
-            className="ht-btn-sec !h-[34px] !px-[11px]"
-            aria-label="إغلاق تفاصيل اليوم"
-            data-testid="day-detail-close"
-            onClick={onClose}
-          >
-            ✕
-          </button>
+    <DrawerShell open dir="rtl" onDismiss={onClose} title={`${weekday.full} / ${formatArabicShortDate(dateKey)} ${year}`}>
+      <div className="eq-h-day-detail" data-testid="day-detail-drawer">
+        <div
+          data-testid="day-detail-subtitle"
+          style={{ fontSize: 12.5, color: 'var(--eq-ink-secondary)', marginTop: 2 }}
+        >
+          {isFuture
+            ? 'يوم قادم — لا توجد سجلات بعد'
+            : effectiveTotal === 0
+              ? `${isToday ? 'اليوم · ' : ''}لا توجد عادات مجدولة للتقييم`
+              : `${isToday ? 'اليوم · ' : ''}أنجزت ${doneCnt} من ${effectiveTotal} عادات (${pct}%)`}
         </div>
+        {/* Top Segmented Progress Bar */}
+        {!isFuture && snap.dueHabits.length > 0 && (
+          <div className="eq-h-day-progress-bar" aria-hidden="true">
+            {snap.dueHabits.map((h) => {
+              const lk = makeLogKey(h.id, dateKey);
+              const bg = logs[lk]
+                ? h.color
+                : excuses[lk]
+                  ? 'var(--eq-info-bd)'
+                  : 'var(--eq-border)';
+              return <span key={h.id} style={{ backgroundColor: bg }} />;
+            })}
+          </div>
+        )}
 
-        <div className="ht-drawer-body">
-          {/* Top Segmented Progress Bar */}
-          {!isFuture && snap.dueHabits.length > 0 && (
-            <div className="ht-day-progress-bar" aria-hidden="true">
-              {snap.dueHabits.map((h) => {
-                const lk = makeLogKey(h.id, dateKey);
-                const bg = logs[lk]
-                  ? h.color
-                  : excuses[lk]
-                    ? 'var(--ht-ice-border)'
-                    : 'var(--ht-border)';
-                return <span key={h.id} style={{ backgroundColor: bg }} />;
+        {/* Pending Habits Group */}
+        {pendingHabits.length > 0 && (
+          <div data-testid="day-drawer-pending-group">
+            <div className="eq-h-sec-mini-label">
+              <span>المتبقية ({pendingHabits.length})</span>
+              <span>ابدأ هنا</span>
+            </div>
+            {pendingHabits.map(renderRow)}
+          </div>
+        )}
+
+        {/* Completed & Frozen Habits Group */}
+        {doneOrFrozenHabits.length > 0 && (
+          <div data-testid="day-drawer-done-group">
+            <div className="eq-h-sec-mini-label">
+              <span>المنجزة والمجمدة ({doneOrFrozenHabits.length})</span>
+            </div>
+            {doneOrFrozenHabits.map(renderRow)}
+          </div>
+        )}
+
+        {snap.dueHabits.length === 0 && (
+          <div
+            className="text-center py-6 text-xs text-[var(--eq-ink-secondary)]"
+            style={{
+              borderRadius: 13,
+              border: '1px solid var(--eq-border)',
+              backgroundColor: 'var(--eq-surface-warm)',
+            }}
+          >
+            يوم هادئ بلا مهام مجدولة
+          </div>
+        )}
+
+        {/* Collapsible Day Journal Accordion (auto-expanded when note exists) */}
+        <details
+          className="eq-h-journal-acc"
+          data-testid="day-journal-accordion"
+          open={journalOpen}
+          onToggle={(e) => setJournalOpen(e.currentTarget.open)}
+        >
+          <summary>{'مذكرة يوم ' + weekday.full}</summary>
+          {journalOpen && <DayJournalEditor dateKey={dateKey} source={journal} autoSave={false} />}
+        </details>
+
+        {/* Rest Habits Summary List */}
+        {snap.restHabits.length > 0 && (
+          <div style={{ paddingTop: 4 }} data-testid="day-drawer-rest-group">
+            <div className="eq-h-sec-mini-label">
+              <span>في يوم راحة مجدول ({snap.restHabits.length})</span>
+              <span>لا تؤثر على النسبة</span>
+            </div>
+            <div className="space-y-1.5">
+              {snap.restHabits.map((habit) => {
+                const Icon = resolveHabitIcon(habit.icon, habit.habitType);
+                return (
+                  <div
+                    key={habit.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '8px 12px',
+                      borderRadius: 10,
+                      backgroundColor: 'var(--eq-surface-warm)',
+                      fontSize: 13,
+                      color: 'var(--eq-ink-secondary)',
+                    }}
+                  >
+                    <span className="inline-flex items-center gap-2 min-w-0">
+                      <Icon className="w-3.5 h-3.5 shrink-0" style={{ color: habit.color }} aria-hidden="true" />
+                      <span className="truncate">{habit.title}</span>
+                    </span>
+                    <span style={{ fontSize: 11.5, color: 'var(--eq-accent)', fontWeight: 600 }}>
+                      راحة
+                    </span>
+                  </div>
+                );
               })}
             </div>
-          )}
-
-          {/* Pending Habits Group */}
-          {pendingHabits.length > 0 && (
-            <div data-testid="day-drawer-pending-group">
-              <div className="ht-sec-mini-label">
-                <span>المتبقية ({pendingHabits.length})</span>
-                <span>ابدأ هنا</span>
-              </div>
-              {pendingHabits.map(renderRow)}
-            </div>
-          )}
-
-          {/* Completed & Frozen Habits Group */}
-          {doneOrFrozenHabits.length > 0 && (
-            <div data-testid="day-drawer-done-group">
-              <div className="ht-sec-mini-label">
-                <span>المنجزة والمجمدة ({doneOrFrozenHabits.length})</span>
-              </div>
-              {doneOrFrozenHabits.map(renderRow)}
-            </div>
-          )}
-
-          {snap.dueHabits.length === 0 && (
-            <div
-              className="text-center py-6 text-xs text-[var(--ht-text-muted)]"
-              style={{
-                borderRadius: 13,
-                border: '1px solid var(--ht-border)',
-                backgroundColor: 'var(--ht-surface-subtle)',
-              }}
-            >
-              يوم هادئ بلا مهام مجدولة
-            </div>
-          )}
-
-          {/* Collapsible Day Journal Accordion (auto-expanded when note exists) */}
-          <details
-            className="ht-journal-acc"
-            data-testid="day-journal-accordion"
-            open={journalOpen}
-            onToggle={(e) => setJournalOpen(e.currentTarget.open)}
-          >
-            <summary>
-              <span>📝 مذكرة يوم {weekday.full}</span>
-              <span
-                style={{
-                  fontSize: 11.5,
-                  color: dayNoteSaved ? 'var(--ht-green)' : 'var(--ht-text-muted)',
-                  fontWeight: 500,
-                }}
-              >
-                {dayNoteSaved
-                  ? 'تم الحفظ ✓'
-                  : existingNote.trim()
-                    ? 'تحتوي ملاحظة ▾'
-                    : 'اضغط للكتابة ▾'}
-              </span>
-            </summary>
-            <div className="ht-journal-acc-body">
-              <AutoGrowTextarea
-                id="drawer-day-note"
-                data-testid="day-journal-textarea"
-                minHeight={84}
-                maxHeight={320}
-                maxLength={HABIT_CONSTRAINTS.dayNoteMaxLength}
-                value={dayDraft}
-                onChange={(e) => {
-                  setDayDraft(e.target.value);
-                  setJournalDirty(true);
-                }}
-                placeholder="اكتب إيش صار في هذا اليوم، مستوى طاقتك، أو أي تحديث مهم..."
-              />
-              <div className="flex items-center justify-between gap-2">
-                <span
-                  data-testid="day-journal-counter"
-                  className="tabular-nums"
-                  style={{ fontSize: 11.5, color: 'var(--ht-text-faint)' }}
-                >
-                  {dayDraft.length}/{HABIT_CONSTRAINTS.dayNoteMaxLength}
-                </span>
-                <button
-                  type="button"
-                  disabled={savingNote}
-                  data-testid="day-journal-save-btn"
-                  className="ht-btn-primary !h-[34px] !px-3.5 !text-[12.5px]"
-                  onClick={() => void handleSaveDayJournal()}
-                >
-                  حفظ المذكرة
-                </button>
-              </div>
-            </div>
-          </details>
-
-          {/* Rest Habits Summary List */}
-          {snap.restHabits.length > 0 && (
-            <div style={{ paddingTop: 4 }} data-testid="day-drawer-rest-group">
-              <div className="ht-sec-mini-label">
-                <span>في يوم راحة مجدول ({snap.restHabits.length})</span>
-                <span>لا تؤثر على النسبة</span>
-              </div>
-              <div className="space-y-1.5">
-                {snap.restHabits.map((habit) => {
-                  const Icon = resolveHabitIcon(habit.icon, habit.habitType);
-                  return (
-                    <div
-                      key={habit.id}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        padding: '8px 12px',
-                        borderRadius: 10,
-                        backgroundColor: 'var(--ht-surface-subtle)',
-                        fontSize: 13,
-                        color: 'var(--ht-text-muted)',
-                      }}
-                    >
-                      <span className="inline-flex items-center gap-2 min-w-0">
-                        <Icon className="w-3.5 h-3.5 shrink-0" style={{ color: habit.color }} aria-hidden="true" />
-                        <span className="truncate">{habit.title}</span>
-                      </span>
-                      <span style={{ fontSize: 11.5, color: 'var(--ht-bronze)', fontWeight: 600 }}>
-                        راحة
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-      </aside>
-    </div>
+          </div>
+        )}
+      </div>
+    </DrawerShell>
   );
 }
 

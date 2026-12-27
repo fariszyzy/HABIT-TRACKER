@@ -116,6 +116,7 @@ export function AnkiCardEditor({
   const [lightboxImage, setLightboxImage] = useState<LightboxImage | null>(null);
   const [resolvedThumbs, setResolvedThumbs] = useState<Record<string, ResolvedThumbState>>({});
 
+  const formRef = useRef<HTMLFormElement | null>(null);
   const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const createdUrlsRef = useRef<Set<string>>(new Set());
   const inFlightRef = useRef(false);
@@ -130,16 +131,21 @@ export function AnkiCardEditor({
   const isBusyRef = useRef(isBusy);
   isBusyRef.current = isBusy;
 
-  // Capture-phase Escape handling with explicit lightboxOpen guard so Escape closes ONLY the lightbox
-  // when zooming an image thumbnail, leaving AnkiCardEditor open.
+  // Capture-phase Escape handling with explicit lightboxOpen & open-overlay guards so Escape closes
+  // ONLY the top overlay (lightbox, AMBOSS popover, FloatingPopover, or another dialog) before the editor.
   useEffect(() => {
     if (!isActive) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      const hasOtherDialog = Array.from(document.querySelectorAll('dialog[open], [role="dialog"]'))
+        .some(el => el !== formRef.current && !formRef.current?.contains(el) && !el.contains(formRef.current));
+      const hasOverlayOpen = Boolean(
+        document.querySelector('[data-testid="anki-amboss-popover"], .eq-popover') || hasOtherDialog,
+      );
       const action = resolveEditorEscapeAction(
         lightboxOpenRef.current,
         isBusyRef.current,
-        Boolean(document.querySelector('[data-testid="anki-amboss-popover"]')),
+        hasOverlayOpen,
       );
       if (action === 'close-lightbox') {
         event.preventDefault();
@@ -596,8 +602,9 @@ export function AnkiCardEditor({
   return (
     <>
       <form
+        ref={formRef}
         data-testid="anki-card-editor"
-        className="grid gap-3.5 p-4 sm:p-5"
+        className="eq-anki-editor grid gap-3.5"
         onSubmit={event => { void handleSubmit(event); }}
       >
         <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-[var(--anki-border)]">

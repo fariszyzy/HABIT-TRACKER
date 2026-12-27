@@ -1,12 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, CloudUpload, Eraser, Minimize2, X } from 'lucide-react';
+import { AlertCircle, CloudUpload, Eraser, Minimize2, Plus } from 'lucide-react';
 import { AppView, TopBar } from './components/TopBar';
-import { WeeklyHeroSummary } from './components/WeeklyHeroSummary';
-import {
-  HabitMatrixBoard,
-  HabitMatrixFilter,
-  HabitMatrixSort,
-} from './components/HabitMatrixBoard';
+import { StatusBanner } from './components/ui/StatusBanner';
+import { createDayJournalDrafts, type DayJournalSource } from './components/DayJournalEditor';
+import { HabitFocusList } from './components/habits/HabitFocusList';
+import { HabitsWorkspace } from './components/habits/HabitsWorkspace';
 import { HabitDrawer } from './components/HabitDrawer';
 import { DayDetailDrawer } from './components/DayDetailDrawer';
 import { TimelineView } from './components/TimelineView';
@@ -17,6 +15,7 @@ import {
 } from './components/UnifiedSettingsView';
 import type { AnkiSettingsSection } from './components/AnkiSettingsView';
 import { SmleView } from './components/SmleView';
+import { createSmleNoteDrafts } from './components/smle/smleNoteDrafts';
 import type { AnkiSubTab } from './components/AnkiView';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { useHabitStore } from './hooks/useHabitStore';
@@ -28,11 +27,7 @@ import { computeLectureAnkiMap } from './lib/ankiCloze';
 import { Habit, HabitFormInput } from './types/habit';
 import { SMLE_LINKED_HABIT_ID } from './types/smle';
 import { formatLocalHabitsCount } from './utils/arabicGrammar';
-import {
-  addDays,
-  computeElapsedWeekStats,
-  getWeekStartKey,
-} from './utils/habitEngine';
+import { buildSmlePreviewQueue } from './utils/habitPresentation';
 import { useKeyboardViewportSync } from './utils/keyboardViewport';
 
 const AnkiView = lazy(() => import('./components/AnkiView').then(module => ({ default: module.AnkiView })));
@@ -51,10 +46,11 @@ export default function App() {
   const [settingsReturnTarget, setSettingsReturnTarget] = useState<SettingsReturnTarget>(null);
   const [ankiSettingsInitialSection, setAnkiSettingsInitialSection] = useState<AnkiSettingsSection>('all');
   const [focusMode, setFocusMode] = useState(false);
-  const [weekOffset, setWeekOffset] = useState<number>(0);
-  const [filterTab, setFilterTab] = useState<HabitMatrixFilter>('all');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [sortMode, setSortMode] = useState<HabitMatrixSort>('priority');
+  const [journalDrafts] = useState(createDayJournalDrafts);
+  const [smleNoteDrafts] = useState(createSmleNoteDrafts);
+  const [smleAddRequested, setSmleAddRequested] = useState(false);
+  const [initialSmleLectureId, setInitialSmleLectureId] = useState<string | null>(null);
+  const [timelineArchiveOpen, setTimelineArchiveOpen] = useState(false);
   const [dismissedFreshTip, setDismissedFreshTip] = useState(false);
   const [dismissedDriveAlertAtCount, setDismissedDriveAlertAtCount] = useState<number | null>(null);
   const [smleNotice, setSmleNotice] = useState<string | null>(null);
@@ -88,13 +84,20 @@ export default function App() {
   );
 
   const handleSelectView = useCallback((view: AppView) => {
+    if (view === 'settings') {
+      if (activeView !== 'settings') {
+        setSettingsReturnTarget(activeView === 'anki' || activeView === 'smle' ? activeView : null);
+        setActiveView('settings');
+      }
+      return;
+    }
     setSettingsReturnTarget(null);
     if (view === 'anki') {
       setHasVisitedAnki(true);
       setAnkiSubTab('review');
     }
     setActiveView(view);
-  }, []);
+  }, [activeView]);
 
   const openAnkiView = useCallback((tab: AnkiSubTab) => {
     setHasVisitedAnki(true);
@@ -208,12 +211,6 @@ export default function App() {
     [smle, store, linkedSmleHabitId, buildLinkedSmleHabitInput]
   );
 
-  const currentWeekStart = useMemo(() => getWeekStartKey(store.todayKey), [store.todayKey]);
-  const selectedWeekStart = useMemo(
-    () => addDays(currentWeekStart, weekOffset * 7),
-    [currentWeekStart, weekOffset]
-  );
-
   const visibleHabits = useMemo(
     () => store.habits.filter((h) => !h.archived),
     [store.habits]
@@ -227,44 +224,25 @@ export default function App() {
   // Schedule gentle browser notifications for habits with an optional daily reminderTime
   useHabitReminders(visibleHabits, store.logs, store.excuses, store.todayKey);
 
-  const weekStats = useMemo(
-    () =>
-      computeElapsedWeekStats(
-        visibleHabits,
-        store.logs,
-        selectedWeekStart,
-        store.todayKey,
-        store.excuses
-      ),
-    [visibleHabits, store.logs, selectedWeekStart, store.todayKey, store.excuses]
-  );
+  const journal: DayJournalSource = {
+    scope: !store.authReady ? null : store.user ? 'cloud:' + store.user.uid : 'local',
+    notes: store.dayNotes,
+    ready: store.dayNotesReady,
+    drafts: journalDrafts,
+    save: store.saveDayNote,
+  };
+  const smlePreview = useMemo(() => buildSmlePreviewQueue(
+    smle.lectures, store.todayKey, smle.retrievedToday, smle.settings.dailyLectureGoal,
+  ), [smle.lectures, store.todayKey, smle.retrievedToday, smle.settings.dailyLectureGoal]);
 
-  const currentWeekStats = useMemo(
-    () =>
-      weekOffset === 0
-        ? weekStats
-        : computeElapsedWeekStats(
-            visibleHabits,
-            store.logs,
-            currentWeekStart,
-            store.todayKey,
-            store.excuses
-          ),
-    [
-      weekOffset,
-      weekStats,
-      visibleHabits,
-      store.logs,
-      currentWeekStart,
-      store.todayKey,
-      store.excuses,
-    ]
-  );
+  const launchSmleLecture = (lectureId: string) => {
+    setInitialSmleLectureId(lectureId);
+    setActiveView('smle');
+  };
 
-  const todayRemainingCount = Math.max(
-    0,
-    currentWeekStats.todayScheduled - currentWeekStats.todayCompleted
-  );
+  useEffect(() => {
+    if (initialSmleLectureId && activeView === 'smle') setInitialSmleLectureId(null);
+  }, [activeView, initialSmleLectureId]);
 
   const handleOpenNew = () => {
     setEditingHabit(null);
@@ -345,57 +323,55 @@ export default function App() {
   }, [focusMode]);
 
   return (
-    <div className={`min-h-screen bg-[#F6F3EE] text-[#1C1917] flex flex-col${activeView === 'timeline' ? ' timeline-page' : ''}`}>
+    <div className={`eq-app min-h-screen flex flex-col ${activeView === 'anki' ? 'eq-anki-app' : ''} ${activeView === 'smle' ? 'eq-smle-shell' : ''}`}>
       {!focusMode && (
         <TopBar
           activeView={activeView}
           onSelectView={handleSelectView}
           onOpenNewHabit={handleOpenNew}
           ankiDueCount={anki.snapshot.dueCards.length}
-          theme={theme}
-          themePreference={themePreference}
-          onSelectTheme={setThemePreference}
-          onToggleTheme={toggleTheme}
           focusMode={focusMode}
           onToggleFocusMode={() => setFocusMode((v) => !v)}
+          primaryAction={activeView === 'smle' ? (
+            <button type="button" className="eq-cta eq-smle-topbar-add" aria-label="إضافة محاضرة"
+              data-testid="smle-add-lecture-btn" onClick={() => setSmleAddRequested(true)}>
+              <Plus size={16} aria-hidden="true" /><span>إضافة محاضرة</span>
+            </button>
+          ) : undefined}
         />
       )}
 
-      {focusMode && (
+      {focusMode && activeView !== 'habits' && (
         <button
           type="button"
           onClick={() => setFocusMode(false)}
           data-testid="focus-mode-exit"
           aria-label="إنهاء التركيز"
-          className="focus-mode-exit-btn fixed top-3 left-3 sm:top-4 sm:left-4 z-40 inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold cursor-pointer whitespace-nowrap"
+          className="eq-focus-exit focus-mode-exit-btn fixed z-40 inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold cursor-pointer whitespace-nowrap"
         >
           <Minimize2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           <span>إنهاء التركيز</span>
         </button>
       )}
 
-      <main className={`flex-1 max-w-[1160px] w-full mx-auto px-4 sm:px-8 pb-16 ${focusMode ? 'pt-14 sm:pt-14' : ''}`}>
+      <main className={`eq-main flex-1 max-w-[1160px] w-full mx-auto ${activeView === 'anki' ? 'eq-anki-main' : ''} ${activeView === 'smle' ? 'eq-smle-app-main' : ''} ${activeView === 'timeline' ? 'eq-tl-app-main' : ''} ${focusMode ? 'pt-14 sm:pt-14' : ''}`}>
         {!focusMode && showSlimDriveAlert && (
-          <section
-            role="status"
-            dir="rtl"
-            data-testid="anki-drive-reconnect"
-            className="mt-3 mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--anki-amber-border)] bg-[var(--anki-amber-bg)] px-3.5 py-2 text-xs sm:text-sm text-[var(--anki-text)]"
-          >
-            <p className="min-w-0 font-medium">
-              <span>نسخ أنكي إلى Drive متوقف</span>
-              <span className="mx-1.5 opacity-60">·</span>
-              <span className="tabular-nums">{anki.queue.pending} معلّقة</span>
-              {!anki.online && <span className="ms-1.5 text-xs text-[var(--anki-text-muted)]">(غير متصل بالإنترنت)</span>}
-              {anki.driveError && anki.online && <span className="ms-1.5 text-xs text-[var(--anki-again)]">{anki.driveError}</span>}
-            </p>
-            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <StatusBanner
+            tone="warning"
+            className="mt-3 mb-2"
+            testId="anki-drive-reconnect"
+            dismiss={{
+              label: 'إخفاء تنبيه Drive',
+              onClick: () => setDismissedDriveAlertAtCount(anki.queue.pending),
+              testId: 'anki-drive-alert-dismiss',
+            }}
+            actions={<>
               <button
                 type="button"
                 data-testid="anki-drive-reconnect-button"
                 disabled={!anki.online || anki.dryRunMode || anki.driveLoading || anki.driveConnecting || anki.driveBusy}
                 title={anki.dryRunMode ? 'معطّل أثناء وضع التجربة' : undefined}
-                className="inline-flex min-h-8 items-center rounded-lg bg-[#292524] px-3 py-1 text-xs font-semibold text-white cursor-pointer disabled:opacity-50 disabled:cursor-default"
+                className="eq-banner-action"
                 onClick={() => void (anki.driveConnected ? anki.backup() : anki.connectDrive())}
               >
                 {anki.driveConnected ? 'إعادة المحاولة' :
@@ -408,7 +384,7 @@ export default function App() {
                   type="button"
                   data-testid="anki-drive-quick-sync-button"
                   disabled={anki.dryRunMode}
-                  className="inline-flex min-h-8 items-center rounded-lg border border-[var(--anki-amber-border)] bg-[var(--anki-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--anki-text)] cursor-pointer hover:bg-[var(--anki-surface-inset)] disabled:opacity-50"
+                  className="eq-banner-action"
                   onClick={() => void anki.syncChanges()}
                 >
                   مزامنة مع الحاسوب
@@ -418,137 +394,111 @@ export default function App() {
                 type="button"
                 data-testid="anki-drive-alert-settings"
                 onClick={() => openUnifiedSettings('anki', activeView === 'anki' ? 'anki' : null, 'drive')}
-                className="inline-flex min-h-8 items-center rounded-lg border border-[var(--anki-amber-border)] bg-[var(--anki-surface)] px-2.5 py-1 text-xs font-semibold text-[var(--anki-text)] cursor-pointer hover:bg-[var(--anki-surface-inset)]"
+                className="eq-banner-action"
               >
                 الإعدادات
               </button>
-              <button
-                type="button"
-                data-testid="anki-drive-alert-dismiss"
-                aria-label="إخفاء تنبيه Drive"
-                onClick={() => setDismissedDriveAlertAtCount(anki.queue.pending)}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--anki-amber)] hover:bg-black/5 cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          </section>
+            </>}
+          >
+            <p className="min-w-0 font-medium">
+              <span>نسخ أنكي إلى Drive متوقف</span>
+              <span className="mx-1.5 opacity-60">·</span>
+              <span className="eq-tabular">{anki.queue.pending} معلّقة</span>
+              {!anki.online && <span className="ms-1.5 text-xs text-[var(--eq-ink-secondary)]">(غير متصل بالإنترنت)</span>}
+              {anki.driveError && anki.online && <span className="ms-1.5 text-xs text-[var(--eq-ink)]">{anki.driveError}</span>}
+            </p>
+          </StatusBanner>
         )}
         {/* Dismissible Cloud Sync Error Notice (visible across views) */}
         {!focusMode && store.syncError && !(activeView === 'settings' && settingsCategory === 'habits') && (
-          <div
-            role="alert"
-            className="mt-5 rounded-2xl bg-[#FDF0EE] border border-[#E0432C]/25 px-4 py-3 flex items-center justify-between gap-3 text-xs sm:text-sm text-[#A82A18]"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span className="truncate">{store.syncError}</span>
+          <StatusBanner tone="error" className="mt-5"
+            dismiss={{ label: 'إغلاق تنبيه الخطأ', onClick: store.clearSyncError }}>
+            <div className="flex items-center gap-2">
+              <AlertCircle className="eq-banner-icon w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{store.syncError}</span>
             </div>
-            <button
-              type="button"
-              onClick={store.clearSyncError}
-              aria-label="إغلاق تنبيه الخطأ"
-              className="w-7 h-7 rounded-lg text-[#A82A18]/80 hover:text-[#A82A18] hover:bg-[#E0432C]/10 inline-flex items-center justify-center shrink-0 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
+          </StatusBanner>
         )}
 
         {/* Helpful Non-Blocking Merge Bar if User Signed in to Google with Unsynced Local Habits */}
         {!focusMode && store.user && store.cloudLoaded && store.unsyncedLocalCount > 0 && !(activeView === 'settings' && settingsCategory === 'habits') && (
-          <div className="mt-5 rounded-2xl bg-white border border-[#A68460]/30 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
-            <p className="text-xs sm:text-sm text-[#57534E]">
-              لديك{' '}
-              <strong className="text-[#1C1917]">
-                {formatLocalHabitsCount(store.unsyncedLocalCount)}
-              </strong>{' '}
-              على هذا الجهاز لم تُدمج بعد مع حسابك السحابي.
-            </p>
+          <StatusBanner className="mt-5" actions={
             <button
               type="button"
               disabled={store.isMigrating}
               onClick={() => void store.mergeLocalIntoCloud()}
-              className="h-9 px-4 rounded-full bg-[#1C1917] text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-[#292524] transition-colors self-start sm:self-auto shrink-0 cursor-pointer disabled:opacity-50"
+              className="eq-banner-action"
             >
               <CloudUpload className="w-3.5 h-3.5" />
               <span>{store.isMigrating ? 'جاري الدمج...' : 'دمج العادات المحلية الآن'}</span>
             </button>
-          </div>
+          }>
+            <p>
+              لديك{' '}
+              <strong>
+                {formatLocalHabitsCount(store.unsyncedLocalCount)}
+              </strong>{' '}
+              على هذا الجهاز لم تُدمج بعد مع حسابك السحابي.
+            </p>
+          </StatusBanner>
         )}
 
-        {activeView === 'habits' && (
+        <HabitsWorkspace
+          active={activeView === 'habits' && !focusMode}
+          habits={visibleHabits}
+          archiveCount={archivedHabits.length}
+          logs={store.logs}
+          excuses={store.excuses}
+          today={store.todayKey}
+          journal={journal}
+          journalActive={inspectedDateKey === null}
+          linkedSmleId={linkedSmleHabitId}
+          smle={smlePreview}
+          onToggle={handleToggleDay}
+          onInspect={setInspectedDateKey}
+          onEdit={handleOpenEdit}
+          onAdd={handleOpenNew}
+          onArchive={() => { setTimelineArchiveOpen(true); setActiveView('timeline'); }}
+          onLaunchSmle={launchSmleLecture}
+        />
+        {activeView === 'habits' && focusMode && (
+          <HabitFocusList habits={visibleHabits} logs={store.logs} excuses={store.excuses} today={store.todayKey}
+            onToggle={handleToggleDay} onClose={() => setFocusMode(false)} />
+        )}
+
+        {activeView === 'habits' && !focusMode && (
           <>
-            <WeeklyHeroSummary
-              stats={weekStats}
-              todayKey={store.todayKey}
-              isCurrentWeek={weekOffset === 0}
-              todayScheduledCount={currentWeekStats.todayScheduled}
-              todayRemainingCount={todayRemainingCount}
-              onPrevWeek={() => setWeekOffset((w) => w - 1)}
-              onNextWeek={() => setWeekOffset((w) => w + 1)}
-              onJumpToday={() => setWeekOffset(0)}
-              onInspectDay={(dk) => setInspectedDateKey(dk)}
-            />
-
-            <HabitMatrixBoard
-              habits={visibleHabits}
-              archivedCount={archivedHabits.length}
-              weekStats={weekStats}
-              currentWeekStats={currentWeekStats}
-              logs={store.logs}
-              excuses={store.excuses}
-              logNotes={store.logNotes}
-              dayNotes={store.dayNotes}
-              todayKey={store.todayKey}
-              linkedSmleHabitId={linkedSmleHabitId}
-              smleProgress={{ done: smle.retrievedToday, goal: smle.settings.dailyLectureGoal }}
-              filterTab={filterTab}
-              searchQuery={searchQuery}
-              sortMode={sortMode}
-              onFilterChange={setFilterTab}
-              onSearchChange={setSearchQuery}
-              onSortChange={setSortMode}
-              onToggleDay={handleToggleDay}
-              onInspectDay={(dk) => setInspectedDateKey(dk)}
-              onEditHabit={handleOpenEdit}
-              onOpenNewHabit={handleOpenNew}
-              onOpenSmle={() => setActiveView('smle')}
-              onOpenArchive={() => setActiveView('timeline')}
-            />
-
             {/* Quiet Start-Fresh Strip shown only while user is still viewing untouched demo seeds */}
             {store.isDemoSeedOnly && !dismissedFreshTip && (
-              <div className="mt-5 rounded-2xl border border-[#1C1917]/[0.07] bg-white/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                <p className="text-xs text-[#78716C]">
-                  هذه أمثلة تجريبية لاستعراض إيقاع — جاهز لإضافة عاداتك الخاصة؟
-                </p>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={store.startFresh}
-                    className="h-8 px-3.5 rounded-full border border-[#1C1917]/15 bg-white text-xs font-medium text-[#1C1917] hover:bg-[#F6F3EE] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    <Eraser className="w-3.5 h-3.5 text-[#A68460]" />
+              <StatusBanner className="mt-5"
+                dismiss={{ label: 'إخفاء التنبيه', onClick: () => setDismissedFreshTip(true) }}
+                actions={
+                  <button type="button" onClick={store.startFresh} className="eq-banner-action">
+                    <Eraser className="eq-banner-icon w-3.5 h-3.5" aria-hidden="true" />
                     <span>بدء صفحة بيضاء</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setDismissedFreshTip(true)}
-                    aria-label="إخفاء التنبيه"
-                    className="w-7 h-7 rounded-full text-[#A8A29E] hover:text-[#1C1917] inline-flex items-center justify-center transition-colors cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
+                }>
+                هذه أمثلة تجريبية لاستعراض إيقاع — جاهز لإضافة عاداتك الخاصة؟
+              </StatusBanner>
             )}
           </>
         )}
 
         {activeView === 'smle' && (
           <SmleView
+            key={store.user?.uid ?? 'local'}
             lectures={smle.lectures}
+            initialRetrievalLectureId={initialSmleLectureId}
+            addRequested={smleAddRequested}
+            onAddRequestHandled={() => setSmleAddRequested(false)}
+            showAddAction={focusMode}
+            notes={{
+              uid: store.user?.uid ?? null,
+              authReady: store.authReady,
+              cloudReady: smle.cloudNotesReady,
+              drafts: smleNoteDrafts,
+              save: smle.updateLectureNotes,
+            }}
             settings={smle.settings}
             todayKey={store.todayKey}
             retrievedToday={smle.retrievedToday}
@@ -569,12 +519,11 @@ export default function App() {
             onEnsureLinkedHabit={handleEnsureLinkedSmleHabit}
             onExportBackup={smle.exportSmleBackupJson}
             onImportBackup={smle.importSmleBackupJson}
-            onOpenSettings={() => openUnifiedSettings('smle', 'smle')}
           />
         )}
 
         {hasVisitedAnki && (
-          <div className={activeView === 'anki' ? '' : 'hidden'} aria-hidden={activeView !== 'anki'}>
+          <div className={activeView === 'anki' ? 'eq-anki-host' : 'hidden'} aria-hidden={activeView !== 'anki'}>
             <Suspense fallback={<p role="status">جارٍ فتح مراجعة أنكي…</p>}>
               <AnkiView
                 initialSubTab={ankiSubTab}
@@ -598,12 +547,14 @@ export default function App() {
             logs={store.logs}
             excuses={store.excuses}
             todayKey={store.todayKey}
+            journal={journal}
+            archiveOpen={timelineArchiveOpen}
+            onArchiveOpenChange={setTimelineArchiveOpen}
             onEdit={handleOpenEdit}
             onArchive={(id) => void handleArchiveHabit(id)}
             onRestoreArchived={(id) => void store.setHabitArchived(id, false)}
             onDeleteArchived={(id) => void store.removeHabit(id)}
             onInspectDay={(dk) => setInspectedDateKey(dk)}
-            onOpenNewHabit={handleOpenNew}
           />
         )}
 
@@ -677,19 +628,18 @@ export default function App() {
         logs={store.logs}
         excuses={store.excuses}
         logNotes={store.logNotes}
-        dayNotes={store.dayNotes}
+        journal={journal}
         onClose={() => setInspectedDateKey(null)}
         onToggleDay={handleToggleDay}
         onToggleExcused={handleToggleExcused}
         onSaveHabitLogNote={store.saveHabitLogNote}
-        onSaveDayNote={store.saveDayNote}
         onEditHabit={(habit) => {
           setInspectedDateKey(null);
           handleOpenEdit(habit);
         }}
       />
 
-      <OfflineIndicator />
+      {focusMode && <OfflineIndicator />}
     </div>
   );
 }

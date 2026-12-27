@@ -1,5 +1,5 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react';
-import { RotateCcw, Trash2, X } from 'lucide-react';
+import { FormEvent, useMemo, useState } from 'react';
+import { RotateCcw, Trash2 } from 'lucide-react';
 import {
   LectureFormInput,
   LectureTopic,
@@ -14,7 +14,7 @@ import {
 } from '../lib/fsrs';
 import { formatReviewCount } from '../utils/arabicGrammar';
 import { formatArabicShortDate } from '../utils/habitEngine';
-import { acquireBodyScrollLock } from '../utils/scrollLock';
+import { DrawerShell } from './ui/DrawerShell';
 import { AutoGrowTextarea } from './AutoGrowTextarea';
 
 interface SmleLectureDrawerProps {
@@ -131,16 +131,6 @@ function SmleLectureDrawerInner({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
 
-  useEffect(() => acquireBodyScrollLock(), []);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !saving) onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [saving, onClose]);
-
   const bulkAnalysis = useMemo(
     () => analyzeBulkLectureLines(bulkText, existingTitles, SMLE_BULK_CAP),
     [bulkText, existingTitles]
@@ -241,51 +231,23 @@ function SmleLectureDrawerInner({
     ? [...editingLecture.reviewHistory].reverse().slice(0, 5)
     : [];
 
-  return (
-    <div
-      className="smle-drawer-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="smle-lecture-drawer-title"
-      data-testid="smle-lecture-drawer"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !saving) onClose();
-      }}
-    >
-      <aside className="smle-drawer">
-        {/* Fixed Header */}
-        <div className="smle-drawer-head">
-          <h2 id="smle-lecture-drawer-title">
-            {editingLecture
-              ? 'تعديل المحاضرة'
-              : tab === 'bulk'
-                ? 'إضافة محاضرات مجمّعة'
-                : 'إضافة محاضرة SMLE'}
-          </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={saving}
-            aria-label="إغلاق"
-            className="smle-btn-sec"
-            style={{ height: 32, padding: '0 10px' }}
-          >
-            <X className="w-4 h-4" aria-hidden="true" />
-          </button>
-        </div>
+  const drawerTitle = editingLecture ? 'تعديل المحاضرة'
+    : tab === 'bulk' ? 'إضافة محاضرات مجمّعة' : 'إضافة محاضرة SMLE';
 
-        <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0">
-          {/* Scrollable Body */}
-          <div className="smle-drawer-body">
+  return (
+    <DrawerShell open title={drawerTitle} dir="rtl" edge="left" className="eq-smle-drawer"
+      testId="smle-lecture-drawer" onDismiss={() => { if (!saving) onClose(); }}>
+      <form onSubmit={handleSubmit} className="eq-smle-drawer-form">
+          <div className="eq-smle-form-fields">
             {errorMsg && (
-              <div role="alert" className="smle-d-alert">
+              <div role="alert" className="eq-smle-alert">
                 {errorMsg}
               </div>
             )}
 
             {/* Single vs Bulk Segmented Toggle (Add mode only) */}
             {!editingLecture && (
-              <div className="smle-seg-mode" role="tablist" aria-label="وضع الإضافة">
+              <div className="eq-smle-segment" role="tablist" aria-label="وضع الإضافة">
                 <button
                   type="button"
                   role="tab"
@@ -310,22 +272,23 @@ function SmleLectureDrawerInner({
             )}
 
             {/* Specialty Selector (Shared by Single and Bulk) */}
-            <div className="smle-d-field">
-              <label>
+            <div className="eq-smle-field">
+              <div className="eq-smle-field-label">
                 <span>التخصص الطبي</span>
                 <button
                   type="button"
                   onClick={() => setUseCustomSpecialty((v) => !v)}
                   className="text-[11.5px] font-semibold cursor-pointer"
-                  style={{ color: 'var(--smle-text-muted)' }}
+                  style={{ color: 'var(--eq-ink-secondary)' }}
                 >
                   {useCustomSpecialty ? 'اختيار من القائمة' : '+ وسم تخصص مخصص'}
                 </button>
-              </label>
+              </div>
 
               {useCustomSpecialty ? (
                 <AutoGrowTextarea
                   singleLine
+                  aria-label="التخصص المخصص"
                   dir="auto"
                   maxLength={SMLE_CONSTRAINTS.specialtyMaxLength}
                   value={customSpecialty}
@@ -333,7 +296,7 @@ function SmleLectureDrawerInner({
                   placeholder="مثال: Dermatology, Orthopedics, Emergency..."
                 />
               ) : (
-                <div className="smle-pill-choices" data-testid="smle-drawer-specialties">
+                <div className="eq-smle-pill-choices" data-testid="smle-drawer-specialties">
                   {allSpecialtyChoices.map((spec) => {
                     const active = specialty === spec;
                     return (
@@ -342,7 +305,7 @@ function SmleLectureDrawerInner({
                         type="button"
                         aria-pressed={active}
                         onClick={() => setSpecialty(spec)}
-                        className={`smle-p-choice${active ? ' active' : ''}`}
+                        className={`eq-smle-choice${active ? ' active' : ''}`}
                       >
                         {spec}
                       </button>
@@ -354,13 +317,13 @@ function SmleLectureDrawerInner({
 
             {tab === 'bulk' && !editingLecture ? (
               <div className="flex flex-col gap-2.5" data-testid="smle-bulk-fields">
-                <div className="smle-d-field">
+                <div className="eq-smle-field">
                   <label htmlFor="smle-bulk-input">
                     <span>عناوين المحاضرات (عنوان واحد في كل سطر)</span>
                     <span
                       data-testid="smle-bulk-count"
                       className="tabular-nums"
-                      style={{ color: 'var(--smle-green)', fontWeight: 700 }}
+                      style={{ color: 'var(--eq-success)', fontWeight: 700 }}
                     >
                       {bulkLineCount} محاضرة
                     </span>
@@ -379,8 +342,8 @@ function SmleLectureDrawerInner({
                 {bulkAnalysis.duplicateCount > 0 && (
                   <p
                     data-testid="smle-bulk-duplicate-notice"
-                    className="smle-d-hint"
-                    style={{ marginBottom: 0, color: 'var(--smle-amber)' }}
+                    className="eq-smle-field-hint"
+                    style={{ marginBottom: 0, color: 'var(--eq-warning)' }}
                   >
                     سيتم تخطي {bulkAnalysis.duplicateCount} {bulkAnalysis.duplicateCount === 1 ? 'عنوان مكرر' : 'عناوين مكررة'} (موجودة مسبقاً أو مكررة داخل القائمة).
                   </p>
@@ -389,15 +352,15 @@ function SmleLectureDrawerInner({
                   <p
                     role="status"
                     data-testid="smle-bulk-cap-notice"
-                    className="smle-d-hint"
-                    style={{ marginBottom: 0, color: 'var(--smle-red)', fontWeight: 700 }}
+                    className="eq-smle-field-hint"
+                    style={{ marginBottom: 0, color: 'var(--eq-danger)', fontWeight: 700 }}
                   >
                     الحد الأقصى 100 محاضرة في الدفعة الواحدة — ستُضاف أول 100 محاضرة
                   </p>
                 )}
-                <p className="smle-d-hint" style={{ marginBottom: 0 }}>
+                <p className="eq-smle-field-hint" style={{ marginBottom: 0 }}>
                   تُضاف جميع العناوين بحالة «جديدة · New» تحت تخصص{' '}
-                  <strong style={{ color: 'var(--smle-text)' }} dir="auto">
+                  <strong style={{ color: 'var(--eq-ink)' }} dir="auto">
                     {resolvedSpecialty}
                   </strong>{' '}
                   لتدخل مباشرة في طابور الاسترجاع الأول.
@@ -406,7 +369,7 @@ function SmleLectureDrawerInner({
             ) : (
               <div className="flex flex-col gap-3.5" data-testid="smle-single-fields">
                 {/* Title */}
-                <div className="smle-d-field">
+                <div className="eq-smle-field">
                   <label htmlFor="smle-title-input">
                     <span>عنوان المحاضرة / الموضوع الطبي</span>
                   </label>
@@ -424,14 +387,14 @@ function SmleLectureDrawerInner({
                 </div>
 
                 {/* High-Yield Notes */}
-                <div className="smle-d-field">
+                <div className="eq-smle-field">
                   <label htmlFor="smle-notes-input">
                     <span>ملاحظات مرجعية عالية الأهمية (اختياري)</span>
                     <span
                       style={{
                         fontWeight: 500,
                         fontSize: '0.7rem',
-                        color: 'var(--smle-text-faint)',
+                        color: 'var(--eq-ink-muted)',
                       }}
                     >
                       تُخفى تلقائياً أثناء التسميع
@@ -451,7 +414,7 @@ function SmleLectureDrawerInner({
                 </div>
 
                 {/* Resource Link */}
-                <div className="smle-d-field">
+                <div className="eq-smle-field">
                   <label htmlFor="smle-link-input">
                     <span>رابط الشرائح أو الملاحظات — Obsidian / Notion / Drive</span>
                   </label>
@@ -471,21 +434,19 @@ function SmleLectureDrawerInner({
                 {editingLecture && (
                   <div
                     className="flex flex-col gap-4 pt-3"
-                    style={{ borderTop: '1px solid var(--smle-border)' }}
+                    style={{ borderTop: '1px solid var(--eq-border)' }}
                   >
-                    <div className="smle-d-card">
-                      <div className="smle-d-label" style={{ marginBottom: 10 }}>
-                        <span>ملخص حالة الذاكرة (FSRS)</span>
-                      </div>
+                    <details className="eq-smle-field-card" data-testid="smle-memory-summary">
+                      <summary className="eq-smle-field-label">ملخص حالة الذاكرة (FSRS)</summary>
                       <div className="grid grid-cols-2 gap-2.5 text-xs">
                         <div
                           className="rounded-xl px-3 py-2"
                           style={{
-                            backgroundColor: 'var(--smle-surface)',
-                            border: '1px solid var(--smle-border)',
+                            backgroundColor: 'var(--eq-surface)',
+                            border: '1px solid var(--eq-border)',
                           }}
                         >
-                          <div style={{ color: 'var(--smle-text-muted)', fontSize: '0.7rem' }}>
+                          <div style={{ color: 'var(--eq-ink-secondary)', fontSize: '0.7rem' }}>
                             تقدير التذكّر الآن
                           </div>
                           <div className="font-mono text-sm font-bold tabular-nums mt-0.5">
@@ -498,11 +459,11 @@ function SmleLectureDrawerInner({
                         <div
                           className="rounded-xl px-3 py-2"
                           style={{
-                            backgroundColor: 'var(--smle-surface)',
-                            border: '1px solid var(--smle-border)',
+                            backgroundColor: 'var(--eq-surface)',
+                            border: '1px solid var(--eq-border)',
                           }}
                         >
-                          <div style={{ color: 'var(--smle-text-muted)', fontSize: '0.7rem' }}>
+                          <div style={{ color: 'var(--eq-ink-secondary)', fontSize: '0.7rem' }}>
                             قوة ثبات الذاكرة
                           </div>
                           <div className="text-sm font-semibold tabular-nums mt-0.5">
@@ -514,11 +475,11 @@ function SmleLectureDrawerInner({
                         <div
                           className="rounded-xl px-3 py-2"
                           style={{
-                            backgroundColor: 'var(--smle-surface)',
-                            border: '1px solid var(--smle-border)',
+                            backgroundColor: 'var(--eq-surface)',
+                            border: '1px solid var(--eq-border)',
                           }}
                         >
-                          <div style={{ color: 'var(--smle-text-muted)', fontSize: '0.7rem' }}>
+                          <div style={{ color: 'var(--eq-ink-secondary)', fontSize: '0.7rem' }}>
                             المراجعة القادمة
                           </div>
                           <div className="text-xs font-semibold mt-0.5">
@@ -530,11 +491,11 @@ function SmleLectureDrawerInner({
                         <div
                           className="rounded-xl px-3 py-2"
                           style={{
-                            backgroundColor: 'var(--smle-surface)',
-                            border: '1px solid var(--smle-border)',
+                            backgroundColor: 'var(--eq-surface)',
+                            border: '1px solid var(--eq-border)',
                           }}
                         >
-                          <div style={{ color: 'var(--smle-text-muted)', fontSize: '0.7rem' }}>
+                          <div style={{ color: 'var(--eq-ink-secondary)', fontSize: '0.7rem' }}>
                             إجمالي المراجعات
                           </div>
                           <div className="text-xs font-semibold tabular-nums mt-0.5">
@@ -542,31 +503,32 @@ function SmleLectureDrawerInner({
                           </div>
                         </div>
                       </div>
-                    </div>
+                    </details>
 
                     {recentReviews.length > 0 && (
                       <div className="flex flex-col gap-2">
-                        <h3 className="text-xs font-bold" style={{ color: 'var(--smle-text)' }}>
+                        <h3 className="text-xs font-bold" style={{ color: 'var(--eq-ink)' }}>
                           آخر جلسات الاسترجاع ({editingLecture.reviewHistory.length})
                         </h3>
                         <div className="flex flex-col gap-2">
                           {recentReviews.map((rev, idx) => (
                             <div
                               key={`${rev.date}-${idx}`}
+                              data-testid="smle-review-history-entry"
                               className="rounded-xl p-3 text-xs flex flex-col gap-1"
                               style={{
-                                backgroundColor: 'var(--smle-surface-subtle)',
-                                border: '1px solid var(--smle-border)',
+                                backgroundColor: 'var(--eq-surface-warm)',
+                                border: '1px solid var(--eq-border)',
                               }}
                             >
                               <div
                                 className="flex items-center justify-between gap-2"
-                                style={{ color: 'var(--smle-text-muted)' }}
+                                style={{ color: 'var(--eq-ink-secondary)' }}
                               >
                                 <span>{formatArabicShortDate(rev.date)}</span>
                                 <span
                                   className="font-mono font-semibold"
-                                  style={{ color: 'var(--smle-text)' }}
+                                  style={{ color: 'var(--eq-ink)' }}
                                 >
                                   {RATING_LABELS[rev.rating] ?? 'Good'} ·{' '}
                                   {rev.mode === 'qbank'
@@ -578,7 +540,7 @@ function SmleLectureDrawerInner({
                                 <p
                                   dir="auto"
                                   className="line-clamp-2 leading-relaxed"
-                                  style={{ color: 'var(--smle-text-muted)' }}
+                                  style={{ color: 'var(--eq-ink-secondary)' }}
                                 >
                                   {rev.blurtText}
                                 </p>
@@ -593,16 +555,17 @@ function SmleLectureDrawerInner({
                       <button
                         type="button"
                         disabled={saving}
+                        data-testid="smle-reset-schedule-btn"
                         onClick={() => void handleReset()}
-                        className="smle-btn-sec"
+                        className="eq-smle-chip"
                         style={
                           confirmReset
                             ? {
                                 height: 36,
                                 fontSize: '0.75rem',
-                                backgroundColor: 'var(--smle-amber-bg)',
-                                borderColor: 'var(--smle-amber)',
-                                color: 'var(--smle-amber)',
+                                backgroundColor: 'var(--eq-warning-bg)',
+                                borderColor: 'var(--eq-warning)',
+                                color: 'var(--eq-warning)',
                               }
                             : { height: 36, fontSize: '0.75rem' }
                         }
@@ -618,22 +581,22 @@ function SmleLectureDrawerInner({
                         disabled={saving}
                         data-testid="smle-delete-lecture-btn"
                         onClick={() => void handleDelete()}
-                        className="smle-btn-sec"
+                        className="eq-smle-chip"
                         style={
                           confirmDelete
                             ? {
                                 height: 36,
                                 fontSize: '0.75rem',
-                                backgroundColor: 'var(--smle-red-bg)',
-                                borderColor: 'var(--smle-red)',
-                                color: 'var(--smle-red)',
+                                backgroundColor: 'var(--eq-danger-bg)',
+                                borderColor: 'var(--eq-danger)',
+                                color: 'var(--eq-danger)',
                                 fontWeight: 700,
                               }
                             : {
                                 height: 36,
                                 fontSize: '0.75rem',
-                                borderColor: 'var(--smle-red-border)',
-                                color: 'var(--smle-red)',
+                                borderColor: 'var(--eq-danger-bd)',
+                                color: 'var(--eq-danger)',
                               }
                         }
                       >
@@ -650,12 +613,12 @@ function SmleLectureDrawerInner({
           </div>
 
           {/* Sticky Footer */}
-          <div className="smle-drawer-foot">
+          <div className="eq-smle-drawer-actions">
             <button
               type="submit"
               disabled={saving}
               data-testid="smle-save-lecture-btn"
-              className="smle-btn-primary"
+              className="eq-smle-primary"
             >
               {saving
                 ? 'جاري الحفظ...'
@@ -671,13 +634,12 @@ function SmleLectureDrawerInner({
               type="button"
               onClick={onClose}
               disabled={saving}
-              className="smle-btn-sec"
+              className="eq-smle-chip"
             >
               إلغاء
             </button>
           </div>
-        </form>
-      </aside>
-    </div>
+      </form>
+    </DrawerShell>
   );
 }

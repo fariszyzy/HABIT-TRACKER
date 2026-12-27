@@ -104,7 +104,7 @@ export function AnkiAddNoteModal({
         aria-modal="true"
         aria-labelledby="anki-add-note-title"
         data-testid="anki-add-note-modal"
-        className="anki-modal-surface flex w-full max-w-2xl flex-col overflow-hidden rounded-3xl outline-none"
+        className="eq-anki-overlay anki-modal-surface flex w-full max-w-2xl flex-col overflow-hidden rounded-3xl outline-none"
       >
         <header className="anki-modal-header flex shrink-0 items-center justify-between gap-3 border-b border-[var(--anki-border)] px-4 sm:px-5 py-3.5">
           <h2 id="anki-add-note-title" className="font-display text-base sm:text-lg font-bold text-[var(--anki-text)]">

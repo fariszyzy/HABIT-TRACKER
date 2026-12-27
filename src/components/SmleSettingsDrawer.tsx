@@ -1,9 +1,9 @@
 import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
-import { Calendar, Check, Download, FileJson, SlidersHorizontal, Upload, X } from 'lucide-react';
+import { Calendar, Check, Download, FileJson, SlidersHorizontal, Upload } from 'lucide-react';
 import { SmleSettings, SMLE_CONSTRAINTS } from '../types/smle';
 import { addDays, diffDays, formatArabicShortDate } from '../utils/habitEngine';
 import { formatDaysCount } from '../utils/arabicGrammar';
-import { acquireBodyScrollLock } from '../utils/scrollLock';
+import { DrawerShell } from './ui/DrawerShell';
 import { DatePickerField } from './DatePickerField';
 
 export interface SmleSettingsBaseProps {
@@ -66,7 +66,7 @@ function formatInlineCountdown(todayKey: string, examDate: string): string {
 
 export function SmleSettingsDrawer(props: SmleSettingsDrawerProps) {
   if (!props.open) return null;
-  return <SmleSettingsDrawerInner {...props} />;
+  return <SmleSettingsContent {...props} variant="drawer" />;
 }
 
 export function SmleSettingsContent({
@@ -88,6 +88,7 @@ export function SmleSettingsContent({
   const [maxInterval, setMaxInterval] = useState(settings.maxInterval);
   const [saving, setSaving] = useState(false);
   const [linkingHabit, setLinkingHabit] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
@@ -114,6 +115,7 @@ export function SmleSettingsContent({
     setRetentionPct(clampRetentionSliderPct(settings.desiredRetention));
     setMaxInterval(settings.maxInterval);
     setSaveNotice(null);
+    setSaveError(null);
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -121,6 +123,7 @@ export function SmleSettingsContent({
     if (saving) return;
     setSaving(true);
     setSaveNotice(null);
+    setSaveError(null);
     try {
       await onSaveSettings({
         dailyLectureGoal: Math.max(
@@ -136,6 +139,8 @@ export function SmleSettingsContent({
       } else {
         setSaveNotice('تم حفظ إعدادات SMLE و FSRS بنجاح.');
       }
+    } catch {
+      setSaveError('تعذّر حفظ إعدادات المحاضرات. حاول مجدداً.');
     } finally {
       setSaving(false);
     }
@@ -178,6 +183,8 @@ export function SmleSettingsContent({
     try {
       await onEnsureLinkedHabit();
       setBackupNotice('تم تفعيل عادة SMLE Spaced Retrieval في متتبع العادات.');
+    } catch {
+      setBackupError('تعذّر تفعيل عادة الاسترجاع.');
     } finally {
       setLinkingHabit(false);
     }
@@ -186,6 +193,7 @@ export function SmleSettingsContent({
   if (variant === 'inline') {
     return (
       <form onSubmit={handleSubmit} className="space-y-4 min-w-0" data-testid="smle-settings-inline">
+        {saveError && <p role="alert" className="eq-smle-alert">{saveError}</p>}
         {saveNotice && (
           <div role="status" className="us-banner us-banner-ok" data-testid="smle-save-notice">
             <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -218,18 +226,18 @@ export function SmleSettingsContent({
                 </span>
               </div>
               <div className="anki-s-row-control">
-                <div className="smle-pill-choices">
+                <div className="eq-smle-pill-choices">
                   <button
                     type="button"
                     onClick={() => { setExamDate(oneYearDate); setSaveNotice(null); }}
-                    className={`smle-p-choice${examDate === oneYearDate ? ' active' : ''}`}
+                    className={`eq-smle-choice${examDate === oneYearDate ? ' active' : ''}`}
                   >
                     بعد سنة
                   </button>
                   <button
                     type="button"
                     onClick={() => { setExamDate(twoYearDate); setSaveNotice(null); }}
-                    className={`smle-p-choice${examDate === twoYearDate ? ' active' : ''}`}
+                    className={`eq-smle-choice${examDate === twoYearDate ? ' active' : ''}`}
                   >
                     بعد سنتين
                   </button>
@@ -252,7 +260,7 @@ export function SmleSettingsContent({
                 </span>
               </div>
               <div className="anki-s-row-control">
-                <div className="smle-stepper">
+                <div className="eq-smle-stepper">
                   <button
                     type="button"
                     data-testid="smle-goal-inc"
@@ -260,9 +268,10 @@ export function SmleSettingsContent({
                     onClick={() => {
                       setDailyGoal((g) => Math.min(SMLE_CONSTRAINTS.maxDailyGoal, g + 1));
                       setSaveNotice(null);
+    setSaveError(null);
                     }}
                     aria-label="زيادة الهدف اليومي"
-                    className="smle-step-btn"
+                    className="eq-smle-step"
                   >
                     +
                   </button>
@@ -280,9 +289,10 @@ export function SmleSettingsContent({
                     onClick={() => {
                       setDailyGoal((g) => Math.max(SMLE_CONSTRAINTS.minDailyGoal, g - 1));
                       setSaveNotice(null);
+    setSaveError(null);
                     }}
                     aria-label="تقليل الهدف اليومي"
-                    className="smle-step-btn"
+                    className="eq-smle-step"
                   >
                     −
                   </button>
@@ -341,7 +351,7 @@ export function SmleSettingsContent({
                 <span className="anki-s-row-hint">كلما ارتفعت النسبة زادت وتيرة المراجعة وتثبيت المعلومة.</span>
               </div>
               <div
-                className="smle-slider-wrap w-full sm:w-[240px] shrink-0"
+                className="eq-smle-slider w-full sm:w-[240px] shrink-0"
                 dir="ltr"
                 data-testid="smle-retention-slider-wrap"
                 style={{ marginTop: 0 }}
@@ -358,20 +368,21 @@ export function SmleSettingsContent({
                     onChange={(e) => {
                       setRetentionPct(Number(e.target.value));
                       setSaveNotice(null);
+    setSaveError(null);
                     }}
                     className="flex-1 min-w-0"
                   />
                   <strong
                     data-testid="smle-retention-value"
                     className="tabular-nums text-sm shrink-0"
-                    style={{ color: 'var(--smle-green)', minWidth: 38, textAlign: 'right' }}
+                    style={{ color: 'var(--eq-success)', minWidth: 38, textAlign: 'right' }}
                   >
                     {retentionPct}%
                   </strong>
                 </div>
-                <div className="smle-slider-scale">
+                <div className="eq-smle-scale">
                   <span>80% (أخف)</span>
-                  <span style={{ color: 'var(--smle-green)', fontWeight: 700 }}>
+                  <span style={{ color: 'var(--eq-success)', fontWeight: 700 }}>
                     85% (موصى به)
                   </span>
                   <span>92% (مكثف)</span>
@@ -396,7 +407,7 @@ export function SmleSettingsContent({
               </div>
             </div>
 
-            <div className="smle-pill-choices pt-1 pb-2">
+            <div className="eq-smle-pill-choices pt-1 pb-2">
               {MAX_INTERVAL_PRESETS.map((preset) => (
                 <button
                   key={preset.days}
@@ -406,8 +417,9 @@ export function SmleSettingsContent({
                   onClick={() => {
                     setMaxInterval(preset.days);
                     setSaveNotice(null);
+    setSaveError(null);
                   }}
-                  className={`smle-p-choice${maxInterval === preset.days ? ' active' : ''}`}
+                  className={`eq-smle-choice${maxInterval === preset.days ? ' active' : ''}`}
                 >
                   {preset.label}
                 </button>
@@ -493,12 +505,12 @@ export function SmleSettingsContent({
           </div>
 
           {backupNotice && (
-            <p role="status" className="smle-d-success" data-testid="smle-backup-notice">
+            <p role="status" className="eq-smle-success" data-testid="smle-backup-notice">
               {backupNotice}
             </p>
           )}
           {backupError && (
-            <p role="alert" className="smle-d-alert" data-testid="smle-backup-error">
+            <p role="alert" className="eq-smle-alert" data-testid="smle-backup-error">
               {backupError}
             </p>
           )}
@@ -508,19 +520,22 @@ export function SmleSettingsContent({
   }
 
   return (
-    <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0">
-      <div className="smle-drawer-body">
+    <DrawerShell open title="إعدادات FSRS والاختبار" dir="rtl" edge="left" className="eq-smle-drawer"
+      testId="smle-settings-drawer" onDismiss={() => { if (!saving) onClose?.(); }}>
+      <form onSubmit={handleSubmit} className="eq-smle-drawer-form">
+        <div className="eq-smle-form-fields">
+          {saveError && <p role="alert" className="eq-smle-alert">{saveError}</p>}
         {/* 1. Daily Lecture Goal */}
-        <div className="smle-d-card flex items-center justify-between gap-3">
+        <div className="eq-smle-field-card flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <div className="smle-d-label" style={{ marginBottom: 2 }}>
+            <div className="eq-smle-field-label" style={{ marginBottom: 2 }}>
               الهدف اليومي للمحاضرات
             </div>
-            <p className="smle-d-hint" style={{ marginBottom: 0 }}>
+            <p className="eq-smle-field-hint" style={{ marginBottom: 0 }}>
               عند بلوغه تُسجّل عادة SMLE كمنجزة تلقائياً.
             </p>
           </div>
-          <div className="smle-stepper">
+          <div className="eq-smle-stepper">
             <button
               type="button"
               data-testid="smle-goal-inc"
@@ -529,7 +544,7 @@ export function SmleSettingsContent({
                 setDailyGoal((g) => Math.min(SMLE_CONSTRAINTS.maxDailyGoal, g + 1))
               }
               aria-label="زيادة الهدف اليومي"
-              className="smle-step-btn"
+              className="eq-smle-step"
             >
               +
             </button>
@@ -548,7 +563,7 @@ export function SmleSettingsContent({
                 setDailyGoal((g) => Math.max(SMLE_CONSTRAINTS.minDailyGoal, g - 1))
               }
               aria-label="تقليل الهدف اليومي"
-              className="smle-step-btn"
+              className="eq-smle-step"
             >
               −
             </button>
@@ -556,22 +571,22 @@ export function SmleSettingsContent({
         </div>
 
         {/* 2. SMLE Target Exam Date */}
-        <div className="smle-d-card">
-          <div className="smle-d-label">
+        <div className="eq-smle-field-card">
+          <div className="eq-smle-field-label">
             <label htmlFor="smle-exam-date">تاريخ اختبار SMLE المستهدف</label>
           </div>
-          <div className="smle-pill-choices" style={{ margin: '10px 0' }}>
+          <div className="eq-smle-pill-choices" style={{ margin: '10px 0' }}>
             <button
               type="button"
               onClick={() => setExamDate(oneYearDate)}
-              className={`smle-p-choice${examDate === oneYearDate ? ' active' : ''}`}
+              className={`eq-smle-choice${examDate === oneYearDate ? ' active' : ''}`}
             >
               بعد سنة
             </button>
             <button
               type="button"
               onClick={() => setExamDate(twoYearDate)}
-              className={`smle-p-choice${examDate === twoYearDate ? ' active' : ''}`}
+              className={`eq-smle-choice${examDate === twoYearDate ? ' active' : ''}`}
             >
               بعد سنتين
             </button>
@@ -586,21 +601,21 @@ export function SmleSettingsContent({
         </div>
 
         {/* 3. Desired Retention (Explicit LTR Slider Wrapper) */}
-        <div className="smle-d-card">
-          <div className="smle-d-label">
+        <div className="eq-smle-field-card">
+          <div className="eq-smle-field-label">
             <label htmlFor="smle-retention-range">
               نسبة الاحتفاظ المستهدفة (Desired Retention)
             </label>
             <strong
               data-testid="smle-retention-value"
               className="tabular-nums"
-              style={{ color: 'var(--smle-green)' }}
+              style={{ color: 'var(--eq-success)' }}
             >
               {retentionPct}%
             </strong>
           </div>
           <div
-            className="smle-slider-wrap"
+            className="eq-smle-slider"
             dir="ltr"
             data-testid="smle-retention-slider-wrap"
           >
@@ -614,9 +629,9 @@ export function SmleSettingsContent({
               value={retentionPct}
               onChange={(e) => setRetentionPct(Number(e.target.value))}
             />
-            <div className="smle-slider-scale">
+            <div className="eq-smle-scale">
               <span>80% (أخف)</span>
-              <span style={{ color: 'var(--smle-green)', fontWeight: 700 }}>
+              <span style={{ color: 'var(--eq-success)', fontWeight: 700 }}>
                 85% (موصى به)
               </span>
               <span>92% (مكثف)</span>
@@ -625,14 +640,14 @@ export function SmleSettingsContent({
         </div>
 
         {/* 4. Maximum Interval */}
-        <div className="smle-d-card">
-          <div className="smle-d-label">
+        <div className="eq-smle-field-card">
+          <div className="eq-smle-field-label">
             <span>أقصى فاصل بين مراجعتين (Maximum Interval)</span>
             <strong data-testid="smle-max-interval-value" className="tabular-nums">
               {formatMaxIntervalLabel(maxInterval)}
             </strong>
           </div>
-          <div className="smle-pill-choices" style={{ margin: '10px 0' }}>
+          <div className="eq-smle-pill-choices" style={{ margin: '10px 0' }}>
             {MAX_INTERVAL_PRESETS.map((preset) => (
               <button
                 key={preset.days}
@@ -640,25 +655,25 @@ export function SmleSettingsContent({
                 aria-pressed={maxInterval === preset.days}
                 data-testid={`smle-max-interval-${preset.days}`}
                 onClick={() => setMaxInterval(preset.days)}
-                className={`smle-p-choice${maxInterval === preset.days ? ' active' : ''}`}
+                className={`eq-smle-choice${maxInterval === preset.days ? ' active' : ''}`}
               >
                 {preset.label}
               </button>
             ))}
           </div>
-          <p className="smle-d-hint" style={{ marginBottom: 0 }}>
+          <p className="eq-smle-field-hint" style={{ marginBottom: 0 }}>
             القيمة الافتراضية 180 يوماً تضمن مرورك على كل محاضرة مرتين على الأقل سنوياً.
           </p>
         </div>
 
         {/* 5. Linked Habit Status */}
-        <div className="smle-d-card">
-          <div className="smle-d-label">
+        <div className="eq-smle-field-card">
+          <div className="eq-smle-field-label">
             <span>الربط مع متتبع العادات</span>
             {hasLinkedHabit && (
               <span
                 className="inline-flex items-center gap-1 text-xs font-bold"
-                style={{ color: 'var(--smle-green)' }}
+                style={{ color: 'var(--eq-success)' }}
               >
                 <Check className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>مرتبط</span>
@@ -666,11 +681,11 @@ export function SmleSettingsContent({
             )}
           </div>
           <p
-            className="smle-d-hint"
+            className="eq-smle-field-hint"
             style={{ marginBottom: hasLinkedHabit ? 0 : 12 }}
           >
             عند استرجاع {formatArabicLecturesGoal(dailyGoal)} اليوم تُعلّم عادة{' '}
-            <strong style={{ color: 'var(--smle-text)' }}>SMLE Spaced Retrieval</strong>{' '}
+            <strong style={{ color: 'var(--eq-ink)' }}>SMLE Spaced Retrieval</strong>{' '}
             تلقائياً.
           </p>
           {!hasLinkedHabit && (
@@ -678,7 +693,7 @@ export function SmleSettingsContent({
               type="button"
               disabled={linkingHabit}
               onClick={() => void handleActivateHabit()}
-              className="smle-btn-primary"
+              className="eq-smle-primary"
               style={{ height: 36, fontSize: '0.78125rem' }}
             >
               {linkingHabit ? 'جاري التفعيل...' : 'إضافة عادة SMLE إلى العادات الآن'}
@@ -687,8 +702,8 @@ export function SmleSettingsContent({
         </div>
 
         {/* 6. JSON Backup Export / Import */}
-        <div className="smle-d-card">
-          <div className="smle-d-label" style={{ marginBottom: 10 }}>
+        <div className="eq-smle-field-card">
+          <div className="eq-smle-field-label" style={{ marginBottom: 10 }}>
             <span>نسخ احتياطي لبيانات SMLE (JSON)</span>
           </div>
           <div className="grid grid-cols-2 gap-2">
@@ -696,7 +711,7 @@ export function SmleSettingsContent({
               type="button"
               data-testid="smle-export-json-btn"
               onClick={handleExport}
-              className="smle-btn-sec"
+              className="eq-smle-chip"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
               <span>تصدير JSON</span>
@@ -705,7 +720,7 @@ export function SmleSettingsContent({
               type="button"
               data-testid="smle-import-json-btn"
               onClick={() => fileInputRef.current?.click()}
-              className="smle-btn-sec"
+              className="eq-smle-chip"
             >
               <Upload className="w-3.5 h-3.5" aria-hidden="true" />
               <span>استيراد JSON</span>
@@ -719,12 +734,12 @@ export function SmleSettingsContent({
             />
           </div>
           {backupNotice && (
-            <p role="status" className="smle-d-success mt-2.5">
+            <p role="status" className="eq-smle-success mt-2.5">
               {backupNotice}
             </p>
           )}
           {backupError && (
-            <p role="alert" className="smle-d-alert mt-2.5">
+            <p role="alert" className="eq-smle-alert mt-2.5">
               {backupError}
             </p>
           )}
@@ -732,12 +747,12 @@ export function SmleSettingsContent({
       </div>
 
       {/* Sticky Footer */}
-      <div className="smle-drawer-foot">
+      <div className="eq-smle-drawer-actions">
         <button
           type="submit"
           disabled={saving}
           data-testid="smle-save-settings-btn"
-          className="smle-btn-primary"
+          className="eq-smle-primary"
         >
           {saving ? 'جاري الحفظ...' : 'حفظ الإعدادات'}
         </button>
@@ -746,54 +761,12 @@ export function SmleSettingsContent({
           onClick={onClose}
           disabled={saving}
           data-testid="smle-cancel-settings-btn"
-          className="smle-btn-sec"
+          className="eq-smle-chip"
         >
           إلغاء
         </button>
       </div>
-    </form>
-  );
-}
-
-function SmleSettingsDrawerInner(props: SmleSettingsDrawerProps) {
-  useEffect(() => acquireBodyScrollLock(), []);
-
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') props.onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [props]);
-
-  return (
-    <div
-      className="smle-drawer-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="smle-settings-title"
-      data-testid="smle-settings-drawer"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) props.onClose();
-      }}
-    >
-      <aside className="smle-drawer">
-        {/* Header */}
-        <div className="smle-drawer-head">
-          <h2 id="smle-settings-title">إعدادات FSRS والاختبار</h2>
-          <button
-            type="button"
-            onClick={props.onClose}
-            aria-label="إغلاق الإعدادات"
-            className="smle-btn-sec"
-            style={{ height: 32, padding: '0 10px' }}
-          >
-            <X className="w-4 h-4" aria-hidden="true" />
-          </button>
-        </div>
-
-        <SmleSettingsContent {...props} variant="drawer" />
-      </aside>
-    </div>
+      </form>
+    </DrawerShell>
   );
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   FsrsRating,
@@ -27,13 +27,17 @@ import {
   sanitizeFsrsState,
   sanitizeLectureFormInput,
   sanitizeReviewHistory,
+  sanitizeSmleNotes,
   sanitizeSmleSettings,
   saveCloudSmleSettings,
   subscribeSmleLectures,
   subscribeSmleSettings,
   updateCloudSmleLecture,
+  updateCloudSmleLectureNotes,
+  type SmleNotesSaveOutcome,
 } from '../lib/smleFirestoreStore';
 import { createDeterministicSmleSeed } from '../utils/smleSeedData';
+import { auth } from '../lib/firebase';
 import { ensureUserProfile } from '../lib/firestoreStore';
 import {
   analyzeBulkLectureLines,
@@ -124,14 +128,19 @@ function loadLocalSmle(todayKey: string): LocalSmleState {
 
 export function useSmleStore(user: User | null, authReady: boolean, todayKey: string) {
   const [localState, setLocalState] = useState<LocalSmleState>(() => loadLocalSmle(todayKey));
-  const [cloudLectures, setCloudLectures] = useState<LectureTopic[]>([]);
-  const [cloudSettings, setCloudSettings] = useState<SmleSettings | null>(null);
-  const [cloudLoaded, setCloudLoaded] = useState(false);
+  const [cloudSnapshot, setCloudSnapshot] = useState<{
+    uid: string; lectures: LectureTopic[]; ready: boolean;
+  } | null>(null);
+  const [cloudConfig, setCloudConfig] = useState<{ uid: string; settings: SmleSettings } | null>(null);
   const [smleError, setSmleError] = useState<string | null>(null);
   const settingsExistsRef = useRef(false);
   const autoMigratedUidRef = useRef<string | null>(null);
   const localStateRef = useRef(localState);
-  localStateRef.current = localState;
+  const changeLocalState = useCallback((change: (previous: LocalSmleState) => LocalSmleState) => {
+    const next = change(localStateRef.current);
+    localStateRef.current = next;
+    setLocalState(next);
+  }, []);
 
   // Persist local SMLE data safely
   useEffect(() => {
@@ -143,19 +152,16 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
     }
   }, [localState]);
 
-  // Reset cloud state on sign-out
-  const uid = user?.uid;
-  useEffect(() => {
-    if (!uid) {
-      setCloudLoaded(false);
-      setCloudLectures([]);
-      setCloudSettings(null);
-      settingsExistsRef.current = false;
-      autoMigratedUidRef.current = null;
-    }
-  }, [uid]);
+  const uid = user?.uid ?? null;
 
   // Subscribe to Firestore SMLE collections when signed in
+  useLayoutEffect(() => {
+    setCloudSnapshot(null);
+    setCloudConfig(null);
+    settingsExistsRef.current = false;
+    if (!uid) autoMigratedUidRef.current = null;
+  }, [authReady, uid]);
+
   useEffect(() => {
     if (!authReady || !uid) return;
     let active = true;
@@ -189,11 +195,12 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
         unsubLectures = subscribeSmleLectures(
           uid,
           todayKey,
-          (items) => {
-            setCloudLectures(items);
-            setCloudLoaded(true);
+          (items, fromCache) => {
+            if (active) setCloudSnapshot({ uid, lectures: items, ready: !fromCache });
           },
           (err) => {
+            if (!active) return;
+            setCloudSnapshot(previous => previous?.uid === uid ? { ...previous, ready: false } : previous);
             setSmleError(
               err instanceof Error ? err.message : 'تعذّر تحميل محاضرات SMLE من السحابة.'
             );
@@ -204,12 +211,12 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
           uid,
           todayKey,
           (settings, exists) => {
+            if (!active) return;
             settingsExistsRef.current = exists;
-            if (settings) {
-              setCloudSettings(settings);
-            }
+            setCloudConfig(settings ? { uid, settings } : null);
           },
           (err) => {
+            if (!active) return;
             setSmleError(
               err instanceof Error ? err.message : 'تعذّر تحميل إعدادات SMLE من السحابة.'
             );
@@ -229,12 +236,43 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
     };
   }, [authReady, uid, user?.displayName, todayKey]);
 
-  const useCloudView = Boolean(user && cloudLoaded);
-  const lectures = useCloudView ? cloudLectures : localState.lectures;
+  const currentSnapshot = authReady && uid && cloudSnapshot?.uid === uid ? cloudSnapshot : null;
+  const cloudNotesReady = currentSnapshot?.ready === true;
+  const lectures = currentSnapshot?.lectures ?? localState.lectures;
+  const cloudSettings = currentSnapshot && cloudConfig?.uid === uid ? cloudConfig.settings : null;
   const settings = useMemo<SmleSettings>(
-    () => (useCloudView && cloudSettings ? cloudSettings : localState.settings),
-    [useCloudView, cloudSettings, localState.settings]
+    () => cloudSettings ?? localState.settings,
+    [cloudSettings, localState.settings]
   );
+
+  const noteAccess = useRef({ authReady, uid, currentSnapshot });
+  useLayoutEffect(() => {
+    noteAccess.current = { authReady, uid, currentSnapshot };
+  }, [authReady, uid, currentSnapshot]);
+
+  const updateLectureNotes = useCallback(async (
+    draftUid: string | null, lectureId: string, notes: string,
+  ): Promise<SmleNotesSaveOutcome> => {
+    const access = noteAccess.current;
+    if (!access.authReady || access.uid !== draftUid || (auth.currentUser?.uid ?? null) !== draftUid ||
+      (draftUid && !access.currentSnapshot?.ready)) {
+      return { ok: false, error: 'انتظر اكتمال تحميل المحاضرات.' };
+    }
+    const current = access.currentSnapshot?.lectures ?? localStateRef.current.lectures;
+    if (!current.some(lecture => lecture.id === lectureId)) {
+      return { ok: false, error: 'هذه المحاضرة غير موجودة.' };
+    }
+    if (draftUid) return updateCloudSmleLectureNotes(draftUid, lectureId, notes);
+    const highYieldNotes = sanitizeSmleNotes(notes);
+    const nextLectures = current.map(lecture => lecture.id === lectureId ? { ...lecture, highYieldNotes } : lecture);
+    try {
+      localStorage.setItem(LOCAL_SMLE_LECTURES_KEY, JSON.stringify(nextLectures));
+      changeLocalState(previous => ({ ...previous, lectures: nextLectures }));
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'تعذّر حفظ ملاحظات المحاضرة على هذا الجهاز.' };
+    }
+  }, [changeLocalState]);
 
   const retrievedToday = useMemo(
     () => countRetrievedToday(lectures, todayKey),
@@ -260,14 +298,14 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
       if (user) {
         await createCloudSmleLecture(user.uid, newLecture);
       } else {
-        setLocalState((prev) => ({
+        changeLocalState((prev) => ({
           ...prev,
           lectures: [...prev.lectures, newLecture],
         }));
       }
       return newLecture;
     },
-    [todayKey, user]
+    [changeLocalState, todayKey, user]
   );
 
   const bulkAddLectures = useCallback(
@@ -293,14 +331,14 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
       if (user) {
         await bulkCreateCloudSmleLectures(user.uid, created);
       } else {
-        setLocalState((prev) => ({
+        changeLocalState((prev) => ({
           ...prev,
           lectures: [...prev.lectures, ...created],
         }));
       }
       return created.length;
     },
-    [lectures, todayKey, user]
+    [changeLocalState, lectures, todayKey, user]
   );
 
   const updateLecture = useCallback(
@@ -313,13 +351,13 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
       if (user) {
         await updateCloudSmleLecture(user.uid, lectureId, clean);
       } else {
-        setLocalState((prev) => ({
+        changeLocalState((prev) => ({
           ...prev,
           lectures: prev.lectures.map((l) => (l.id === lectureId ? { ...l, ...clean } : l)),
         }));
       }
     },
-    [user]
+    [changeLocalState, user]
   );
 
   const deleteLecture = useCallback(
@@ -327,13 +365,13 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
       if (user) {
         await deleteCloudSmleLecture(user.uid, lectureId);
       } else {
-        setLocalState((prev) => ({
+        changeLocalState((prev) => ({
           ...prev,
           lectures: prev.lectures.filter((l) => l.id !== lectureId),
         }));
       }
     },
-    [user]
+    [changeLocalState, user]
   );
 
   const resetLectureSchedule = useCallback(
@@ -342,7 +380,7 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
       if (user) {
         await resetCloudSmleLecture(user.uid, lectureId, freshFsrs, todayKey);
       } else {
-        setLocalState((prev) => ({
+        changeLocalState((prev) => ({
           ...prev,
           lectures: prev.lectures.map((l) =>
             l.id === lectureId ? { ...l, fsrs: freshFsrs } : l
@@ -350,7 +388,7 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
         }));
       }
     },
-    [todayKey, user]
+    [changeLocalState, todayKey, user]
   );
 
   const submitReview = useCallback(
@@ -403,9 +441,10 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
       if (user) {
         await recordCloudSmleReview(user.uid, target.id, outcome.nextState, nextHistory, todayKey);
       } else {
-        setLocalState((prev) => ({
+        changeLocalState((prev) => ({
           ...prev,
-          lectures: prev.lectures.map((l) => (l.id === target.id ? updatedLecture : l)),
+          lectures: prev.lectures.map((l) => l.id === target.id
+            ? { ...l, fsrs: outcome.nextState, reviewHistory: nextHistory } : l),
         }));
       }
 
@@ -415,7 +454,7 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
         reachedGoal,
       };
     },
-    [lectures, settings.desiredRetention, settings.maxInterval, settings.dailyLectureGoal, todayKey, user]
+    [changeLocalState, lectures, settings.desiredRetention, settings.maxInterval, settings.dailyLectureGoal, todayKey, user]
   );
 
   const updateSettings = useCallback(
@@ -429,16 +468,16 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
           settingsExistsRef.current
         );
         if (saved) settingsExistsRef.current = true;
-        setCloudSettings(merged);
+        setCloudConfig({ uid: user.uid, settings: merged });
       } else {
-        setLocalState((prev) => ({
+        changeLocalState((prev) => ({
           ...prev,
           settings: merged,
         }));
       }
       return merged;
     },
-    [settings, todayKey, user]
+    [changeLocalState, settings, todayKey, user]
   );
 
   const exportSmleBackupJson = useCallback((): string => {
@@ -498,7 +537,7 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
         : settings;
 
       if (user) {
-        const existingIds = new Set(cloudLectures.map((l) => l.id));
+        const existingIds = new Set(currentSnapshot?.lectures.map((l) => l.id));
         const added = await mergeLocalSmleToCloud(
           user.uid,
           user.displayName || 'مستخدم إيقاع',
@@ -509,14 +548,14 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
         );
         return `تم استيراد ${added} محاضرة جديدة وتحديث الإعدادات في حسابك السحابي.`;
       } else {
-        setLocalState({
+        changeLocalState(() => ({
           lectures: cleanedLectures,
           settings: cleanedSettings,
-        });
+        }));
         return `تم استيراد ${cleanedLectures.length} محاضرة وإعدادات SMLE بنجاح.`;
       }
     },
-    [cloudLectures, settings, todayKey, user]
+    [changeLocalState, currentSnapshot, settings, todayKey, user]
   );
 
   return {
@@ -528,6 +567,8 @@ export function useSmleStore(user: User | null, authReady: boolean, todayKey: st
     addLecture,
     bulkAddLectures,
     updateLecture,
+    updateLectureNotes,
+    cloudNotesReady,
     deleteLecture,
     resetLectureSchedule,
     submitReview,

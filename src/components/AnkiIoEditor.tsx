@@ -22,9 +22,9 @@ const HANDLES: { id: Handle; x: (m: IoMask) => number; y: (m: IoMask) => number;
   { id: 'w', x: m => m.left, y: m => m.top + m.height / 2, cursor: 'ew-resize' },
 ];
 
-const btn = 'inline-flex min-h-9 items-center justify-center gap-1 rounded-lg border border-[#1C1917]/15 bg-white px-2.5 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-default';
-const btnActive = btn + ' !bg-[#292524] !text-white !border-[#292524]';
-const fieldInput = 'block w-full min-w-0 rounded-xl border border-[#1C1917]/15 bg-[#FAF8F4] px-3 py-2 text-sm';
+const btn = 'inline-flex min-h-9 items-center justify-center gap-1 rounded-lg border border-[var(--eq-border)] bg-[var(--eq-surface)] px-2.5 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-default';
+const btnActive = btn + ' !bg-[var(--eq-anki-cta)] !text-[var(--eq-anki-cta-text)] !border-[var(--eq-border)]';
+const fieldInput = 'block w-full min-w-0 rounded-xl border border-[var(--eq-border)] bg-[var(--eq-surface-warm)] px-3 py-2 text-sm';
 
 const isEditableTarget = (target: EventTarget | null) => {
   if (!(target instanceof Element)) return false;
@@ -246,6 +246,14 @@ export function AnkiIoEditor({
   useEffect(() => {
     if (!isActive) return;
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.key === 'Escape' && mode === 'edit' && onCancel && !saving &&
+        !event.ctrlKey && !event.metaKey && !event.altKey &&
+        !document.querySelector('dialog[open], [role="dialog"]')) {
+        event.preventDefault();
+        onCancel();
+        return;
+      }
       if (isEditableTarget(event.target)) return;
       const key = event.key.toLowerCase();
       if ((event.ctrlKey || event.metaKey) && key === 'z') {
@@ -543,7 +551,7 @@ export function AnkiIoEditor({
   };
 
   return (
-    <div className="space-y-3" data-testid="anki-io-editor">
+    <div className="eq-anki-editor space-y-3" data-testid="anki-io-editor">
       {mode === 'create' && (
         <div className="grid gap-3 sm:grid-cols-2">
           {decks && decks.length > 0 && (
@@ -570,7 +578,7 @@ export function AnkiIoEditor({
       {imgError && <p role="alert" className="text-sm text-red-700">{imgError}</p>}
 
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[#1C1917]/10 bg-[#FAF8F4] p-2">
+      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--eq-border)] bg-[var(--eq-surface-warm)] p-2">
         <button type="button" className={tool === 'select' ? btnActive : btn} data-testid="anki-io-tool-select"
           onClick={() => setTool('select')} title="تحديد (V)">
           <MousePointer2 className="w-3.5 h-3.5" aria-hidden="true" /> تحديد
@@ -588,7 +596,7 @@ export function AnkiIoEditor({
           <Hand className="w-3.5 h-3.5" aria-hidden="true" /> تحريك
         </button>
 
-        <span className="mx-1 h-5 w-px bg-[#1C1917]/15" aria-hidden="true" />
+        <span className="mx-1 h-5 w-px bg-[var(--eq-border)]" aria-hidden="true" />
 
         <button type="button" className={btn} data-testid="anki-io-undo" disabled={!undoStack.length} onClick={undo} title="تراجع (Ctrl+Z)">
           <Undo2 className="w-3.5 h-3.5" aria-hidden="true" /> تراجع
@@ -604,7 +612,7 @@ export function AnkiIoEditor({
           <Magnet className="w-3.5 h-3.5" aria-hidden="true" /> محاذاة
         </button>
 
-        <span className="mx-1 h-5 w-px bg-[#1C1917]/15" aria-hidden="true" />
+        <span className="mx-1 h-5 w-px bg-[var(--eq-border)]" aria-hidden="true" />
 
         <div className="flex items-center gap-1" dir="ltr">
           <button type="button" className={btn} aria-label="تصغير" disabled={zoom <= 1}
@@ -630,7 +638,7 @@ export function AnkiIoEditor({
       {/* Group picker & hide mode */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="مجموعات الأقنعة">
-          <span className="text-xs font-medium text-[#57534E]">المجموعة:</span>
+          <span className="text-xs font-medium text-[var(--eq-ink-secondary)]">المجموعة:</span>
           {ordinalsList.map(ord => (
             <button key={ord} type="button" data-testid={`anki-io-group-${ord}`}
               className={activeOrdinal === ord ? btnActive : btn}
@@ -652,7 +660,7 @@ export function AnkiIoEditor({
       <div
         ref={viewportRef}
         dir="ltr"
-        className="relative overflow-hidden rounded-xl border border-[#1C1917]/15 bg-black/5 touch-none select-none"
+        className="relative overflow-hidden rounded-xl border border-[var(--eq-border)] bg-[var(--eq-surface-warm)] touch-none select-none"
         style={{ minHeight: 220, cursor: tool === 'pan' ? 'grab' : tool === 'select' ? 'default' : 'crosshair' }}
         data-testid="anki-io-editor-viewport"
         onPointerDown={onViewportPointerDown}
@@ -731,7 +739,7 @@ export function AnkiIoEditor({
             </div>
           </div>
         ) : (
-          <div className="flex min-h-[220px] items-center justify-center p-6 text-center text-sm text-[#57534E]">
+          <div className="flex min-h-[220px] items-center justify-center p-6 text-center text-sm text-[var(--eq-ink-secondary)]">
             اختر صورة أو الصقها هنا لبدء رسم الأقنعة
           </div>
         )}
@@ -754,7 +762,7 @@ export function AnkiIoEditor({
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs text-[#57534E]" data-testid="anki-io-summary">
+        <span className="text-xs text-[var(--eq-ink-secondary)]" data-testid="anki-io-summary">
           الأقنعة: {editableMasks.length} · البطاقات: {nativeIoOrdinals(editableMasks).length}
         </span>
         <div className="flex gap-2">

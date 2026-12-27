@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, Volume2, X } from 'lucide-react';
+import { Volume2 } from 'lucide-react';
 import type {
   AmbossConnectionStatus,
   AmbossDefinition,
@@ -39,6 +39,8 @@ import {
 import { mediaNames } from '../lib/ankiMedia';
 import { AnkiAmbossPopover, type AmbossAnchorRect } from './AnkiAmbossPopover';
 import { AnkiIoViewer } from './AnkiIoViewer';
+import { discoverAnkiResourceFields } from '../lib/ankiResourceFields';
+import { AnkiResourceTabs, type CardResourceItem } from './anki/AnkiResourceTabs';
 import { AnkiImageLightbox, type LightboxImage } from './AnkiImageLightbox';
 
 export interface AnkiAmbossFrameConfig {
@@ -87,12 +89,6 @@ function getOrderedAmbossFrameIds(map: Map<string, HTMLIFrameElement>): string[]
 const ImageLightboxContext = createContext<((image: LightboxImage) => void) | null>(null);
 
 type ReadMedia = (name: string) => Promise<Blob | undefined>;
-export interface CardResourceItem {
-  id: string;
-  name: string;
-  html: string;
-}
-
 const control = 'anki-card-btn inline-flex items-center justify-center px-3.5 py-2 text-start text-sm';
 const choiceControl = 'anki-card-btn flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-start text-sm';
 const resultStyle = (correct: boolean) => correct ? ' anki-choice-correct' : ' anki-choice-wrong';
@@ -589,7 +585,7 @@ function CardFrame({
   registerFrame?: (frameId: string, iframe: HTMLIFrameElement | null, phraseLookup?: Map<string, AmbossRecognizedPhrase>) => void;
 }) {
   const iframe = useRef<HTMLIFrameElement>(null);
-  const resolvedFallbackBg = sanitizeAnkiSurfaceBg(surfaceBg ?? (dark ? '#2b2c2b' : '#FAF8F4'), dark);
+  const resolvedFallbackBg = sanitizeAnkiSurfaceBg(surfaceBg ?? (dark ? '#252623' : '#FAF8F3'), dark);
   const syncSize = useRef<ResizeObserver>(undefined);
   const sizeFrameRef = useRef<(() => void) | undefined>(undefined);
   const prevIsActiveRef = useRef(isActive);
@@ -847,7 +843,7 @@ function CardFrame({
 
   const updateControls = useCallback(() => {
     const doc = iframe.current?.contentDocument;
-    if (!doc) return;
+    if (!doc?.body) return;
     doc.body.classList.toggle('ht-io-hide', hideMasks);
     let recoveredCloze = false;
     for (const node of doc.querySelectorAll('[data-ht-cloze]')) {
@@ -1155,12 +1151,13 @@ function imageOcclusion(card: RichAnkiCard, revealed: boolean) {
   count: stepwise ? targets : 0 };
 }
 
-const resourceIds: Record<string, string> = {
-  'Lecture Notes': 'notes', 'Missed Questions': 'missed', Pathoma: 'pathoma', 'Boards and Beyond': 'bnb',
-  'AI HELP': 'aihelp', 'First Aid': 'firstaid', Sketchy: 'sketchy', 'Sketchy 2': 'sketchy2',
-  'Sketchy Extra': 'sketchyextra', Picmonic: 'picmonic', Pixorize: 'pixorize', Physeo: 'physeo',
-  Bootcamp: 'bootcamp', OME: 'ome', 'Additional Resources': 'additional',
-};
+function resourceItems(card: RichAnkiCard, revealed: boolean): CardResourceItem[] {
+  if (!revealed) return [];
+  return discoverAnkiResourceFields(card).map(({ name, id, value, hasMedia }) => ({
+    name, id, hasMedia,
+    html: '<div class="ht-resource-panel-content" dir="auto">' + value + '</div>',
+  }));
+}
 
 export function applyProgressiveClozeToggle(
   prev: ReadonlySet<number>,
@@ -1286,18 +1283,6 @@ export function markupFor(card: RichAnkiCard, revealed: boolean) {
     } else if (revealed && splitExtra) {
       sideHtml = '<div class="extra" id="extra" dir="auto">' + splitExtra + '</div>';
     }
-    const resources: { name: string; id: string; html: string }[] = [];
-    if (revealed && card.mode === 'anking') {
-      for (const [name, id] of Object.entries(resourceIds)) {
-        if (fields[name]?.trim()) {
-          resources.push({
-            name,
-            id,
-            html: '<div class="ht-resource-panel-content" id="' + id + '" dir="auto">' + fields[name] + '</div>',
-          });
-        }
-      }
-    }
     return {
       html,
       sideHtml,
@@ -1305,7 +1290,7 @@ export function markupFor(card: RichAnkiCard, revealed: boolean) {
       sideTone: 'neutral' as const,
       count,
       frontCount,
-      resources,
+      resources: resourceItems(card, revealed),
     };
   }
   const sideExtras = revealed ? div(fields.Explanation, 'ai-explanation') + div(fields.Extra, 'ai-extra') : '';
@@ -1350,7 +1335,7 @@ export function markupFor(card: RichAnkiCard, revealed: boolean) {
     ...modeContent,
     count: 0,
     frontCount: 0,
-    resources: [] as { name: string; id: string; html: string }[],
+    resources: resourceItems(card, revealed),
   };
 }
 
@@ -1732,202 +1717,17 @@ function WordCardHeader({
   );
 }
 
-function AnkiResourceTabs({
-  resources, resetKey, css, dark, media, inSidePanel, isActive = true, surfaceBg, amboss, onAmbossSelect, onAmbossHoverLeave, onAmbossDismiss,
-  onAmbossOutsideClick, onAmbossEscape, onAmbossCycle, registerFrame,
-}: {
+function CardResourceTabs({ resources, resetKey, ...frameProps }: {
   resources: CardResourceItem[];
   resetKey: string;
-  css: string;
-  dark: boolean;
-  media: ReadMedia;
-  inSidePanel?: boolean;
-  isActive?: boolean;
-  surfaceBg?: string;
-  amboss?: AnkiAmbossFrameConfig;
-  onAmbossSelect?: (payload: AmbossSelectionPayload) => void;
-  onAmbossHoverLeave?: () => void;
-  onAmbossDismiss?: (doc?: Document | null) => void;
-  onAmbossOutsideClick?: () => void;
-  onAmbossEscape?: () => boolean;
-  onAmbossCycle?: (direction: 'next' | 'prev') => boolean;
-  registerFrame?: (frameId: string, iframe: HTMLIFrameElement | null, phraseLookup?: Map<string, AmbossRecognizedPhrase>) => void;
-}) {
-  const [activeResourceId, setActiveResourceId] = useState<string>();
-  const [openSeq, setOpenSeq] = useState(0);
-  const readingPanelRef = useRef<HTMLDivElement>(null);
-  const pendingScrollRef = useRef(false);
+} & Omit<React.ComponentProps<typeof CardFrame>,
+  'markup' | 'covered' | 'hideMasks' | 'requireImage' | 'onReady' | 'onMeasured' | 'frameId' | 'isQuestionSide'>) {
   const noopReady = useRef(() => {});
-
-  useEffect(() => {
-    setActiveResourceId(undefined);
-    pendingScrollRef.current = false;
-  }, [resetKey]);
-
-  const scrollReadingPanelIntoView = useCallback(() => {
-    if (!pendingScrollRef.current) return;
-    const panelEl = readingPanelRef.current;
-    if (!panelEl) return;
-    pendingScrollRef.current = false;
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        const el = readingPanelRef.current;
-        if (!el) return;
-        const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        const sideScroller = el.closest('[data-anki-side-scroll]');
-        if (sideScroller) {
-          el.scrollIntoView({
-            block: 'nearest',
-            behavior: prefersReduced ? 'auto' : 'smooth',
-          });
-          return;
-        }
-        const topHeader = document.querySelector('header.sticky');
-        const topOffset = (topHeader?.getBoundingClientRect().height ?? 64) + 12;
-        const dock = document.querySelector('[data-anki-review-dock]');
-        const dockClearance = dock ? dock.getBoundingClientRect().height + 18 : 84;
-        const viewportHeight = window.innerHeight;
-        const availableHeight = viewportHeight - topOffset - dockClearance;
-        const rect = el.getBoundingClientRect();
-        const panelTopDoc = rect.top + window.scrollY;
-        const panelHeight = rect.height;
-
-        let targetY: number | null = null;
-        if (panelHeight <= availableHeight) {
-          const visibleBottom = viewportHeight - dockClearance;
-          if (rect.top < topOffset) {
-            targetY = panelTopDoc - topOffset;
-          } else if (rect.bottom > visibleBottom) {
-            targetY = panelTopDoc + panelHeight - visibleBottom;
-          }
-        } else {
-          targetY = panelTopDoc - topOffset;
-        }
-
-        if (targetY !== null) {
-          window.scrollTo({
-            top: Math.max(0, Math.round(targetY)),
-            behavior: prefersReduced ? 'auto' : 'smooth',
-          });
-        }
-      });
-    });
-  }, []);
-
-  useEffect(() => {
-    if (!activeResourceId || !pendingScrollRef.current) return;
-    const timer = window.setTimeout(() => {
-      scrollReadingPanelIntoView();
-    }, 180);
-    return () => window.clearTimeout(timer);
-  }, [activeResourceId, openSeq, scrollReadingPanelIntoView]);
-
-  if (!resources.length) return null;
-  const activeResource = resources.find(item => item.id === activeResourceId);
-  const gridCols = resources.length === 1
-    ? 'grid-cols-1'
-    : inSidePanel
-      ? 'grid-cols-2'
-      : resources.length === 2
-        ? 'grid-cols-2'
-        : 'grid-cols-2 sm:grid-cols-3';
-
   return (
-    <div
-      className={inSidePanel ? 'space-y-2.5' : 'space-y-3 border-t border-[#1C1917]/8 pt-3'}
-      data-testid="anki-resource-tabs"
-    >
-      <div className={`grid ${gridCols} gap-2`} role="region" aria-label="مصادر وملاحظات البطاقة">
-        {resources.map((item, index) => {
-          const isOpen = activeResourceId === item.id;
-          const isLast = index === resources.length - 1;
-          const soloSpan = inSidePanel
-            ? resources.length > 2 && isLast && resources.length % 2 === 1
-              ? 'col-span-2'
-              : ''
-            : resources.length > 2 && isLast
-              ? `${resources.length % 2 === 1 ? 'col-span-2' : ''} ${resources.length % 3 === 1 ? 'sm:col-span-3' : 'sm:col-span-1'}`.trim()
-              : '';
-          return (
-            <button
-              key={item.id}
-              type="button"
-              dir="auto"
-              aria-expanded={isOpen}
-              aria-controls={`anki-resource-panel-${item.id}`}
-              data-testid={`anki-resource-tab-${item.id}`}
-              className={`anki-resource-tab flex w-full items-center justify-between gap-2 px-3 py-2 text-xs font-semibold cursor-pointer text-start ${soloSpan} ${
-                isOpen ? 'anki-resource-tab-active' : ''
-              }`}
-              onClick={() => {
-                if (isOpen) {
-                  setActiveResourceId(undefined);
-                  pendingScrollRef.current = false;
-                } else {
-                  pendingScrollRef.current = true;
-                  setActiveResourceId(item.id);
-                  setOpenSeq(seq => seq + 1);
-                }
-              }}
-            >
-              <span className="truncate">{item.name}</span>
-              <ChevronDown
-                className={`w-4 h-4 shrink-0 opacity-60 transition-transform duration-150 ${isOpen ? 'rotate-180 opacity-100 text-[#A68460]' : ''}`}
-                aria-hidden="true"
-              />
-            </button>
-          );
-        })}
-      </div>
-      {activeResource && (
-        <div
-          key={`${activeResource.id}-${openSeq}`}
-          ref={readingPanelRef}
-          id={`anki-resource-panel-${activeResource.id}`}
-          data-testid="anki-resource-reading-panel"
-          className="anki-resource-panel"
-        >
-          <div className="anki-resource-panel-header flex items-center justify-between gap-2 px-3.5 py-2">
-            <span className="text-xs sm:text-sm font-semibold truncate" dir="auto">{activeResource.name}</span>
-            <button
-              type="button"
-              aria-label="إغلاق الملاحظة"
-              data-testid="anki-resource-panel-close"
-              onClick={() => {
-                setActiveResourceId(undefined);
-                pendingScrollRef.current = false;
-              }}
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#78716C] hover:text-[#1C1917] hover:bg-[#1C1917]/6 transition-colors cursor-pointer"
-            >
-              <X className="w-4 h-4" aria-hidden="true" />
-            </button>
-          </div>
-          <CardFrame
-            markup={activeResource.html}
-            css={css}
-            dark={dark}
-            media={media}
-            covered={0}
-            hideMasks={false}
-            requireImage={false}
-            onReady={noopReady.current}
-            onMeasured={scrollReadingPanelIntoView}
-            frameId={`resource-${activeResource.id}`}
-            isQuestionSide={false}
-            isActive={isActive}
-            surfaceBg={surfaceBg ?? (dark ? '#262726' : '#FFFFFF')}
-            amboss={amboss}
-            onAmbossSelect={onAmbossSelect}
-            onAmbossHoverLeave={onAmbossHoverLeave}
-            onAmbossDismiss={onAmbossDismiss}
-            onAmbossOutsideClick={onAmbossOutsideClick}
-            onAmbossEscape={onAmbossEscape}
-            onAmbossCycle={onAmbossCycle}
-            registerFrame={registerFrame}
-          />
-        </div>
-      )}
-    </div>
+    <AnkiResourceTabs key={resetKey} resources={resources} renderFrame={(resource, onMeasured) => (
+      <CardFrame {...frameProps} markup={resource.html} covered={0} hideMasks={false} requireImage={false}
+        onReady={noopReady.current} onMeasured={onMeasured} frameId={'resource-' + resource.id} isQuestionSide={false} />
+    )} />
   );
 }
 
@@ -2403,7 +2203,7 @@ export function AnkiRichCard({
           onReady={onReady}
           onReveal={onReveal}
           TextFrame={CardFrame}
-          ResourceTabs={AnkiResourceTabs}
+          ResourceTabs={CardResourceTabs}
           headerShownInTopBar={headerShownInTopBar}
         />
         <AnkiImageLightbox image={lightboxImage} onClose={closeLightbox} />
@@ -2420,13 +2220,13 @@ export function AnkiRichCard({
   return (
     <ImageLightboxContext.Provider value={openLightbox}>
       <div
-        className="flex flex-col gap-3.5 sm:gap-4 flex-1 min-h-0 w-full max-w-4xl mx-auto lg:overflow-y-auto"
+        className="eq-anki-card-stack"
         data-testid="anki-rich-card"
         data-anki-mode={card.mode}
         data-anki-layout="vertical"
       >
         {/* Primary Card Canvas (full width vertical stack) */}
-        <div className="anki-primary-canvas rounded-2xl p-5 sm:p-7 min-w-0 w-full flex flex-col">
+        <div className="eq-anki-prompt">
           <div className="my-auto space-y-3 w-full">
             {card.mode === 'word' && (
               <WordCardHeader
@@ -2450,7 +2250,7 @@ export function AnkiRichCard({
                 frameId="main"
                 isQuestionSide={!revealed}
                 isActive={isActive}
-                surfaceBg={dark ? '#2b2c2b' : '#FAF8F4'}
+                surfaceBg={dark ? '#252623' : '#FAF8F3'}
                 amboss={amboss}
                 onAmbossSelect={handleAmbossSelect}
                 onAmbossHoverLeave={scheduleHoverClose}
@@ -2499,11 +2299,11 @@ export function AnkiRichCard({
               </div>
             )}
             {card.mode === 'typed' && (!revealed ? (
-              <label className="grid gap-1.5 text-sm font-medium text-[#57534E]">
+              <label className="grid gap-1.5 text-sm font-medium text-[var(--eq-ink-secondary)]">
                 <span>اكتب الإجابة</span>
                 <input
                   dir="auto"
-                  className="anki-typed-input block w-full px-3.5 py-2.5 text-base"
+                  className="eq-anki-input eq-anki-typed"
                   value={typed}
                   onChange={event => setTyped(event.target.value)}
                 />
@@ -2527,16 +2327,16 @@ export function AnkiRichCard({
           <aside
             data-anki-side-scroll
             aria-label="الإجابة والشرح والمصادر الإضافية"
-            className="anki-side-panel rounded-2xl p-4 sm:p-5 space-y-4 min-w-0 w-full"
+            className="eq-anki-extras"
           >
             {content.sideHtml && (
               <div
                 dir="auto"
                 data-testid="anki-extra-card"
-                className={`${content.sideTone === 'answer' ? 'anki-side-answer-card' : 'anki-side-card'} rounded-xl p-4 sm:p-5 space-y-2 text-start`}
+                className="eq-anki-extra"
               >
                 <div
-                  className={`text-[11px] font-bold tracking-wider text-start ${content.sideTone === 'answer' ? 'text-[#24684B]' : 'text-[#78716C]'}`}
+                  className="eq-anki-eyebrow"
                   dir="ltr"
                 >
                   {content.sideLabel}
@@ -2553,7 +2353,7 @@ export function AnkiRichCard({
                   frameId="side"
                   isQuestionSide={false}
                   isActive={isActive}
-                  surfaceBg={content.sideTone === 'answer' ? (dark ? '#293e34' : '#F2FAF6') : (dark ? '#262726' : '#FAF7F2')}
+                  surfaceBg={dark ? '#2D2E2A' : '#FCFBF8'}
                   amboss={amboss}
                   onAmbossSelect={handleAmbossSelect}
                   onAmbossHoverLeave={scheduleHoverClose}
@@ -2565,15 +2365,14 @@ export function AnkiRichCard({
                 />
               </div>
             )}
-            <AnkiResourceTabs
+            <CardResourceTabs
               resources={content.resources}
               resetKey={resourceResetKey}
               css={card.css}
               dark={dark}
               media={media}
-              inSidePanel={false}
               isActive={isActive}
-              surfaceBg={dark ? '#262726' : '#FFFFFF'}
+              surfaceBg={dark ? '#252623' : '#FAF8F3'}
               amboss={amboss}
               onAmbossSelect={handleAmbossSelect}
               onAmbossHoverLeave={scheduleHoverClose}

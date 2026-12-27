@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { IconButton } from './ui/IconButton';
 import { Download, Share, Smartphone, WifiOff, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
 
@@ -15,10 +17,22 @@ export function PWAInstallGuideModal({
   isIOS: boolean;
   onClose: () => void;
 }) {
-  if (!open) return null;
-  return (
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, onClose]);
+
+  if (!open || typeof document === 'undefined') return null;
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C1917]/40 backdrop-blur-[2px] p-4"
+      className="eq-pwa-overlay fixed inset-0 z-50 flex items-center justify-center bg-[#1C1917]/40 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="pwa-guide-title"
@@ -26,35 +40,35 @@ export function PWAInstallGuideModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-sm rounded-2xl bg-white border border-[#1C1917]/10 p-6 shadow-2xl space-y-4">
+      <div className="eq-pwa-surface eq-pwa-guide w-full max-w-sm rounded-2xl p-6 space-y-4">
         <div className="flex items-center justify-between gap-3">
-          <h3 id="pwa-guide-title" className="font-display text-base font-bold text-[#1C1917]">
+          <h3 id="pwa-guide-title" className="font-display text-base font-bold text-[var(--eq-ink)]">
             تثبيت تطبيق إيقاع
           </h3>
           <button
             type="button"
             onClick={onClose}
             aria-label="إغلاق الدليل"
-            className="w-8 h-8 rounded-lg text-[#78716C] hover:text-[#1C1917] hover:bg-[#F6F3EE] inline-flex items-center justify-center cursor-pointer"
+            className="w-8 h-8 rounded-lg text-[var(--eq-ink-secondary)] hover:text-[var(--eq-ink)] hover:bg-[var(--eq-surface-warm)] inline-flex items-center justify-center cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {isIOS ? (
-          <ol className="space-y-3 text-sm text-[#57534E] leading-relaxed">
+          <ol className="space-y-3 text-sm text-[var(--eq-ink-secondary)] leading-relaxed">
             <li className="flex items-start gap-2.5">
-              <span className="w-6 h-6 rounded-full bg-[#F6F3EE] text-[#1C1917] font-mono text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+              <span className="w-6 h-6 rounded-full bg-[var(--eq-surface-warm)] text-[var(--eq-ink)] font-mono text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
                 1
               </span>
               <span>
                 اضغط على زر <strong>المشاركة</strong>{' '}
-                <Share className="inline w-3.5 h-3.5 text-[#A68460] mx-0.5" /> في شريط متصفح
+                <Share className="inline w-3.5 h-3.5 text-[var(--eq-accent)] mx-0.5" /> في شريط متصفح
                 Safari.
               </span>
             </li>
             <li className="flex items-start gap-2.5">
-              <span className="w-6 h-6 rounded-full bg-[#F6F3EE] text-[#1C1917] font-mono text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+              <span className="w-6 h-6 rounded-full bg-[var(--eq-surface-warm)] text-[var(--eq-ink)] font-mono text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
                 2
               </span>
               <span>
@@ -62,7 +76,7 @@ export function PWAInstallGuideModal({
               </span>
             </li>
             <li className="flex items-start gap-2.5">
-              <span className="w-6 h-6 rounded-full bg-[#F6F3EE] text-[#1C1917] font-mono text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+              <span className="w-6 h-6 rounded-full bg-[var(--eq-surface-warm)] text-[var(--eq-ink)] font-mono text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
                 3
               </span>
               <span>
@@ -71,7 +85,7 @@ export function PWAInstallGuideModal({
             </li>
           </ol>
         ) : (
-          <p className="text-sm text-[#57534E] leading-relaxed">
+          <p className="text-sm text-[var(--eq-ink-secondary)] leading-relaxed">
             افتح قائمة المتصفح واختر <strong>تثبيت التطبيق (Install App)</strong> أو{' '}
             <strong>إضافة إلى الشاشة الرئيسية</strong> لتشغيل «إيقاع» بملء الشاشة.
           </p>
@@ -80,12 +94,13 @@ export function PWAInstallGuideModal({
         <button
           type="button"
           onClick={onClose}
-          className="w-full h-10 rounded-full bg-[#1C1917] text-white text-sm font-semibold hover:bg-[#292524] transition-colors cursor-pointer"
+          className="w-full h-10 rounded-full bg-[var(--eq-ink)] text-[var(--eq-surface)] text-sm font-semibold hover:bg-[var(--eq-ink-secondary)] transition-colors cursor-pointer"
         >
           حسناً
         </button>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -110,26 +125,20 @@ export function PWAInstallButton({ variant = 'compact' }: PWAInstallButtonProps)
   return (
     <>
       {variant === 'compact' ? (
-        <button
-          type="button"
-          onClick={handleClick}
-          aria-label="تثبيت تطبيق إيقاع على جهازك"
-          className="h-9 px-3 rounded-full border border-[#1C1917]/12 bg-white/80 text-[#1C1917] text-xs font-medium inline-flex items-center gap-1.5 hover:bg-white hover:border-[#1C1917]/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Download className="w-3.5 h-3.5 text-[#A68460]" aria-hidden="true" />
-          <span className="hidden sm:inline">تثبيت التطبيق</span>
-        </button>
+        <IconButton label="تثبيت تطبيق إيقاع على جهازك" onClick={handleClick}>
+          <Download size={16} aria-hidden="true" />
+        </IconButton>
       ) : (
-        <div className="card-editorial rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="eq-pwa-surface rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
-            <div className="w-11 h-11 rounded-xl bg-[#EFE9DF] text-[#8A6D4F] flex items-center justify-center shrink-0">
+            <div className="w-11 h-11 rounded-xl bg-[var(--eq-accent-soft)] text-[var(--eq-accent)] flex items-center justify-center shrink-0">
               <Smartphone className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="font-display text-sm font-bold text-[#1C1917]">
+              <h2 className="font-display text-sm font-bold text-[var(--eq-ink)]">
                 تثبيت «إيقاع» على الشاشة الرئيسية
               </h2>
-              <p className="text-xs text-[#78716C] mt-1 leading-relaxed">
+              <p className="text-xs text-[var(--eq-ink-secondary)] mt-1 leading-relaxed">
                 افتحه بملء الشاشة كتطبيق مستقل على iPhone أو iPad أو الكمبيوتر مع عمل سريع دون
                 اتصال.
               </p>
@@ -139,7 +148,7 @@ export function PWAInstallButton({ variant = 'compact' }: PWAInstallButtonProps)
           <button
             type="button"
             onClick={handleClick}
-            className="h-10 px-4 rounded-full bg-[#1C1917] text-white text-xs font-semibold inline-flex items-center gap-2 hover:bg-[#292524] transition-colors self-start sm:self-center shrink-0 cursor-pointer"
+            className="h-10 px-4 rounded-full bg-[var(--eq-ink)] text-[var(--eq-surface)] text-xs font-semibold inline-flex items-center gap-2 hover:bg-[var(--eq-ink-secondary)] transition-colors self-start sm:self-center shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>{canTriggerNative ? 'تثبيت الآن' : 'طريقة التثبيت'}</span>
@@ -152,17 +161,17 @@ export function PWAInstallButton({ variant = 'compact' }: PWAInstallButtonProps)
   );
 }
 
-export function OfflineIndicator() {
+export function OfflineIndicator({ inline = false }: { inline?: boolean }) {
   const isOnline = useOnlineStatus();
   if (isOnline) return null;
 
   return (
     <div
       role="status"
-      className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-full bg-[#1C1917] px-3.5 py-2 text-xs font-medium text-[#F6F3EE] shadow-lg"
+      className={`eq-offline ${inline ? 'eq-offline-inline' : 'eq-offline-floating'}`}
     >
-      <WifiOff className="w-3.5 h-3.5 text-[#D9820B]" aria-hidden="true" />
-      <span>وضع عدم الاتصال — التعديلات تُحفظ محلياً</span>
+      <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
+      <span className="eq-offline-label">{inline ? <abbr title="التعديلات تُحفظ محلياً">غير متصل</abbr> : 'وضع عدم الاتصال — التعديلات تُحفظ محلياً'}</span>
     </div>
   );
 }

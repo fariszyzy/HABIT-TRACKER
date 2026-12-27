@@ -196,7 +196,7 @@ export function ConflictResolver({ row, store, close }: { row: QueuedEvent; stor
       onCancel={event => { event.preventDefault(); if (!saving) close(); }}
       aria-labelledby="anki-conflict-title"
       data-testid="anki-conflict-resolver"
-      className="m-auto max-h-[85vh] w-[calc(100%-2rem)] max-w-xl overflow-auto rounded-2xl bg-[var(--anki-surface-subtle)] p-5 text-[var(--anki-text)] border border-[var(--anki-border)] backdrop:bg-black/50"
+      className="eq-anki-overlay m-auto max-h-[85vh] w-[calc(100%-2rem)] max-w-xl overflow-auto rounded-2xl bg-[var(--anki-surface-subtle)] p-5 text-[var(--anki-text)] border border-[var(--anki-border)] backdrop:bg-black/50"
     >
       <div className="space-y-4">
         <h3 id="anki-conflict-title" className="font-display text-lg font-bold">
@@ -457,7 +457,7 @@ export function AnkiSettingsView({
 
   return (
     <div
-      className={embedded ? 'anki-settings-shell anki-settings-embedded' : 'anki-settings-shell'}
+      className={embedded ? 'eq-anki-settings anki-settings-shell anki-settings-embedded' : 'eq-anki-settings anki-settings-shell'}
       data-testid="anki-settings-shell"
     >
       <nav

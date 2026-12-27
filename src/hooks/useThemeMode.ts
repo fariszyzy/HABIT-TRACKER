@@ -6,7 +6,7 @@ export type ResolvedTheme = 'light' | 'dark';
 export type ThemeMode = ResolvedTheme;
 
 export const THEME_STORAGE_KEY = 'iqa_theme_mode_v1';
-export const LIGHT_THEME_COLOR = '#f6f3ed';
+export const LIGHT_THEME_COLOR = '#F6F4EE';
 export const DARK_THEME_COLOR = '#202120';
 
 export function parseStoredThemePreference(raw: string | null | undefined): ThemePreference {

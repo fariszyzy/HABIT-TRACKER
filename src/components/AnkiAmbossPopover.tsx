@@ -311,7 +311,7 @@ export function AnkiAmbossPopover({
         dir="ltr"
         onMouseEnter={() => onHoverEnter?.()}
         onMouseLeave={() => onHoverLeave?.()}
-        className={dialogClasses}
+        className={dialogClasses + ' eq-anki-overlay'}
         style={dialogStyle}
       >
         {isSheet && (

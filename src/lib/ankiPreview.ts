@@ -145,7 +145,7 @@ function buildModels(): PcModel[] {
       id: 700001,
       fields: [
         'Text', 'Extra', 'One by one', 'First Aid', 'Boards and Beyond',
-        'Pathoma', 'Sketchy', 'Lecture Notes', 'Missed Questions',
+        'Pathoma', 'Sketchy', 'Lecture Notes', 'Missed Questions', 'Nephron Atlas',
       ],
       templates: {
         Cloze: { Front: '{{cloze:Text}}', Back: '{{cloze:Text}}<br>{{Extra}}' },
@@ -249,6 +249,10 @@ function buildNotes(): PcNote[] {
         Sketchy: { value: 'OH-DANG: Ototoxicity, Hypokalemia, Dehydration, Allergy (sulfa), Nephritis (interstitial), Gout.', order: 6 },
         'Lecture Notes': { value: 'Check serum potassium and creatinine 1–2 weeks after starting therapy.', order: 7 },
         'Missed Questions': { value: 'Remember: loops lose calcium, whereas thiazides spare calcium.', order: 8 },
+        'Nephron Atlas': {
+          value: '<img src="' + PREVIEW_CLOSET_IMAGE + '" alt="Synthetic nephron diagram">',
+          order: 9,
+        },
       },
     },
     {

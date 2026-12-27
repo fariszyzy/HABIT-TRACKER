@@ -625,7 +625,7 @@ function AnkiSettingsPanel({
           data-testid="anki-preview-banner"
           role="region"
           aria-label="وضع معاينة البطاقات"
-          className="rounded-2xl border border-amber-600/30 bg-amber-50 px-3.5 py-2.5 text-amber-950 space-y-1.5"
+          className="rounded-2xl border border-[var(--eq-warning-bd)] bg-[var(--eq-warning-bg)] px-3.5 py-2.5 text-[var(--eq-ink)] space-y-1.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs sm:text-sm font-semibold">وضع المعاينة — لن تتم مزامنة أي بيانات</p>
@@ -652,7 +652,7 @@ function AnkiSettingsPanel({
             <p
               role="status"
               data-testid="anki-preview-notice"
-              className="rounded-xl bg-white/80 px-3 py-1 text-xs font-medium text-amber-900"
+              className="rounded-xl bg-[var(--eq-surface)] px-3 py-1 text-xs font-medium text-[var(--eq-ink-secondary)]"
             >
               {store.previewNotice}
             </p>
@@ -756,7 +756,7 @@ export function UnifiedSettingsView({
   onJumpToSmle,
 }: UnifiedSettingsViewProps) {
   return (
-    <div className="us-page" data-testid="unified-settings-view" dir="rtl">
+    <div className="us-page eq-settings" data-testid="unified-settings-view" dir="rtl">
       <header className="us-header">
         <div className="min-w-0 space-y-1">
           <h1 className="us-title">الإعدادات</h1>

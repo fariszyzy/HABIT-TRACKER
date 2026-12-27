@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, Minus, Plus, RotateCcw } from 'lucide-react';
 import type { RichAnkiCard } from '../types/anki';
 import { extractIoImageName, parseClosetIoOneByOne, parseNativeIo, parseSvgViewBox } from '../lib/ankiIo';
-import type { CardResourceItem } from './AnkiRichCard';
+import type { CardResourceItem } from './anki/AnkiResourceTabs';
+import { ankiResourceHasMedia } from '../lib/ankiResourceFields';
 
 type ReadMedia = (name: string) => Promise<Blob | undefined>;
 type FrameComponent = React.ComponentType<{
@@ -17,13 +18,12 @@ type ResourceTabsComponent = React.ComponentType<{
   css: string;
   dark: boolean;
   media: ReadMedia;
-  inSidePanel?: boolean;
   isActive?: boolean;
   surfaceBg?: string;
 }>;
 
-const floatingIconBtn = 'inline-flex h-7 w-7 items-center justify-center rounded-full text-current hover:bg-[#1C1917]/8 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-default';
-const floatingActionPill = 'anki-floating-pill inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-semibold cursor-pointer transition-opacity hover:opacity-95 disabled:opacity-45 disabled:cursor-default whitespace-nowrap';
+const floatingIconBtn = 'eq-anki-io-icon';
+const floatingActionPill = 'eq-anki-io-pill inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-semibold cursor-pointer transition-opacity hover:opacity-95 disabled:opacity-45 disabled:cursor-default whitespace-nowrap';
 
 export const isEditableTarget = (target: EventTarget | null) => {
   if (typeof document !== 'undefined' && document.querySelector('dialog[open], [role="dialog"]')) return true;
@@ -287,6 +287,7 @@ export function AnkiIoViewer({
         .map(([id, name, value]) => ({
           id,
           name,
+          hasMedia: ankiResourceHasMedia(value ?? ''),
           html: '<div class="ht-resource-panel-content" dir="auto">' + value + '</div>',
         }));
     }
@@ -294,6 +295,7 @@ export function AnkiIoViewer({
       return [{
         id: 'io-comments',
         name: 'Comments',
+        hasMedia: ankiResourceHasMedia(card.fields.Comments),
         html: '<div class="ht-resource-panel-content" dir="auto">' + card.fields.Comments + '</div>',
       }];
     }
@@ -345,21 +347,13 @@ export function AnkiIoViewer({
 
   return (
     <div
-      className={
-        hasSideContent
-          ? 'flex flex-col gap-3 flex-1 min-h-0 lg:grid lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:gap-3 lg:items-stretch'
-          : 'flex flex-col gap-3 flex-1 min-h-0 lg:items-center lg:justify-center'
-      }
+      className={hasSideContent ? 'eq-anki-io eq-anki-io-split' : 'eq-anki-io'}
       data-testid="anki-rich-card"
       data-anki-mode={card.mode}
     >
       {/* Primary Column (60% on reveal, centered full width on front) */}
       <div
-        className={
-          hasSideContent
-            ? 'flex flex-col min-w-0 min-h-0 w-full'
-            : 'flex flex-col min-w-0 min-h-0 w-full max-w-4xl mx-auto'
-        }
+        className="eq-anki-io-canvas"
       >
         {headerHtml && !headerShownInTopBar && (
           <div className="shrink-0 mb-2">
@@ -372,7 +366,7 @@ export function AnkiIoViewer({
         <div
           ref={viewportRef}
           dir="ltr"
-          className={`anki-io-frame relative h-[min(48vh,420px)] min-h-[260px] lg:h-[min(56vh,470px)] lg:min-h-[300px] w-full min-w-0 overflow-hidden rounded-2xl select-none ${zoom > 1 ? 'touch-none' : 'touch-pan-x touch-pan-y'}`}
+          className={`eq-anki-io-frame relative w-full min-w-0 overflow-hidden rounded-2xl select-none ${zoom > 1 ? 'touch-none' : 'touch-pan-x touch-pan-y'}`}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -380,7 +374,7 @@ export function AnkiIoViewer({
         >
           {/* Floating Zoom Controls Pill (Top-Left inside image frame) */}
           <div
-            className="anki-floating-pill absolute top-2.5 left-2.5 sm:top-3 sm:left-3 z-10 inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 sm:py-1"
+            className="eq-anki-io-pill absolute top-2.5 left-2.5 sm:top-3 sm:left-3 z-10 inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 sm:py-1"
             dir="ltr"
             onPointerDown={event => event.stopPropagation()}
             onClick={event => event.stopPropagation()}
@@ -407,7 +401,7 @@ export function AnkiIoViewer({
           {isOneByOne && (
             <div
               dir="rtl"
-              className="anki-floating-pill absolute top-2.5 right-2.5 sm:top-3 sm:right-3 z-10 inline-flex items-center rounded-full px-2.5 sm:px-3 py-1 text-[11px] sm:text-xs font-semibold tabular-nums"
+              className="eq-anki-io-pill absolute top-2.5 right-2.5 sm:top-3 sm:right-3 z-10 inline-flex items-center rounded-full px-2.5 sm:px-3 py-1 text-[11px] sm:text-xs font-semibold tabular-nums"
               data-testid="anki-io-closet-progress"
               onPointerDown={event => event.stopPropagation()}
             >
@@ -461,9 +455,9 @@ export function AnkiIoViewer({
                 onClick={() => setHideMasks(v => !v)}
               >
                 {hideMasks ? (
-                  <Eye className="w-3.5 h-3.5 shrink-0 text-[#A68460]" aria-hidden="true" />
+                  <Eye className="w-3.5 h-3.5 shrink-0 text-[var(--eq-accent)]" aria-hidden="true" />
                 ) : (
-                  <EyeOff className="w-3.5 h-3.5 shrink-0 text-[#A68460]" aria-hidden="true" />
+                  <EyeOff className="w-3.5 h-3.5 shrink-0 text-[var(--eq-accent)]" aria-hidden="true" />
                 )}
                 <span>{hideMasks ? 'إظهار الأقنعة' : 'إخفاء الأقنعة'}</span>
               </button>
@@ -672,16 +666,16 @@ export function AnkiIoViewer({
         <aside
           data-anki-side-scroll
           aria-label="الشرح والملاحظات الإضافية"
-          className="anki-side-panel rounded-2xl p-3 sm:p-4 space-y-3 min-w-0 min-h-0 lg:overflow-y-auto"
+          className="eq-anki-extras"
         >
           {backExtraHtml && (
-            <div className="anki-side-card rounded-xl p-3 space-y-1.5">
-              <div className="text-[11px] font-semibold tracking-wider text-[#78716C]" dir="ltr">
+            <div className="eq-anki-extra">
+              <div className="eq-anki-eyebrow" dir="ltr">
                 EXTRA
               </div>
               <TextFrame markup={backExtraHtml} css={card.css} dark={dark} media={media}
                 covered={0} hideMasks={false} requireImage={false} onReady={noopReady.current} isActive={isActive}
-                surfaceBg={dark ? '#262726' : '#FAF7F2'} />
+                surfaceBg={dark ? '#2D2E2A' : '#FCFBF8'} />
             </div>
           )}
 
@@ -692,9 +686,8 @@ export function AnkiIoViewer({
               css={card.css}
               dark={dark}
               media={media}
-              inSidePanel
               isActive={isActive}
-              surfaceBg={dark ? '#262726' : '#FFFFFF'}
+              surfaceBg={dark ? '#252623' : '#FAF8F3'}
             />
           )}
         </aside>

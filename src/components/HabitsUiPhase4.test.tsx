@@ -1,22 +1,21 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
-import {
-  computeMatrixFilterCounts,
-  filterAndSortMatrixHabits,
-  groupMatrixHabitsByToday,
-  HabitMatrixBoard,
-  splitUpcomingHabits,
-} from './HabitMatrixBoard.tsx';
-import { formatHeroSubtext, WeeklyHeroSummary } from './WeeklyHeroSummary.tsx';
+import { createDayJournalDrafts, DayJournalEditor, type DayJournalSource } from './DayJournalEditor';
 import { DayDetailDrawer } from './DayDetailDrawer.tsx';
 import { HabitDrawer } from './HabitDrawer.tsx';
+import { HabitFocusList } from './habits/HabitFocusList';
+import { HabitHaloStrip } from './habits/HabitHaloStrip';
+import { HabitsWorkspace } from './habits/HabitsWorkspace';
+import { createDeterministicSmleSeed } from '../utils/smleSeedData';
+import { buildSmlePreviewQueue } from '../utils/habitPresentation';
 import { TimelineView } from './TimelineView.tsx';
-import { MonthlyInsightsSection } from './MonthlyInsightsSection.tsx';
 import { resolveEditorEscapeAction } from './AnkiCardEditor.tsx';
-import { computeElapsedWeekStats, getWeekStartKey, makeLogKey } from '../utils/habitEngine.ts';
+import { computeElapsedWeekStats, getWeekStartKey, makeLogKey, validateHabitFormInput } from '../utils/habitEngine.ts';
 import { createDeterministicSeedData } from '../utils/seedData.ts';
-import { Habit } from '../types/habit.ts';
+import { Habit, HABIT_CONSTRAINTS, HABIT_PALETTE } from '../types/habit.ts';
 import { SMLE_LINKED_HABIT_ID } from '../types/smle.ts';
 
 const TODAY = '2026-12-25'; // Friday
@@ -47,192 +46,159 @@ function makeSeedWithSmleAndFreeze() {
   return { ...seed, habits, weekStart, stats };
 }
 
-describe('Phase 4 Habits Weekly Rhythm Matrix UI', () => {
-  it('1. renders compact bronze hero with accurate current, past, and future week subtext and remaining badge', () => {
-    const data = makeSeedWithSmleAndFreeze();
-    const todayRem = Math.max(0, data.stats.todayScheduled - data.stats.todayCompleted);
+const noop = () => {};
+const journalSource = (overrides: Partial<DayJournalSource> = {}): DayJournalSource => ({
+  scope: 'local', ready: true, notes: {}, drafts: createDayJournalDrafts(), save: async () => ({ ok: true }), ...overrides,
+});
 
+describe('Phase 2 Open Book Habits', () => {
+  it('renders seven folder tabs, the selected folio, elapsed adherence, SMLE trigger and upcoming inset', () => {
+    const { habits, logs, excuses, stats } = makeSeedWithSmleAndFreeze();
+    const lectures = createDeterministicSmleSeed(TODAY).lectures;
+    const upcoming = { ...habits[0], id: 'test-upcoming', startDate: '2027-01-01', title: 'عادة قادمة للاختبار' };
     const html = renderToStaticMarkup(
-      <WeeklyHeroSummary
-        stats={data.stats}
-        todayKey={TODAY}
-        isCurrentWeek
-        todayScheduledCount={data.stats.todayScheduled}
-        todayRemainingCount={todayRem}
-        onPrevWeek={() => {}}
-        onNextWeek={() => {}}
-        onJumpToday={() => {}}
-        onInspectDay={() => {}}
-      />
+      <HabitsWorkspace habits={[...habits, upcoming]} archiveCount={2} logs={logs} excuses={excuses} today={TODAY}
+        journal={journalSource({ notes: { [TODAY]: 'ملاحظة الاختبار' } })}
+        linkedSmleId={SMLE_LINKED_HABIT_ID} smle={buildSmlePreviewQueue(lectures, TODAY, 1, 3)}
+        onToggle={noop} onInspect={noop} onEdit={noop} onAdd={noop} onArchive={noop} onLaunchSmle={noop} />,
     );
-
-    assert.match(html, /class="ht-hero"/);
-    assert.match(html, /class="ht-hero-pct"/);
-    assert.match(html, /عادة منجزة هذا الأسبوع/);
-    assert.match(html, /الأحد – الجمعة · 6 من 7 أيام منقضية/);
-    assert.match(html, /متبقي 2/);
-    assert.match(html, /تفاصيل ومذكرة اليوم/);
-    assert.doesNotMatch(html, /jump-current-week-btn/);
-
-    // When 0 remaining and scheduled > 0 -> green done badge
-    const doneHtml = renderToStaticMarkup(
-      <WeeklyHeroSummary
-        stats={data.stats}
-        todayKey={TODAY}
-        isCurrentWeek={false}
-        todayScheduledCount={4}
-        todayRemainingCount={0}
-        onPrevWeek={() => {}}
-        onNextWeek={() => {}}
-        onJumpToday={() => {}}
-        onInspectDay={() => {}}
-      />
-    );
-    assert.match(doneHtml, /أنجزت اليوم ✓/);
-    assert.match(doneHtml, /ht-badge-rem done/);
-    assert.match(doneHtml, /العودة لهذا الأسبوع/);
-
-    // Past & future subtext checks
-    const pastStats = computeElapsedWeekStats(data.habits, data.logs, '2026-12-13', TODAY, data.excuses);
-    assert.match(formatHeroSubtext(pastStats, false), /أسبوع منقضٍ/);
-    const futureStats = computeElapsedWeekStats(data.habits, data.logs, '2026-12-27', TODAY, data.excuses);
-    assert.match(formatHeroSubtext(futureStats, false), /أسبوع قادم لم يبدأ بعد/);
+    assert.equal((html.match(/role="tab"/g) ?? []).length, 7);
+    assert.match(html, /id="eq-h-tab-2026-12-25"[^>]*aria-selected="true"/);
+    assert.match(html, /role="tabpanel" aria-labelledby="eq-h-tab-2026-12-25"/);
+    assert.match(html, new RegExp('data-testid="habit-week-adherence"[^>]*>.*?' + stats.elapsedPercentage + '%'));
+    assert.match(html, /data-testid="habit-day-ribbon"/);
+    assert.match(html, /data-testid="habit-day-folio"[^>]*aria-label="ملخص الجمعة"/);
+    assert.match(html, /ملاحظة الاختبار/);
+    assert.match(html, /تفاصيل اليوم/);
+    assert.match(html, /data-testid="habit-smle-queue"[^>]*>(?:(?!<\/button>).)*التالي:.*?1\/3/s);
+    assert.doesNotMatch(html, /#09/);
+    assert.doesNotMatch(html, /type="checkbox"/);
+    assert.match(html, /data-testid="upcoming-habit-test-upcoming"/);
+    assert.doesNotMatch(html, /data-testid="habit-row-test-upcoming"/);
+    assert.match(html, /تصفية العادات.*ترتيب العادات.*الأرشيف/s);
   });
 
-  it('2. renders unified matrix with 7-day header once, priority groups, custom sort trigger, SMLE chip, and aligned footer', () => {
-    const data = makeSeedWithSmleAndFreeze();
-    const { matrixHabits, upcomingHabits } = splitUpcomingHabits(
-      data.habits,
-      TODAY,
-      data.stats.weekEndKey
-    );
-
-    assert.equal(upcomingHabits.length, 1);
-    assert.equal(upcomingHabits[0].id, 'seed_future_project');
-    assert.ok(!matrixHabits.some((h) => h.id === 'seed_future_project'));
-
-    const counts = computeMatrixFilterCounts(matrixHabits, data.stats, TODAY);
-    assert.equal(counts.all, 6);
-    assert.equal(counts.pending, 2); // seed_no_sugar + SMLE
-    assert.equal(counts.today, 4);   // no_sugar, SMLE, reading, hydration
-    assert.equal(counts.build, 5);
-    assert.equal(counts.quit, 1);
-
-    const groups = groupMatrixHabitsByToday(matrixHabits, data.stats, TODAY);
-    assert.deepEqual(
-      groups.map((g) => g.key),
-      ['pending', 'done', 'rest']
-    );
-    assert.equal(groups[0].items.length, 2);
-    assert.equal(groups[1].items.length, 2);
-    assert.equal(groups[2].items.length, 2);
-
-    const html = renderToStaticMarkup(
-      <HabitMatrixBoard
-        habits={data.habits}
-        archivedCount={2}
-        weekStats={data.stats}
-        logs={data.logs}
-        excuses={data.excuses}
-        logNotes={data.logNotes}
-        dayNotes={data.dayNotes}
-        todayKey={TODAY}
-        linkedSmleHabitId={SMLE_LINKED_HABIT_ID}
-        smleProgress={{ done: 1, goal: 2 }}
-        filterTab="all"
-        searchQuery=""
-        sortMode="priority"
-        onFilterChange={() => {}}
-        onSearchChange={() => {}}
-        onSortChange={() => {}}
-        onToggleDay={() => {}}
-        onInspectDay={() => {}}
-        onEditHabit={() => {}}
-        onOpenNewHabit={() => {}}
-        onOpenSmle={() => {}}
-        onOpenArchive={() => {}}
-      />
-    );
-
-    // Custom sort button, no native <select>
-    assert.match(html, /data-testid="matrix-sort-trigger"/);
-    assert.match(html, /الأولوية اليوم/);
-    assert.doesNotMatch(html, /<select\b/);
-
-    // 7 day headers rendered once + Today pill without 'اليوم' prefix or note emoji span
-    assert.equal((html.match(/data-testid="matrix-head-day-/g) ?? []).length, 7);
-    assert.match(html, /data-testid="matrix-head-day-2026-12-25"[^>]*is-today[^>]*>[\s\S]*?<span class="dnum">25<\/span>/);
-    assert.doesNotMatch(html, /اليوم 25/);
-    assert.doesNotMatch(html, /day-note-dot-2026-12-20/);
-
-    // Priority groups
-    assert.match(html, /متبقية اليوم \(2\)/);
-    assert.match(html, /منجزة اليوم \(2\)/);
-    assert.match(html, /يوم راحة اليوم \(2\)/);
-
-    // SMLE chip and archived pill
-    assert.match(html, /1\/2 طابور SMLE ↗/);
-    assert.match(html, /الأرشيف/);
-
-    // Aligned daily summary footer
-    assert.match(html, /data-testid="matrix-summary-footer"/);
-    assert.match(html, /ملخص الأيام/);
-    assert.equal((html.match(/data-testid="matrix-foot-day-/g) ?? []).length, 7);
-
-    // Separated upcoming strip
-    assert.match(html, /data-testid="upcoming-habits-strip"/);
-    assert.match(html, /تجهيز مشروع الإطلاق القادم/);
-    assert.match(html, /لا تؤثر على التزام هذا الأسبوع/);
-
-    // Filter/search/sort pure helpers
-    const quitOnly = filterAndSortMatrixHabits(matrixHabits, data.stats, TODAY, 'quit', '', 'priority');
-    assert.deepEqual(quitOnly.map((h) => h.id), ['seed_no_sugar']);
-
-    const searchByNote = filterAndSortMatrixHabits(matrixHabits, data.stats, TODAY, 'all', 'حلويات', 'priority');
-    assert.deepEqual(searchByNote.map((h) => h.id), ['seed_no_sugar']);
-
-    const byRate = filterAndSortMatrixHabits(matrixHabits, data.stats, TODAY, 'all', '', 'rate');
-    const firstRate = data.stats.perHabit[byRate[0].id].elapsedPercentage ?? 0;
-    const lastRate = data.stats.perHabit[byRate[byRate.length - 1].id].elapsedPercentage ?? 0;
-    assert.ok(firstRate >= lastRate);
-
-    // Empty pending filter message
-    const allDoneLogs = {
-      ...data.logs,
-      [makeLogKey('seed_no_sugar', TODAY)]: true,
-      [makeLogKey(SMLE_LINKED_HABIT_ID, TODAY)]: true,
+  it('shows dashed bridges, the selected quiet rest square, disabled future cells, and quit shields', () => {
+    const { habits } = makeSeedWithSmleAndFreeze();
+    const habit: Habit = {
+      ...habits[0], id: 'quit', habitType: 'quit', cadenceType: 'specific_days',
+      weekdays: [0, 2, 4, 6], startDate: '2026-12-20', endDate: '',
     };
-    const allDoneStats = computeElapsedWeekStats(data.habits, allDoneLogs, data.weekStart, TODAY, {});
-    const emptyPendingHtml = renderToStaticMarkup(
-      <HabitMatrixBoard
-        habits={data.habits}
-        archivedCount={0}
-        weekStats={allDoneStats}
-        logs={allDoneLogs}
-        excuses={{}}
-        logNotes={{}}
-        dayNotes={{}}
-        todayKey={TODAY}
-        linkedSmleHabitId={SMLE_LINKED_HABIT_ID}
-        smleProgress={{ done: 2, goal: 2 }}
-        filterTab="pending"
-        searchQuery=""
-        sortMode="priority"
-        onFilterChange={() => {}}
-        onSearchChange={() => {}}
-        onSortChange={() => {}}
-        onToggleDay={() => {}}
-        onInspectDay={() => {}}
-        onEditHabit={() => {}}
-        onOpenNewHabit={() => {}}
-        onOpenSmle={() => {}}
-      />
-    );
-    assert.match(emptyPendingHtml, /🎉 أنجزت جميع عاداتك المتبقية اليوم!/);
-    assert.doesNotMatch(emptyPendingHtml, /matrix-archive-link/);
+    const logs = { 'quit_2026-12-20': true, 'quit_2026-12-22': true, 'quit_2026-12-26': true };
+    const week = computeElapsedWeekStats([habit], logs, getWeekStartKey(TODAY), TODAY, { 'quit_2026-12-24': true });
+    const html = renderToStaticMarkup(<HabitHaloStrip habit={habit} week={week} selected="2026-12-21" onToggle={noop} />);
+    assert.match(html, /data-testid="habit-cell-quit-2026-12-21"[^>]*data-status="rest"[^>]*data-selected="true"[^>]*data-bridged-rest="true"/);
+    assert.match(html, /eq-h-halo-before skip/);
+    assert.match(html, /eq-h-done-glyph[^>]*>.*?M12 2\.75/s);
+    assert.match(html, /disabled="" data-testid="habit-cell-quit-2026-12-26" data-status="upcoming"/);
+    assert.match(html, /data-status="excused"/);
+    assert.match(html, />100%<\/bdi>/);
   });
 
-  it('3. renders redesigned DayDetailDrawer with grouped habits, freeze/update actions, and auto-expanded journal accordion', () => {
+  it('enables many-mode from nine active habits and leaves archived habits out of the workspace', () => {
+    const { habits } = makeSeedWithSmleAndFreeze();
+    const active = Array.from({ length: 9 }, (_, index) => ({
+      ...habits[0], id: 'active-' + index, startDate: TODAY, endDate: '', order: index,
+    }));
+    const html = renderToStaticMarkup(
+      <HabitsWorkspace habits={[...active, { ...active[0], id: 'archive', archived: true }]} archiveCount={1}
+        logs={{}} excuses={{}} today={TODAY} journal={journalSource()} linkedSmleId={SMLE_LINKED_HABIT_ID}
+        smle={buildSmlePreviewQueue([], TODAY, 0, 3)} onToggle={noop} onInspect={noop}
+        onEdit={noop} onAdd={noop} onArchive={noop} onLaunchSmle={noop} />,
+    );
+    assert.match(html, /data-many="true"/);
+    assert.match(html, /عرض 9 من 9 عادة/);
+    assert.doesNotMatch(html, /habit-row-archive/);
+  });
+
+  it('renders Focus for scheduled habits including the quit shield and excludes future habits', () => {
+    const { habits } = makeSeedWithSmleAndFreeze();
+    const base = { ...habits[0], startDate: TODAY, endDate: '', cadenceType: 'daily' } as const;
+    const quit = { ...base, id: 'quit', habitType: 'quit' } as const;
+    const html = renderToStaticMarkup(<HabitFocusList
+      habits={[base, quit, { ...base, id: 'future', startDate: '2026-12-26' }]}
+      logs={{ [makeLogKey(quit.id, TODAY)]: true }} excuses={{}} today={TODAY}
+      onClose={noop} onToggle={noop} />);
+    assert.match(html, /أنجزت 1 من 2 عادات/);
+    assert.match(html, /data-testid="habit-toggle-quit"[^>]*aria-pressed="true".*?M12 2\.75/s);
+    assert.doesNotMatch(html, /habit-toggle-future/);
+    assert.match(html, /data-testid="focus-mode-exit"/);
+  });
+
+  it('keeps an initial journal read-only before auth and invokes no saves during rendering', () => {
+    let writes = 0;
+    const html = renderToStaticMarkup(<DayJournalEditor dateKey={TODAY}
+      source={journalSource({ scope: null, ready: false, save: async () => { writes++; return { ok: true }; } })} />);
+    assert.match(html, /textarea[^>]*disabled=""/);
+    assert.match(html, /جارٍ تحميل المذكرة/);
+    assert.equal(writes, 0);
+  });
+
+  it('isolates dates and accounts, retains rejected text, and lets the user retry', async () => {
+    const { drafts } = journalSource();
+    const here = JSON.stringify(['cloud:uid1', TODAY]);
+    const otherDate = JSON.stringify(['cloud:uid1', '2026-12-24']);
+    const otherUser = JSON.stringify(['cloud:uid2', TODAY]);
+    await drafts.save(here, async () => { assert.fail('clean journal must not save'); });
+    drafts.edit(here, ' my note ');
+    drafts.acknowledge(here, 'incoming snapshot');
+    await drafts.save(here, async note => {
+      assert.equal(note, 'my note');
+      return { ok: false, error: 'permission denied' };
+    });
+    assert.deepEqual(drafts.get(here), { text: ' my note ', status: 'failed', error: 'permission denied' });
+    assert.equal(drafts.get(otherDate), undefined);
+    assert.equal(drafts.get(otherUser), undefined);
+    await drafts.save(here, async () => ({ ok: true }));
+    drafts.acknowledge(here, 'incoming snapshot');
+    assert.equal(drafts.get(here)?.text, 'my note');
+    drafts.acknowledge(here, 'my note');
+    assert.equal(drafts.get(here)?.status, 'clean');
+  });
+
+  it('keeps newer typing and serializes saves while a previous journal write is in flight', async () => {
+    const { drafts } = journalSource();
+    let finish!: () => void;
+    const hold = new Promise<void>(resolve => { finish = resolve; });
+    drafts.edit(TODAY, 'first');
+    const saving = drafts.save(TODAY, async () => { await hold; return { ok: true }; });
+    drafts.edit(TODAY, 'second');
+    await drafts.save(TODAY, async () => { assert.fail('already saving'); });
+    finish();
+    await saving;
+    assert.deepEqual(drafts.get(TODAY), { text: 'second', status: 'dirty' });
+  });
+
+  it('locks DayJournalEditor as readOnly during signed-in cloud hydration and shows cloud notes when ready', () => {
+    const pendingHtml = renderToStaticMarkup(
+      <DayJournalEditor
+        dateKey={TODAY}
+        source={journalSource({ scope: 'cloud:uid1', ready: false, notes: {} })}
+      />,
+    );
+    assert.match(pendingHtml, /<textarea[^>]*readOnly=""/);
+    assert.match(pendingHtml, /placeholder="جارٍ تحميل المذكرة…"/);
+    assert.match(pendingHtml, /جارٍ تحميل المذكرة…/);
+    assert.doesNotMatch(pendingHtml, /<textarea[^>]*disabled=""/);
+
+    const readyHtml = renderToStaticMarkup(
+      <DayJournalEditor
+        dateKey={TODAY}
+        source={journalSource({ scope: 'cloud:uid1', ready: true, notes: { [TODAY]: 'مذكرة سحابية محفوظة' } })}
+      />,
+    );
+    assert.doesNotMatch(readyHtml, /readOnly=""/);
+    assert.match(readyHtml, /مذكرة سحابية محفوظة/);
+    assert.match(readyHtml, /placeholder="ماذا لاحظت اليوم؟"/);
+
+    const editorSrc = readFileSync(resolve('src/components/DayJournalEditor.tsx'), 'utf8');
+    assert.ok(editorSrc.includes('readOnly={!ready}'));
+    assert.ok(editorSrc.includes('if (ready) drafts.edit(keyId, event.target.value)'));
+  });
+});
+
+describe('Habits Drawer regression tests', () => {
+  it('renders DayDetailDrawer with grouped habits, freeze/update actions, and auto-expanded journal accordion', () => {
     const data = makeSeedWithSmleAndFreeze();
     const excuses = { [makeLogKey('seed_no_sugar', TODAY)]: true };
 
@@ -244,17 +210,16 @@ describe('Phase 4 Habits Weekly Rhythm Matrix UI', () => {
         logs={data.logs}
         excuses={excuses}
         logNotes={{ [makeLogKey('seed_reading', TODAY)]: 'قرأت فصلين' }}
-        dayNotes={{ [TODAY]: 'يوم منتج جداً' }}
-        onClose={() => {}}
-        onToggleDay={() => {}}
-        onToggleExcused={() => {}}
+        journal={journalSource({ notes: { [TODAY]: 'يوم منتج جداً' } })}
+        onClose={noop}
+        onToggleDay={noop}
+        onToggleExcused={noop}
         onSaveHabitLogNote={async () => {}}
-        onSaveDayNote={async () => {}}
-        onEditHabit={() => {}}
-      />
+        onEditHabit={noop}
+      />,
     );
 
-    assert.match(htmlWithNote, /الجمعة، 25 ديسمبر 2026/);
+    assert.match(htmlWithNote, /الجمعة \/ 25 ديسمبر 2026/);
     assert.match(htmlWithNote, /المتبقية \(1\)/);
     assert.match(htmlWithNote, /المنجزة والمجمدة \(3\)/);
     assert.match(htmlWithNote, /مجمدة اليوم \(لا تكسر السلسلة\)/);
@@ -265,7 +230,6 @@ describe('Phase 4 Habits Weekly Rhythm Matrix UI', () => {
     assert.match(htmlWithNote, /day-drawer-freeze-/);
     assert.match(htmlWithNote, /day-drawer-edit-/);
 
-    // Closed by default when no note exists
     const htmlNoNote = renderToStaticMarkup(
       <DayDetailDrawer
         dateKey={TODAY}
@@ -274,18 +238,17 @@ describe('Phase 4 Habits Weekly Rhythm Matrix UI', () => {
         logs={data.logs}
         excuses={{}}
         logNotes={{}}
-        dayNotes={{}}
-        onClose={() => {}}
-        onToggleDay={() => {}}
-        onToggleExcused={() => {}}
+        journal={journalSource({ notes: {} })}
+        onClose={noop}
+        onToggleDay={noop}
+        onToggleExcused={noop}
         onSaveHabitLogNote={async () => {}}
-        onSaveDayNote={async () => {}}
-      />
+      />,
     );
     assert.doesNotMatch(htmlNoNote, /data-testid="day-journal-accordion" open=""/);
   });
 
-  it('4. renders streamlined HabitDrawer with live preview at top, 3 collapsed accordions, and Edit archive/delete actions', () => {
+  it('renders streamlined HabitDrawer with live preview at top, 3 collapsed accordions, and Edit archive/delete actions', () => {
     const data = makeSeedWithSmleAndFreeze();
 
     const addHtml = renderToStaticMarkup(
@@ -293,17 +256,16 @@ describe('Phase 4 Habits Weekly Rhythm Matrix UI', () => {
         open
         editingHabit={null}
         todayKey={TODAY}
-        onClose={() => {}}
+        onClose={noop}
         onSave={async () => {}}
         onArchive={async () => {}}
         onDelete={async () => {}}
-      />
+      />,
     );
 
-    // Live preview appears BEFORE form type toggle
     assert.ok(
       addHtml.indexOf('habit-live-preview') < addHtml.indexOf('habit-type-build'),
-      'Live preview must be pinned above type toggle'
+      'Live preview must be pinned above type toggle',
     );
     assert.match(addHtml, /إضافة عادة جديدة/);
     assert.match(addHtml, /اسم العادة الجديدة/);
@@ -319,11 +281,11 @@ describe('Phase 4 Habits Weekly Rhythm Matrix UI', () => {
         open
         editingHabit={data.habits[0]}
         todayKey={TODAY}
-        onClose={() => {}}
+        onClose={noop}
         onSave={async () => {}}
         onArchive={async () => {}}
         onDelete={async () => {}}
-      />
+      />,
     );
     assert.match(editHtml, /تعديل العادة/);
     assert.match(editHtml, /الذهاب للنادي الرياضي/);
@@ -331,62 +293,13 @@ describe('Phase 4 Habits Weekly Rhythm Matrix UI', () => {
     assert.match(editHtml, /حفظ التعديلات/);
     assert.match(editHtml, /habit-archive-btn/);
     assert.match(editHtml, /habit-delete-btn/);
+
+    const drawerSrc = readFileSync(resolve('src/components/HabitDrawer.tsx'), 'utf8');
+    assert.ok(drawerSrc.includes('habit-delete-confirm-btn'));
+    assert.ok(drawerSrc.includes('تأكيد الحذف'));
   });
 
-  it('5. enforces AnkiImageLightbox Escape precedence inside AnkiCardEditor', () => {
-    assert.equal(resolveEditorEscapeAction(true, false), 'close-lightbox');
-    assert.equal(resolveEditorEscapeAction(true, true), 'close-lightbox');
-    assert.equal(resolveEditorEscapeAction(false, true), 'ignore');
-    assert.equal(resolveEditorEscapeAction(false, false), 'close-editor');
-  });
-
-  it('6. preserves متبقية اليوم / مجدولة اليوم counts and filtered rows when viewing a past week', () => {
-    const data = makeSeedWithSmleAndFreeze();
-    const pastWeekStats = computeElapsedWeekStats(
-      data.habits,
-      data.logs,
-      '2026-12-13',
-      TODAY,
-      data.excuses
-    );
-
-    const html = renderToStaticMarkup(
-      <HabitMatrixBoard
-        habits={data.habits}
-        archivedCount={0}
-        weekStats={pastWeekStats}
-        currentWeekStats={data.stats}
-        logs={data.logs}
-        excuses={data.excuses}
-        logNotes={data.logNotes}
-        dayNotes={data.dayNotes}
-        todayKey={TODAY}
-        linkedSmleHabitId={SMLE_LINKED_HABIT_ID}
-        smleProgress={{ done: 0, goal: 2 }}
-        filterTab="pending"
-        searchQuery=""
-        sortMode="priority"
-        onFilterChange={() => {}}
-        onSearchChange={() => {}}
-        onSortChange={() => {}}
-        onToggleDay={() => {}}
-        onInspectDay={() => {}}
-        onEditHabit={() => {}}
-        onOpenNewHabit={() => {}}
-        onOpenSmle={() => {}}
-      />
-    );
-
-    // Filter tabs reflect TODAY's counts from currentWeekStats, NOT 0 from pastWeekStats
-    assert.match(html, /data-testid="matrix-filter-pending"[^>]*>.*?متبقية اليوم.*?2/s);
-    assert.match(html, /data-testid="matrix-filter-today"[^>]*>.*?مجدولة اليوم.*?4/s);
-    // Rows for pending habits are still rendered instead of showing an empty filter state
-    assert.match(html, /data-testid="habit-row-seed_no_sugar"/);
-    assert.match(html, new RegExp(`data-testid="habit-row-${SMLE_LINKED_HABIT_ID}"`));
-    assert.doesNotMatch(html, /data-testid="matrix-empty-filter"/);
-  });
-
-  it('7. renders every_n_days input as editable string value inside HabitDrawer', () => {
+  it('renders every_n_days input as editable string value inside HabitDrawer', () => {
     const data = makeSeedWithSmleAndFreeze();
     const everyNHabit: Habit = {
       ...data.habits[0],
@@ -400,77 +313,78 @@ describe('Phase 4 Habits Weekly Rhythm Matrix UI', () => {
         open
         editingHabit={everyNHabit}
         todayKey={TODAY}
-        onClose={() => {}}
+        onClose={noop}
         onSave={async () => {}}
-      />
+      />,
     );
     assert.match(html, /data-testid="habit-interval-days-input"[^>]*value="3"/);
   });
+
+  it('defaults new Quit habits to valid hex color #0F8A5F and surfaces color errors visibly', () => {
+    assert.equal(HABIT_PALETTE[2].hex, '#0F8A5F');
+    assert.match(HABIT_PALETTE[2].hex, HABIT_CONSTRAINTS.colorPattern);
+
+    const validationErrors = validateHabitFormInput({
+      title: 'قطع السكر المضاف',
+      note: '',
+      habitType: 'quit',
+      icon: 'shield-check',
+      color: HABIT_PALETTE[2].hex,
+      cadenceType: 'daily',
+      everyOtherOffset: 0,
+      weekdays: [0, 2, 4, 6],
+      intervalDays: 2,
+      durationType: 'infinite',
+      startDate: TODAY,
+      endDate: '',
+      reminderTime: '',
+    });
+    assert.deepEqual(validationErrors, {});
+
+    const drawerSrc = readFileSync(resolve('src/components/HabitDrawer.tsx'), 'utf8');
+    assert.ok(!drawerSrc.includes("'var(--eq-success)'"));
+    assert.ok(drawerSrc.includes('HABIT_PALETTE[2].hex'));
+    assert.ok(drawerSrc.includes('errors.color'));
+    assert.ok(drawerSrc.includes('data-testid="habit-color-error"'));
+  });
 });
 
-describe('Phase 2 Timeline', () => {
-  it('renders a safe empty month and the real monthly rate and weekly narrative', () => {
-    const props = { todayKey: TODAY, excuses: {}, onInspectDay: () => {} };
-    const empty = renderToStaticMarkup(<MonthlyInsightsSection {...props} habits={[]} logs={{}} />);
+describe('Existing overlay Escape precedence', () => {
+  it('enforces AnkiImageLightbox Escape precedence inside AnkiCardEditor', () => {
+    assert.equal(resolveEditorEscapeAction(true, false), 'close-lightbox');
+    assert.equal(resolveEditorEscapeAction(true, true), 'close-lightbox');
+    assert.equal(resolveEditorEscapeAction(false, true), 'ignore');
+    assert.equal(resolveEditorEscapeAction(false, false), 'close-editor');
+  });
+});
+
+const monthTimelineProps = {
+  todayKey: TODAY, excuses: {}, archivedHabits: [], archiveOpen: false,
+  journal: journalSource(),
+  onArchiveOpenChange: noop, onEdit: noop, onArchive: noop,
+  onRestoreArchived: noop, onDeleteArchived: noop, onInspectDay: noop,
+};
+
+describe('Timeline monthly adherence', () => {
+  it('renders an empty month and preserves real adherence, excuses, and future dates', () => {
+    const empty = renderToStaticMarkup(<TimelineView {...monthTimelineProps} habits={[]} logs={{}} />);
     assert.match(empty, /ملخص الشهر/);
-    assert.match(empty, /role="meter"[^>]+aria-valuenow="0"/);
+    assert.match(empty, /role="progressbar"[^>]+aria-valuenow="0"/);
     assert.match(empty, /لا توجد مهام مستحقة في هذا الشهر/);
-    assert.match(empty, /class="tl-day" data-state="empty"/);
+    assert.match(empty, /class="eq-tl-day" data-state="empty"/);
     assert.match(empty, /خريطة الالتزام اليومية/);
     assert.doesNotMatch(empty, /NaN/);
 
     const { habits } = makeSeedWithSmleAndFreeze();
     const habit = { ...habits[0], startDate: '2026-12-23', cadenceType: 'daily' } as const;
-    const html = renderToStaticMarkup(
-      <MonthlyInsightsSection
-        {...props}
-        habits={[habit]}
-        logs={{ [makeLogKey(habit.id, TODAY)]: true }}
-        excuses={{ [makeLogKey(habit.id, '2026-12-24')]: true }}
-      />
-    );
+    const html = renderToStaticMarkup(<TimelineView {...monthTimelineProps} habits={[habit]}
+      logs={{ [makeLogKey(habit.id, TODAY)]: true }}
+      excuses={{ [makeLogKey(habit.id, '2026-12-24')]: true }} />);
     assert.match(html, /aria-valuenow="50"/);
-    assert.match(html, /إيقاعك هذا الأسبوع/);
-    assert.match(html, /أنجزت 1 من أصل مهمتين في ديسمبر/);
     assert.match(html, /data-state="done" data-date="2026-12-25"/);
-    assert.match(html, /data-state="frozen" data-date="2026-12-24"/);
+    assert.match(html, /data-state="excused" data-date="2026-12-24"/);
     assert.match(html, /data-state="missed" data-date="2026-12-23"/);
     assert.match(html, /data-state="future" data-date="2026-12-26"/);
-  });
-
-  it('renders mutually exclusive rails and all populated ledger groups with their action controls', () => {
-    const { habits } = makeSeedWithSmleAndFreeze();
-    const ongoing: Habit = { ...habits[0], title: 'عادة مستمرة للاختبار', startDate: '2026-12-01' };
-    const active: Habit = { ...ongoing, id: 'active', title: 'تحدٍ نشط', endDate: '2026-12-30' };
-    const upcoming: Habit = { ...active, id: 'upcoming', title: 'تحدٍ قادم', startDate: '2026-12-27' };
-    const finished: Habit = { ...active, id: 'finished', title: 'تحدٍ منتهٍ', endDate: '2026-12-22' };
-    const archived: Habit = { ...ongoing, id: 'archived', title: 'عادة مؤرشفة', archived: true };
-    const props = {
-      logs: {}, excuses: {}, todayKey: TODAY,
-      onEdit: () => {}, onArchive: () => {}, onRestoreArchived: () => {},
-      onDeleteArchived: () => {}, onInspectDay: () => {}, onOpenNewHabit: () => {},
-    };
-    const html = renderToStaticMarkup(
-      <TimelineView {...props} habits={[ongoing, active, upcoming, finished]} archivedHabits={[archived]} />
-    );
-    const activeSection = html.match(/data-schedule="active".*?<\/section>/s)?.[0] ?? '';
-    const upcomingSection = html.match(/data-schedule="upcoming".*?<\/section>/s)?.[0] ?? '';
-    assert.match(activeSection, /تحدٍ نشط.*?class="tl-rail".*?اليوم/s);
-    assert.doesNotMatch(activeSection, /تحدٍ قادم/);
-    assert.match(upcomingSection, /تحدٍ قادم.*?تبدأ بعد يومين.*?class="tl-rail"/s);
-    assert.doesNotMatch(upcomingSection, /تحدٍ نشط/);
-    assert.match(html, /المجموعة.*?العادة.*?الفترة والإنجاز.*?الإجراء/s);
-    assert.match(html, /data-group="ongoing".*?عادات مستمرة بلا نهاية/s);
-    assert.match(html, /data-group="finished".*?عادات ومشاريع منتهية/s);
-    assert.match(html, /data-group="archived".*?الأرشيف/s);
-    assert.match(html, /تعديل عادة عادة مستمرة للاختبار/);
-    assert.match(html, /أرشفة عادة تحدٍ منتهٍ/);
-    assert.match(html, /استعادة عادة عادة مؤرشفة من الأرشيف/);
-    assert.doesNotMatch(html, /<details\b/);
-
-    const empty = renderToStaticMarkup(<TimelineView {...props} habits={[]} archivedHabits={[]} />);
-    assert.doesNotMatch(empty, /data-group=|data-schedule=/);
-    assert.match(empty, /ستظهر هنا عاداتك المستمرة والمنتهية والمؤرشفة/);
   });
 
   it('caps أقوى سلاسل الالتزام to the top 4 habits sorted by current streak then best streak', () => {
@@ -500,7 +414,8 @@ describe('Phase 2 Timeline', () => {
     addDaysBack('h6', 4); // current 4, longest 4
 
     const html = renderToStaticMarkup(
-      <MonthlyInsightsSection
+      <TimelineView
+        {...monthTimelineProps}
         habits={sixHabits}
         logs={streakLogs}
         excuses={{}}
@@ -508,7 +423,7 @@ describe('Phase 2 Timeline', () => {
         onInspectDay={() => {}}
       />
     );
-    const streakMatches = [...html.matchAll(/class="tl-streak"[\s\S]*?<b class="tl-identity">[\s\S]*?<\/svg>([^<]+)<\/b>/g)].map(m => m[1]);
+    const streakMatches = [...html.matchAll(/class="eq-tl-rank"[\s\S]*?<span class="eq-tl-identity">[\s\S]*?<\/svg><\/span><bdi dir="auto">([^<]+)<\/bdi>/g)].map(m => m[1]);
     assert.equal(streakMatches.length, 4);
     assert.deepEqual(streakMatches, ['Habit Two', 'Habit Four', 'Habit Six', 'Habit Three']);
   });

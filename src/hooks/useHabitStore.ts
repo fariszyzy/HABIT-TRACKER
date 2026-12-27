@@ -133,7 +133,8 @@ export function useHabitStore() {
   const [cloudLogs, setCloudLogs] = useState<HabitLogsMap>({});
   const [cloudExcuses, setCloudExcuses] = useState<HabitExcusesMap>({});
   const [cloudLogNotes, setCloudLogNotes] = useState<HabitLogNotesMap>({});
-  const [cloudDayNotes, setCloudDayNotes] = useState<DayNotesMap>({});
+  const [cloudDayNotes, setCloudDayNotes] = useState<{ uid: string; notes: DayNotesMap } | null>(null);
+  const [dayNotesReadyUid, setDayNotesReadyUid] = useState<string | null>(null);
   const [cloudLoaded, setCloudLoaded] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
@@ -145,6 +146,9 @@ export function useHabitStore() {
 
   const existingLogIdsRef = useRef<Set<string>>(new Set());
   const existingDayNoteIdsRef = useRef<Set<string>>(new Set());
+  const dayNotesAuthUidRef = useRef<string | null>(null);
+  const localDayNotesRef = useRef(localData.dayNotes);
+  localDayNotesRef.current = localData.dayNotes;
   const logWriteQueuesRef = useRef<Map<string, Promise<void>>>(new Map());
   const seqRef = useRef(0);
   const optimisticRef = useRef<Record<string, OptimisticLogOverride>>({});
@@ -165,6 +169,13 @@ export function useHabitStore() {
   // Listen to Firebase Auth state
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
+      const nextUid = nextUser?.uid ?? null;
+      if (dayNotesAuthUidRef.current !== nextUid) {
+        dayNotesAuthUidRef.current = nextUid;
+        setCloudDayNotes(null);
+        setDayNotesReadyUid(null);
+        existingDayNoteIdsRef.current = new Set();
+      }
       setUser(nextUser);
       setAuthReady(true);
       setSyncError(null);
@@ -174,11 +185,9 @@ export function useHabitStore() {
         setCloudLogs({});
         setCloudExcuses({});
         setCloudLogNotes({});
-        setCloudDayNotes({});
         setOptimisticOverrides({});
         optimisticRef.current = {};
         existingLogIdsRef.current = new Set();
-        existingDayNoteIdsRef.current = new Set();
         logWriteQueuesRef.current.clear();
       }
     });
@@ -221,11 +230,15 @@ export function useHabitStore() {
         );
         unsubDayNotes = subscribeUserDayNotes(
           uid,
-          (notesMap, existingDates) => {
+          (notesMap, existingDates, fromCache) => {
+            if (!active || auth.currentUser?.uid !== uid) return;
             existingDayNoteIdsRef.current = existingDates;
-            setCloudDayNotes(notesMap);
+            setCloudDayNotes({ uid, notes: notesMap });
+            if (!fromCache) setDayNotesReadyUid(uid);
           },
           (err) => {
+            if (!active || auth.currentUser?.uid !== uid) return;
+            setDayNotesReadyUid(null);
             setSyncError(err instanceof Error ? err.message : 'تعذر تحميل ملاحظات الأيام.');
           }
         );
@@ -256,7 +269,10 @@ export function useHabitStore() {
   const logs = mergedCloud ? mergedCloud.logs : localData.logs;
   const excuses = mergedCloud ? mergedCloud.excuses : localData.excuses;
   const logNotes = useCloudView ? cloudLogNotes : localData.logNotes;
-  const dayNotes = useCloudView ? cloudDayNotes : localData.dayNotes;
+  const dayNotesReady = authReady && (!uid || dayNotesReadyUid === uid);
+  const dayNotes = uid
+    ? (cloudDayNotes?.uid === uid ? cloudDayNotes.notes : {})
+    : (authReady ? localData.dayNotes : {});
 
   const effectiveLogsRef = useRef<HabitLogsMap>(logs);
   const effectiveExcusesRef = useRef<HabitExcusesMap>(excuses);
@@ -743,29 +759,36 @@ export function useHabitStore() {
   );
 
   const saveDayNote = useCallback(
-    async (dateKey: string, rawContent: string): Promise<void> => {
+    async (dateKey: string, rawContent: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!dayNotesReady || (auth.currentUser?.uid ?? null) !== (uid ?? null)) {
+        return { ok: false, error: 'انتظر اكتمال تحميل ملاحظات اليوم.' };
+      }
       const clean = rawContent.trim().slice(0, HABIT_CONSTRAINTS.dayNoteMaxLength);
-      if (user) {
-        const knownExists = existingDayNoteIdsRef.current.has(dateKey);
+      if (uid) {
         try {
-          const wrote = await setCloudDayNote(user.uid, dateKey, clean, knownExists);
-          if (wrote) existingDayNoteIdsRef.current.add(dateKey);
+          const knownExists = existingDayNoteIdsRef.current.has(dateKey) ? true : undefined;
+          const wrote = await setCloudDayNote(uid, dateKey, clean, knownExists);
+          if (wrote && auth.currentUser?.uid === uid) existingDayNoteIdsRef.current.add(dateKey);
         } catch {
-          setSyncError('تعذّر حفظ ملاحظة اليوم في السحابة. حاول مرة أخرى.');
+          const error = 'تعذّر حفظ ملاحظة اليوم في السحابة. حاول مرة أخرى.';
+          if (auth.currentUser?.uid === uid) setSyncError(error);
+          return { ok: false, error };
         }
       } else {
-        setLocalData((prev) => {
-          const nextDayNotes = { ...prev.dayNotes };
-          if (clean) {
-            nextDayNotes[dateKey] = clean;
-          } else {
-            delete nextDayNotes[dateKey];
-          }
-          return { ...prev, dayNotes: nextDayNotes };
-        });
+        const nextDayNotes = { ...localDayNotesRef.current };
+        if (clean) nextDayNotes[dateKey] = clean;
+        else delete nextDayNotes[dateKey];
+        try {
+          localStorage.setItem(LOCAL_DAY_NOTES_KEY, JSON.stringify(nextDayNotes));
+        } catch {
+          return { ok: false, error: 'تعذّر حفظ ملاحظة اليوم على هذا الجهاز.' };
+        }
+        localDayNotesRef.current = nextDayNotes;
+        setLocalData(prev => ({ ...prev, dayNotes: nextDayNotes }));
       }
+      return { ok: true };
     },
-    [user]
+    [dayNotesReady, uid]
   );
 
   const handleGoogleSignIn = useCallback(async () => {
@@ -986,6 +1009,7 @@ export function useHabitStore() {
     excuses,
     logNotes,
     dayNotes,
+    dayNotesReady,
     isDemoSeedOnly,
     localHabitCount: localData.habits.length,
     unsyncedLocalCount,

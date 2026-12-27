@@ -169,17 +169,17 @@ export function subscribeUserLogs(
 
 export function subscribeUserDayNotes(
   uid: string,
-  onData: (dayNotes: DayNotesMap, existingDateKeys: Set<string>) => void,
+  onData: (dayNotes: DayNotesMap, existingDateKeys: Set<string>, fromCache: boolean) => void,
   onError: (err: unknown) => void
 ): () => void {
   const path = `users/${uid}/dayNotes`;
   const q = query(
     collection(db, 'users', uid, 'dayNotes'),
-    where('ownerId', '==', uid),
-    limit(200)
+    where('ownerId', '==', uid)
   );
   return onSnapshot(
     q,
+    { includeMetadataChanges: true },
     (snapshot) => {
       const map: DayNotesMap = {};
       const existingDateKeys = new Set<string>();
@@ -194,7 +194,7 @@ export function subscribeUserDayNotes(
           map[data.dateKey] = data.content;
         }
       }
-      onData(map, existingDateKeys);
+      onData(map, existingDateKeys, snapshot.metadata.fromCache);
     },
     (error) => {
       try {

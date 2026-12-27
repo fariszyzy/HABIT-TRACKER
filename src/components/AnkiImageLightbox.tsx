@@ -71,7 +71,7 @@ export function AnkiImageLightbox({ image, onClose }: AnkiImageLightboxProps) {
       ref={dialogRef}
       data-testid="anki-image-lightbox"
       aria-label={image.alt ? `معاينة الصورة: ${image.alt}` : 'معاينة الصورة بالحجم الكامل'}
-      className="anki-lightbox-dialog m-0 h-dvh max-h-none w-screen max-w-none bg-transparent p-0 text-white backdrop:bg-black/80 backdrop:backdrop-blur-sm"
+      className="eq-anki-overlay anki-lightbox-dialog m-0 h-dvh max-h-none w-screen max-w-none bg-transparent p-0 text-white backdrop:bg-black/80 backdrop:backdrop-blur-sm"
       onCancel={event => {
         event.preventDefault();
         onClose();

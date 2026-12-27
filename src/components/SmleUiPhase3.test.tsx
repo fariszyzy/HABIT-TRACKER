@@ -6,9 +6,10 @@ import {
   formatExamCountdownParts,
   getSmleStatusCounts,
   groupSmleQueue,
-  SmleView,
-  type SmleViewProps,
-} from './SmleView.tsx';
+} from '../utils/smlePresentation';
+import { SmleView, type SmleViewProps } from './SmleView.tsx';
+import { SmleRatingChoices, SmleRetrievalModal } from './SmleRetrievalModal';
+import { createSmleNoteDrafts, smleNoteKey } from './smle/smleNoteDrafts';
 import {
   analyzeBulkLectureLines,
   parseBulkLectureLines,
@@ -20,7 +21,7 @@ import {
   formatMaxIntervalLabel,
   SmleSettingsDrawer,
 } from './SmleSettingsDrawer.tsx';
-import { createDefaultSmleSettings, createNewFsrsState, sortLecturesByPriority } from '../lib/fsrs.ts';
+import { createDefaultSmleSettings, createNewFsrsState, formatCompactInterval, previewFsrsRatings, sortLecturesByPriority } from '../lib/fsrs.ts';
 import { createDeterministicSmleSeed } from '../utils/smleSeedData.ts';
 import type { LectureTopic } from '../types/smle.ts';
 
@@ -73,15 +74,16 @@ describe('Phase 3 SMLE Review UI overhaul', () => {
       />
     );
 
-    assert.match(html, /class="smle-header"/);
+    assert.match(html, /class="eq-smle-subbar"/);
+    assert.match(html, /class="eq-smle-tabs-grid".*class="eq-smle-book".*class="eq-smle-rail".*class="eq-smle-main".*class="eq-smle-folio"/s);
     assert.match(html, />مراجعة SMLE</);
     assert.match(html, /data-testid="smle-daily-progress"/);
-    assert.match(html, /smle-goal-ring/);
-    assert.match(html, /--pct:50%/);
-    assert.match(html, /1 \/ 2/);
+    assert.match(html, /role="progressbar"[^>]*aria-valuemax="2"[^>]*aria-valuenow="1"/);
+    assert.match(html, /stroke-dasharray="50 100"/);
+    assert.match(html, /1 من 2 منجزة/);
     assert.match(html, /data-testid="smle-exam-countdown"/);
     assert.match(html, /متبقي/);
-    assert.match(html, /730 يوماً/);
+    assert.match(html, /730<\/bdi> <span>يوماً/);
     assert.match(html, /data-testid="smle-add-lecture-btn"/);
     assert.doesNotMatch(html, /data-testid="smle-settings-btn"/);
 
@@ -109,17 +111,17 @@ describe('Phase 3 SMLE Review UI overhaul', () => {
     assert.equal(counts.new, 2);   // Peds Asthma, MDD
     assert.equal(counts.solid, 1); // Appendicitis (95%)
 
-    const readyOnly = filterSmleQueue(prioritized, 'ready', 'ALL', '');
+    const readyOnly = filterSmleQueue(prioritized, 'ready', null, '');
     assert.equal(readyOnly.length, 3);
     assert.ok(readyOnly.every((i) => i.decayBand === 'critical' || i.decayBand === 'fading'));
 
-    const newOnly = filterSmleQueue(prioritized, 'new', 'ALL', '');
+    const newOnly = filterSmleQueue(prioritized, 'new', null, '');
     assert.deepEqual(
       newOnly.map((i) => i.lecture.id).sort(),
       ['smle_mdd_ssri', 'smle_peds_asthma']
     );
 
-    const solidOnly = filterSmleQueue(prioritized, 'solid', 'ALL', '');
+    const solidOnly = filterSmleQueue(prioritized, 'solid', null, '');
     assert.deepEqual(
       solidOnly.map((i) => i.lecture.id),
       ['smle_appendicitis']
@@ -128,11 +130,11 @@ describe('Phase 3 SMLE Review UI overhaul', () => {
     const imOnly = filterSmleQueue(prioritized, 'all', 'Internal Medicine', '');
     assert.equal(imOnly.length, 2);
 
-    const notesSearch = filterSmleQueue(prioritized, 'all', 'ALL', 'mgso4');
+    const notesSearch = filterSmleQueue(prioritized, 'all', null, 'mgso4');
     assert.equal(notesSearch.length, 1);
     assert.equal(notesSearch[0].lecture.id, 'smle_peds_asthma');
 
-    const titleSpecSearch = filterSmleQueue(prioritized, 'all', 'ALL', 'magnesium sulfate');
+    const titleSpecSearch = filterSmleQueue(prioritized, 'all', null, 'magnesium sulfate');
     assert.equal(titleSpecSearch.length, 1);
     assert.equal(titleSpecSearch[0].lecture.id, 'smle_preeclampsia');
 
@@ -151,7 +153,7 @@ describe('Phase 3 SMLE Review UI overhaul', () => {
     // Add a safe obsidian:// link and an unsafe javascript: link to verify link safety
     const lecturesWithLinks: LectureTopic[] = seed.lectures.map((l) =>
       l.id === 'smle_hf_mgmt'
-        ? { ...l, resourceLink: 'obsidian://open?vault=SMLE&file=HF' }
+        ? { ...l, resourceLink: 'obsidian://open?vault=SMLE&file=HF', fsrs: { ...l.fsrs, reps: 143 }, reviewHistory: [] }
         : l.id === 'smle_dka_protocol'
           ? { ...l, resourceLink: 'javascript:alert(1)' }
           : l
@@ -175,10 +177,10 @@ describe('Phase 3 SMLE Review UI overhaul', () => {
     assert.ok(rets[0] <= rets[1] && rets[1] <= rets[2]);
 
     assert.equal(groups[1].title, 'محاضرات جديدة');
-    assert.equal(groups[2].title, 'راسخة — لا تحتاج مراجعة اليوم');
+    assert.equal(groups[2].title, 'محاضرات راسخة');
 
     // Empty group omission check
-    const onlyNewGroups = groupSmleQueue(filterSmleQueue(prioritized, 'new', 'ALL', ''));
+    const onlyNewGroups = groupSmleQueue(filterSmleQueue(prioritized, 'new', null, ''));
     assert.deepEqual(
       onlyNewGroups.map((g) => g.key),
       ['new']
@@ -196,9 +198,12 @@ describe('Phase 3 SMLE Review UI overhaul', () => {
       />
     );
     assert.match(listHtml, /data-view-mode="list"/);
-    assert.match(listHtml, /smle-lecture-list/);
+    assert.match(listHtml, /eq-smle-list/);
+    assert.match(listHtml, /data-testid="smle-view-grid"/);
     assert.match(listHtml, /dir="ltr"/);
-    assert.match(listHtml, /smle-ar-meta/);
+    assert.match(listHtml, /eq-smle-row-meta/);
+    assert.match(listHtml, /role="img"[^>]*title="143 مراجعة"[^>]*>(?:<span class="eq-smle-pip" data-filled="true" aria-hidden="true"><\/span>){5}/);
+    assert.match(listHtml, /data-testid="smle-inspector" data-lecture="smle_hf_mgmt".*?data-tone="danger".*?تلاشي عالٍ.*?143×.*?متأخرة/s);
     assert.match(listHtml, /استرجاع الآن/);
     assert.match(listHtml, /ابدأ الاسترجاع/);
     assert.match(listHtml, /مراجعة مبكرة/);
@@ -271,7 +276,12 @@ describe('Phase 3 SMLE Review UI overhaul', () => {
     const editHtml = renderToStaticMarkup(
       <SmleLectureDrawer
         open
-        editingLecture={seed.lectures[0]}
+        editingLecture={{
+          ...seed.lectures[0],
+          reviewHistory: [1, 2, 3, 4, 5, 6].map(day => ({
+            date: `2026-12-0${day}`, mode: 'blurt', rating: 3, retrievabilityAtReview: 80,
+          })),
+        }}
         todayKey={TODAY}
         existingSpecialties={[]}
         onClose={() => {}}
@@ -284,6 +294,9 @@ describe('Phase 3 SMLE Review UI overhaul', () => {
     assert.doesNotMatch(editHtml, /data-testid="smle-drawer-mode-bulk"/);
     assert.match(editHtml, /تعديل المحاضرة/);
     assert.match(editHtml, /data-testid="smle-delete-lecture-btn"/);
+    assert.match(editHtml, /<details[^>]*data-testid="smle-memory-summary"/);
+    assert.match(editHtml, /data-testid="smle-reset-schedule-btn"/);
+    assert.equal((editHtml.match(/data-testid="smle-review-history-entry"/g) ?? []).length, 5);
     assert.match(editHtml, /حفظ التعديلات/);
   });
 
@@ -315,7 +328,7 @@ describe('Phase 3 SMLE Review UI overhaul', () => {
       />
     );
 
-    assert.match(html, /class="smle-slider-wrap" dir="ltr" data-testid="smle-retention-slider-wrap"/);
+    assert.match(html, /class="eq-smle-slider" dir="ltr" data-testid="smle-retention-slider-wrap"/);
     assert.match(html, /id="smle-retention-range"[^>]*min="80"[^>]*max="92"[^>]*step="1"[^>]*value="87"/);
     assert.match(html, /87%/);
     assert.match(html, /80% \(أخف\)/);
@@ -332,6 +345,74 @@ describe('Phase 3 SMLE Review UI overhaul', () => {
     assert.match(html, /data-testid="smle-import-json-btn"/);
     assert.match(html, /بعد سنة/);
     assert.match(html, /بعد سنتين/);
+  });
+
+  it('keeps Blurt reference material hidden and all four real FSRS interval previews available', () => {
+    const seed = createDeterministicSmleSeed(TODAY);
+    const lecture = { ...seed.lectures[0], highYieldNotes: 'hidden fixture notes', resourceLink: 'https://example.test/source' };
+    const modal = renderToStaticMarkup(<SmleRetrievalModal lecture={lecture} settings={seed.settings}
+      todayKey={TODAY} onClose={() => {}} onSubmitReview={async () => {}} />);
+    assert.match(modal, /التسميع الحر · Blurt/);
+    assert.match(modal, /بنك الأسئلة · QBank/);
+    assert.match(modal, /aria-expanded="false"[^>]*aria-controls="smle-reference"/);
+    assert.doesNotMatch(modal, /hidden fixture notes|example.test/);
+    const previews = previewFsrsRatings(lecture.fsrs, TODAY, {
+      request_retention: seed.settings.desiredRetention, maximum_interval: seed.settings.maxInterval,
+    });
+    const ratings = renderToStaticMarkup(<SmleRatingChoices previews={previews} submitting={false} onRate={() => {}} />);
+    const names = ['again', 'hard', 'good', 'easy'];
+    for (const rating of [1, 2, 3, 4] as const) {
+      const start = ratings.indexOf(`data-testid="fsrs-rate-${names[rating - 1]}"`);
+      assert.ok(start >= 0);
+      assert.ok(ratings.slice(start, ratings.indexOf('</button>', start)).includes(formatCompactInterval(previews[rating].intervalDays)));
+    }
+  });
+
+  it('keeps cloud notes read-only until account and authoritative lecture snapshot are ready', () => {
+    const notes = { uid: 'accountA', authReady: true, cloudReady: false, drafts: createSmleNoteDrafts(),
+      save: async () => { assert.fail('mount must never save'); } };
+    const input = (html: string) => html.match(/<textarea [^>]*data-testid="smle-note-input"[^>]*>/)?.[0];
+    const cached = renderToStaticMarkup(<SmleView {...makeSmleViewProps({ notes })} />);
+    const signingIn = renderToStaticMarkup(<SmleView {...makeSmleViewProps({
+      notes: { ...notes, authReady: false, cloudReady: true },
+    })} />);
+    const ready = renderToStaticMarkup(<SmleView {...makeSmleViewProps({ notes: { ...notes, cloudReady: true } })} />);
+    assert.match(input(cached) ?? '', /readonly/i);
+    assert.match(input(signingIn) ?? '', /readonly/i);
+    assert.doesNotMatch(input(ready) ?? '', /readonly/i);
+    assert.match(ready, /حفظ تلقائي/);
+    assert.doesNotMatch(ready, /تم الحفظ/);
+  });
+
+  it('keeps failed notes isolated by user and lecture, then acknowledges only a successful write', async () => {
+    const drafts = createSmleNoteDrafts();
+    const key = smleNoteKey('accountA', 'lecture');
+    const otherAccount = smleNoteKey('accountB', 'lecture');
+    const otherLecture = smleNoteKey('accountA', 'other');
+    await drafts.save(key, async () => { assert.fail('missing drafts must never save'); });
+    drafts.edit(key, '  draft note  ');
+    await drafts.save(key, async () => ({ ok: false, error: 'denied' }));
+    assert.deepEqual(drafts.get(key), { text: '  draft note  ', status: 'failed', error: 'denied' });
+    assert.equal(drafts.get(otherAccount), undefined);
+    assert.equal(drafts.get(otherLecture), undefined);
+    await drafts.save(key, async text => { assert.equal(text, 'draft note'); return { ok: true }; });
+    assert.equal(drafts.get(key)?.status, 'saved');
+    drafts.acknowledge(key, 'prior snapshot');
+    assert.equal(drafts.get(key)?.text, 'draft note');
+    drafts.acknowledge(key, 'draft note');
+    assert.equal(drafts.get(key)?.status, 'synced');
+  });
+
+  it('preserves typing during a pending notes write for the next save', async () => {
+    const drafts = createSmleNoteDrafts();
+    const key = smleNoteKey('account', 'lecture');
+    let resolve!: (value: { ok: boolean }) => void;
+    drafts.edit(key, 'first edit');
+    const firstSave = drafts.save(key, () => new Promise(accept => { resolve = accept; }));
+    drafts.edit(key, 'next edit');
+    resolve({ ok: true });
+    await firstSave;
+    assert.deepEqual(drafts.get(key), { status: 'dirty', text: 'next edit' });
   });
 
   it('6. preserves medical titles starting with numbers, deduplicates case-insensitively, and reports >100 cap', () => {

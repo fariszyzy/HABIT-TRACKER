@@ -111,16 +111,22 @@ export const AutoGrowTextarea = React.forwardRef<HTMLTextAreaElement, AutoGrowTe
       const el = innerRef.current;
       if (!el || typeof ResizeObserver === 'undefined') return;
       let prevWidth = el.clientWidth;
+      let resizeFrame = 0;
       const observer = new ResizeObserver(() => {
         if (!innerRef.current) return;
         const w = innerRef.current.clientWidth;
         if (w !== prevWidth) {
           prevWidth = w;
-          resizeNow(false);
+          // Apply the height outside ResizeObserver delivery so WebKit can finish its layout pass.
+          cancelAnimationFrame(resizeFrame);
+          resizeFrame = requestAnimationFrame(() => resizeNow(false));
         }
       });
       observer.observe(el);
-      return () => observer.disconnect();
+      return () => {
+        observer.disconnect();
+        cancelAnimationFrame(resizeFrame);
+      };
     }, [resizeNow]);
 
     const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {

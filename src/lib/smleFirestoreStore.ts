@@ -30,6 +30,12 @@ import { ensureUserProfile } from './firestoreStore';
 
 const VALID_STATES: readonly FsrsCardState[] = ['new', 'learning', 'review', 'relearning'];
 
+export type SmleNotesSaveOutcome = { ok: boolean; error?: string };
+
+export function sanitizeSmleNotes(notes: string): string {
+  return notes.trim().slice(0, SMLE_CONSTRAINTS.highYieldNotesMaxLength);
+}
+
 function clampInt(val: number, min: number, max: number): number {
   if (!Number.isFinite(val)) return min;
   return Math.min(max, Math.max(min, Math.round(val)));
@@ -44,9 +50,7 @@ export function sanitizeLectureFormInput(raw: LectureFormInput): LectureFormInpu
   const title = (raw.title || '').trim().slice(0, SMLE_CONSTRAINTS.titleMaxLength);
   const specialty =
     (raw.specialty || '').trim().slice(0, SMLE_CONSTRAINTS.specialtyMaxLength) || 'Other';
-  const highYieldNotes = (raw.highYieldNotes || '')
-    .trim()
-    .slice(0, SMLE_CONSTRAINTS.highYieldNotesMaxLength);
+  const highYieldNotes = sanitizeSmleNotes(raw.highYieldNotes || '');
   const resourceLink = (raw.resourceLink || '')
     .trim()
     .slice(0, SMLE_CONSTRAINTS.resourceLinkMaxLength);
@@ -196,7 +200,7 @@ export async function hasAnyCloudSmleLectures(uid: string): Promise<boolean> {
 export function subscribeSmleLectures(
   uid: string,
   todayKey: string,
-  onData: (lectures: LectureTopic[]) => void,
+  onData: (lectures: LectureTopic[], fromCache: boolean) => void,
   onError: (err: unknown) => void
 ): () => void {
   const path = `users/${uid}/smleLectures`;
@@ -207,6 +211,7 @@ export function subscribeSmleLectures(
   );
   return onSnapshot(
     q,
+    { includeMetadataChanges: true },
     (snapshot) => {
       const items: LectureTopic[] = snapshot.docs.map((d) => {
         const data = d.data();
@@ -225,7 +230,7 @@ export function subscribeSmleLectures(
           createdAtKey,
         };
       });
-      onData(items);
+      onData(items, snapshot.metadata.fromCache);
     },
     (error) => {
       try {
@@ -340,6 +345,20 @@ export async function updateCloudSmleLecture(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateCloudSmleLectureNotes(
+  uid: string, lectureId: string, notes: string,
+): Promise<SmleNotesSaveOutcome> {
+  try {
+    await updateDoc(doc(db, 'users', uid, 'smleLectures', lectureId), {
+      highYieldNotes: sanitizeSmleNotes(notes),
+      updatedAt: serverTimestamp(),
+    });
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'تعذّر حفظ ملاحظات المحاضرة.' };
   }
 }
 
