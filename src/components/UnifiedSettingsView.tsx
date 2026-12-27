@@ -21,7 +21,21 @@ import type { useAnkiStore } from '../hooks/useAnkiStore';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { ThemePreference } from '../hooks/useThemeMode';
 import { checkForPwaUpdate, forceRefreshPwaShell } from '../lib/pwaUpdate';
-import type { Habit } from '../types/habit';
+import {
+  PUSH_STATE_CHANGED_EVENT,
+  dispatchPushStateChanged,
+  getNotificationPlatformInfo,
+  getPushDeliveryMode,
+  readNotificationPermissionState,
+  requestReminderPermission,
+  resolvePushServiceBaseUrl,
+  sendCloudPushTest,
+  showReminderNotification,
+  subscribeToWebPush,
+  type NotificationPermissionState,
+  type PushDeliveryMode,
+} from '../lib/reminderNotifications';
+import { HABIT_CONSTRAINTS, type Habit } from '../types/habit';
 import type { SmleSettings } from '../types/smle';
 import {
   AnkiSettingsView,
@@ -112,13 +126,440 @@ const THEME_CHOICES: {
   { id: 'system', label: 'النظام', ariaLabel: 'اتّباع مظهر النظام', Icon: Monitor },
 ];
 
-type NotificationState = 'granted' | 'denied' | 'default' | 'unsupported';
+function HabitRemindersCard({
+  todayKey,
+  habits,
+  onUpdateHabitReminder,
+}: {
+  todayKey: string;
+  habits: Habit[];
+  onUpdateHabitReminder: (habitId: string, reminderTime: string) => Promise<void>;
+}) {
+  const [permission, setPermission] = useState<NotificationPermissionState>(() =>
+    readNotificationPermissionState()
+  );
+  const [deliveryMode, setDeliveryMode] = useState<PushDeliveryMode>(() => getPushDeliveryMode());
+  const [pushConfigured, setPushConfigured] = useState<boolean>(() =>
+    Boolean(resolvePushServiceBaseUrl())
+  );
+  const [platformInfo, setPlatformInfo] = useState(() => getNotificationPlatformInfo());
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [isActivating, setIsActivating] = useState(false);
+  const [isTesting, setIsTesting] = useState(false);
+  const [draftTimes, setDraftTimes] = useState<Record<string, string>>({});
+  const [editingIds, setEditingIds] = useState<Record<string, boolean>>({});
+  const latestDraftRef = useRef<Record<string, string>>({});
+  const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const [notice, setNotice] = useState<{ text: string; tone: 'neutral' | 'ok' | 'error' } | null>(
+    null
+  );
 
-function readNotificationState(): NotificationState {
-  if (typeof window === 'undefined' || typeof Notification === 'undefined') {
-    return 'unsupported';
-  }
-  return Notification.permission;
+  useEffect(() => {
+    const refreshStatus = () => {
+      setPermission(readNotificationPermissionState());
+      setDeliveryMode(getPushDeliveryMode());
+      setPushConfigured(Boolean(resolvePushServiceBaseUrl()));
+      setPlatformInfo(getNotificationPlatformInfo());
+    };
+    refreshStatus();
+    if (typeof window === 'undefined') return;
+    window.addEventListener(PUSH_STATE_CHANGED_EVENT, refreshStatus);
+    window.addEventListener('focus', refreshStatus);
+    return () => {
+      window.removeEventListener(PUSH_STATE_CHANGED_EVENT, refreshStatus);
+      window.removeEventListener('focus', refreshStatus);
+    };
+  }, []);
+
+  const openTimeEditor = (habitId: string) => {
+    setEditingIds((prev) => ({ ...prev, [habitId]: true }));
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        const input = inputRefs.current[habitId];
+        if (!input) return;
+        input.focus();
+        try {
+          (input as HTMLInputElement & { showPicker?: () => void }).showPicker?.();
+        } catch {
+          // Browsers without showPicker or requiring direct gesture fall back to focused input
+        }
+      });
+    }
+  };
+
+  const closeTimeEditor = (habitId: string) => {
+    setEditingIds((prev) => {
+      if (!prev[habitId]) return prev;
+      const next = { ...prev };
+      delete next[habitId];
+      return next;
+    });
+  };
+
+  const handleActivateNotifications = async () => {
+    if (isActivating) return;
+    setIsActivating(true);
+    setNotice(null);
+    try {
+      const currentPlatform = getNotificationPlatformInfo();
+      setPlatformInfo(currentPlatform);
+      if (currentPlatform.requiresHomeScreenInstall) {
+        setNotice({
+          tone: 'error',
+          text: 'افتح التطبيق من الشاشة الرئيسية للآيباد لتفعيل الإشعارات.',
+        });
+        return;
+      }
+
+      const permResult =
+        readNotificationPermissionState() === 'granted'
+          ? { permission: 'granted' as const }
+          : await requestReminderPermission();
+      setPermission(permResult.permission);
+
+      if (permResult.permission === 'unsupported') {
+        setNotice({
+          tone: 'error',
+          text: permResult.error ?? 'هذا المتصفح لا يدعم الإشعارات.',
+        });
+        return;
+      }
+
+      if (permResult.permission === 'denied') {
+        setNotice({
+          tone: 'error',
+          text: 'تم رفض الإشعارات من المتصفح. يمكنك السماح بها لاحقاً من إعدادات الموقع أو الجهاز.',
+        });
+        return;
+      }
+
+      if (permResult.permission !== 'granted') {
+        setNotice({
+          tone: 'neutral',
+          text: 'لم يتم منح إذن الإشعارات بعد. اضغط «تفعيل الإشعارات» للموافقة.',
+        });
+        return;
+      }
+
+      const hasPushUrl = Boolean(resolvePushServiceBaseUrl());
+      setPushConfigured(hasPushUrl);
+      if (hasPushUrl) {
+        const subResult = await subscribeToWebPush({
+          habits,
+          logs: {},
+          excuses: {},
+          todayKey,
+        });
+        setDeliveryMode(subResult.mode);
+        if (subResult.ok) {
+          setNotice({
+            tone: 'ok',
+            text: 'تم تفعيل إشعارات الخلفية (Web Push) ومزامنة تذكيراتك بنجاح.',
+          });
+        } else {
+          setNotice({
+            tone: 'error',
+            text: `تم منح الإذن داخل التطبيق، لكن تعذّر تفعيل إشعارات الخلفية: ${subResult.error ?? 'خطأ غير معروف.'}`,
+          });
+        }
+      } else {
+        setDeliveryMode('local-sw');
+        setNotice({
+          tone: 'ok',
+          text: 'تم تفعيل الإشعارات داخل التطبيق عبر Service Worker. ستعمل إشعارات الخلفية فور ربط خادم الإشعارات.',
+        });
+      }
+    } finally {
+      setIsActivating(false);
+    }
+  };
+
+  const handleSendTestNotification = async () => {
+    if (isTesting || permission !== 'granted') return;
+    setIsTesting(true);
+    setNotice(null);
+    try {
+      const localResult = await showReminderNotification({
+        title: 'إيقاع — إشعار تجريبي',
+        body: 'ممتاز! إشعارات إيقاع تعمل بنجاح على هذا الجهاز.',
+        tag: `eqaa-test-${Date.now()}`,
+        url: '/',
+      });
+
+      const activePush = getPushDeliveryMode() === 'web-push-active';
+      if (activePush) {
+        const cloudResult = await sendCloudPushTest();
+        if (localResult.delivered && cloudResult.ok) {
+          setNotice({
+            tone: 'ok',
+            text: 'تم إرسال الإشعار التجريبي محلياً وعبر خادم إشعارات الخلفية بنجاح.',
+          });
+        } else if (localResult.delivered && !cloudResult.ok) {
+          setNotice({
+            tone: 'error',
+            text: `نجح الإشعار المحلي، لكن تعذّر اختبار خادم الخلفية: ${cloudResult.error ?? 'خطأ غير معروف.'}`,
+          });
+        } else if (!localResult.delivered && cloudResult.ok) {
+          setNotice({
+            tone: 'ok',
+            text: `تم إرسال اختبار خادم الخلفية بنجاح (تنبيه محلي: ${localResult.error ?? 'تعذّر العرض'}).`,
+          });
+        } else {
+          setNotice({
+            tone: 'error',
+            text: `تعذّر إرسال الإشعار التجريبي: ${localResult.error ?? cloudResult.error ?? 'خطأ غير معروف.'}`,
+          });
+        }
+        return;
+      }
+
+      if (localResult.delivered) {
+        setNotice({
+          tone: 'ok',
+          text:
+            localResult.channel === 'sw'
+              ? 'تم إرسال إشعار تجريبي عبر Service Worker بنجاح.'
+              : 'تم إرسال إشعار تجريبي عبر المتصفح بنجاح.',
+        });
+      } else {
+        setNotice({
+          tone: 'error',
+          text: `تعذّر عرض الإشعار التجريبي: ${localResult.error ?? 'خطأ غير معروف.'}`,
+        });
+      }
+    } finally {
+      setIsTesting(false);
+    }
+  };
+
+  const handleChangeTime = async (habitId: string, time: string) => {
+    const trimmed = time.trim();
+    if (trimmed && !HABIT_CONSTRAINTS.reminderTimePattern.test(trimmed)) {
+      setNotice({
+        tone: 'error',
+        text: 'صيغة وقت التذكير غير صحيحة (استخدم HH:MM بنظام 24 ساعة).',
+      });
+      return;
+    }
+
+    latestDraftRef.current[habitId] = trimmed;
+    setDraftTimes((prev) => ({ ...prev, [habitId]: trimmed }));
+    setBusyId(habitId);
+    setNotice(null);
+    try {
+      await onUpdateHabitReminder(habitId, trimmed);
+      dispatchPushStateChanged();
+      if (latestDraftRef.current[habitId] === trimmed) {
+        delete latestDraftRef.current[habitId];
+        setDraftTimes((prev) => {
+          if (!(habitId in prev)) return prev;
+          const next = { ...prev };
+          delete next[habitId];
+          return next;
+        });
+      }
+    } catch {
+      if (latestDraftRef.current[habitId] === trimmed) {
+        delete latestDraftRef.current[habitId];
+        setDraftTimes((prev) => {
+          if (!(habitId in prev)) return prev;
+          const next = { ...prev };
+          delete next[habitId];
+          return next;
+        });
+      }
+      setNotice({ tone: 'error', text: 'تعذّر حفظ وقت التذكير. حاول مرة أخرى.' });
+    } finally {
+      setBusyId((current) => (current === habitId ? null : current));
+    }
+  };
+
+  const permissionBadge = platformInfo.requiresHomeScreenInstall
+    ? { className: 'anki-status-pill anki-status-pill-warn', label: 'افتح من الشاشة الرئيسية' }
+    : permission === 'granted' && deliveryMode === 'web-push-active'
+      ? { className: 'anki-status-pill anki-status-pill-ok', label: 'مفعّلة (إشعارات الخلفية Web Push)' }
+      : permission === 'granted'
+        ? {
+            className: 'anki-status-pill anki-status-pill-ok',
+            label: 'مفعّلة (داخل التطبيق فقط — بانتظار خادم الإشعارات)',
+          }
+        : permission === 'denied'
+          ? { className: 'anki-status-pill anki-status-pill-warn', label: 'مرفوضة من المتصفح' }
+          : permission === 'unsupported'
+            ? { className: 'anki-status-pill anki-status-pill-muted', label: 'غير مدعومة' }
+            : { className: 'anki-status-pill anki-status-pill-muted', label: 'غير مفعّلة' };
+
+  const showActivateBtn =
+    !platformInfo.requiresHomeScreenInstall &&
+    (permission === 'default' ||
+      (permission === 'granted' && pushConfigured && deliveryMode !== 'web-push-active'));
+
+  return (
+    <section className="anki-s-card" data-testid="settings-habit-reminders-card">
+      <div className="anki-s-card-header">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="us-group-icon" aria-hidden="true">
+            <Bell className="w-4 h-4" />
+          </span>
+          <div className="min-w-0">
+            <h2 className="anki-s-card-title">تذكيرات العادات</h2>
+            <p className="anki-s-card-subtitle">
+              تنبيه لطيف عبر Service Worker إذا كانت العادة مجدولة اليوم ولم تكتمل أو تُعذر بعد.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span data-testid="settings-notification-status" className={permissionBadge.className}>
+            <span className="anki-status-dot" aria-hidden="true" />
+            <span>{permissionBadge.label}</span>
+          </span>
+          {showActivateBtn && (
+            <button
+              type="button"
+              disabled={isActivating}
+              data-testid="settings-notification-request-btn"
+              onClick={() => void handleActivateNotifications()}
+              className="anki-v3-btn anki-v3-btn-primary !min-h-8 !px-3 !text-xs"
+            >
+              {isActivating
+                ? 'جاري التفعيل...'
+                : permission === 'granted'
+                  ? 'تفعيل إشعارات الخلفية'
+                  : 'تفعيل الإشعارات'}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={permission !== 'granted' || isTesting}
+            data-testid="settings-notification-test-btn"
+            onClick={() => void handleSendTestNotification()}
+            className="anki-v3-btn !min-h-8 !px-3 !text-xs"
+          >
+            {isTesting ? 'جاري الإرسال...' : 'إرسال إشعار تجريبي'}
+          </button>
+        </div>
+      </div>
+
+      {platformInfo.requiresHomeScreenInstall && (
+        <p
+          role="status"
+          data-testid="settings-ios-install-hint"
+          className="us-banner"
+          style={{
+            borderColor: 'var(--anki-amber-border)',
+            backgroundColor: 'var(--anki-amber-bg)',
+            color: 'var(--anki-amber)',
+          }}
+        >
+          افتح التطبيق من الشاشة الرئيسية للآيباد لتفعيل الإشعارات (اضغط زر المشاركة ثم «إضافة إلى الشاشة الرئيسية»، وبعدها افتح «إيقاع» من الأيقونة المثبّتة).
+        </p>
+      )}
+
+      {!platformInfo.requiresHomeScreenInstall && permission === 'denied' && (
+        <p
+          role="status"
+          data-testid="settings-notification-denied-hint"
+          className="us-banner"
+        >
+          تم رفض إذن الإشعارات سابقاً. لإعادة تفعيلها، افتح إعدادات المتصفح أو إعدادات الآيباد ثم اسمح بالإشعارات لتطبيق «إيقاع».
+        </p>
+      )}
+
+      {notice && (
+        <p
+          role={notice.tone === 'error' ? 'alert' : 'status'}
+          data-testid="settings-notification-notice"
+          className={`us-banner${notice.tone === 'ok' ? ' us-banner-ok' : ''}`}
+          style={
+            notice.tone === 'error'
+              ? {
+                  borderColor: 'var(--eq-danger-bd)',
+                  backgroundColor: 'var(--eq-danger-bg)',
+                  color: 'var(--eq-danger)',
+                }
+              : undefined
+          }
+        >
+          {notice.text}
+        </p>
+      )}
+
+      {habits.length === 0 ? (
+        <p className="text-xs text-[var(--anki-text-muted)]">
+          لا توجد عادات نشطة حالياً. أضف عادة لتحديد وقت تذكير يومي لها.
+        </p>
+      ) : (
+        <div className="anki-s-rows">
+          {habits.map((habit) => {
+            const isBusy = busyId === habit.id;
+            const displayedTime = habit.id in draftTimes ? draftTimes[habit.id] : habit.reminderTime;
+            const isEditing = Boolean(editingIds[habit.id]);
+            const showTimeInput = Boolean(displayedTime) || isEditing;
+            return (
+              <div key={habit.id} className="anki-s-row" data-testid={`settings-reminder-row-${habit.id}`}>
+                <div className="anki-s-row-meta">
+                  <span className="anki-s-row-label">{habit.title}</span>
+                  <span className="anki-s-row-hint">
+                    {displayedTime
+                      ? `تذكير يومي عند ${displayedTime} (اضغط إلغاء لحذفه).`
+                      : 'دون تذكير حالياً — اضغط لإضافة وقت تذكير يومي.'}
+                  </span>
+                </div>
+                <div className="anki-s-row-control">
+                  {showTimeInput ? (
+                    <>
+                      <input
+                        ref={(el) => {
+                          inputRefs.current[habit.id] = el;
+                        }}
+                        type="time"
+                        dir="ltr"
+                        aria-label={`وقت تذكير ${habit.title}`}
+                        data-testid={`settings-reminder-time-${habit.id}`}
+                        value={displayedTime}
+                        onChange={(event) => {
+                          const nextVal = event.target.value;
+                          void handleChangeTime(habit.id, nextVal);
+                          if (!nextVal) closeTimeEditor(habit.id);
+                        }}
+                        className="anki-v3-input !w-[132px] tabular-nums"
+                      />
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        aria-label={displayedTime ? `إلغاء تذكير ${habit.title}` : `إغلاق اختيار وقت ${habit.title}`}
+                        data-testid={displayedTime ? `settings-reminder-clear-${habit.id}` : `settings-reminder-cancel-${habit.id}`}
+                        onClick={() => {
+                          closeTimeEditor(habit.id);
+                          if (displayedTime) void handleChangeTime(habit.id, '');
+                        }}
+                        className="anki-v3-btn !min-h-10 !px-3 !text-xs"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>إلغاء</span>
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      aria-label={`إضافة تذكير لعادة ${habit.title}`}
+                      data-testid={`settings-reminder-add-${habit.id}`}
+                      onClick={() => openTimeEditor(habit.id)}
+                      className="anki-v3-btn !min-h-10 !px-3.5 !text-xs gap-1.5"
+                    >
+                      <BellPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>إضافة تذكير</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
 }
 
 function getReturnLabel(target: SettingsReturnTarget): string {
@@ -506,227 +947,6 @@ function GeneralSettingsSection({
   );
 }
 
-function HabitRemindersCard({
-  habits,
-  onUpdateHabitReminder,
-}: {
-  habits: Habit[];
-  onUpdateHabitReminder: (habitId: string, reminderTime: string) => Promise<void>;
-}) {
-  const [permission, setPermission] = useState<NotificationState>(() => readNotificationState());
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [draftTimes, setDraftTimes] = useState<Record<string, string>>({});
-  const [editingIds, setEditingIds] = useState<Record<string, boolean>>({});
-  const latestDraftRef = useRef<Record<string, string>>({});
-  const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
-  const [notice, setNotice] = useState<string | null>(null);
-
-  useEffect(() => {
-    setPermission(readNotificationState());
-  }, []);
-
-  const openTimeEditor = (habitId: string) => {
-    setEditingIds((prev) => ({ ...prev, [habitId]: true }));
-    if (typeof window !== 'undefined') {
-      window.requestAnimationFrame(() => {
-        const input = inputRefs.current[habitId];
-        if (!input) return;
-        input.focus();
-        try {
-          (input as HTMLInputElement & { showPicker?: () => void }).showPicker?.();
-        } catch {
-          // Browsers without showPicker or requiring direct gesture fall back to focused input
-        }
-      });
-    }
-  };
-
-  const closeTimeEditor = (habitId: string) => {
-    setEditingIds((prev) => {
-      if (!prev[habitId]) return prev;
-      const next = { ...prev };
-      delete next[habitId];
-      return next;
-    });
-  };
-
-  const handleRequestPermission = async () => {
-    if (typeof window === 'undefined' || typeof Notification === 'undefined') {
-      setPermission('unsupported');
-      return;
-    }
-    try {
-      const next = await Notification.requestPermission();
-      setPermission(next);
-      setNotice(
-        next === 'granted'
-          ? 'تم تفعيل إشعارات التذكير في هذا المتصفح.'
-          : next === 'denied'
-            ? 'تم رفض الإشعارات. يمكنك السماح بها لاحقاً من إعدادات المتصفح.'
-            : null
-      );
-    } catch {
-      setNotice('تعذّر طلب إذن الإشعارات في هذا المتصفح.');
-    }
-  };
-
-  const handleChangeTime = async (habitId: string, time: string) => {
-    latestDraftRef.current[habitId] = time;
-    setDraftTimes((prev) => ({ ...prev, [habitId]: time }));
-    setBusyId(habitId);
-    setNotice(null);
-    try {
-      await onUpdateHabitReminder(habitId, time);
-      if (latestDraftRef.current[habitId] === time) {
-        delete latestDraftRef.current[habitId];
-        setDraftTimes((prev) => {
-          if (!(habitId in prev)) return prev;
-          const next = { ...prev };
-          delete next[habitId];
-          return next;
-        });
-      }
-    } catch {
-      if (latestDraftRef.current[habitId] === time) {
-        delete latestDraftRef.current[habitId];
-        setDraftTimes((prev) => {
-          if (!(habitId in prev)) return prev;
-          const next = { ...prev };
-          delete next[habitId];
-          return next;
-        });
-      }
-      setNotice('تعذّر حفظ وقت التذكير. حاول مرة أخرى.');
-    } finally {
-      setBusyId((current) => (current === habitId ? null : current));
-    }
-  };
-
-  const permissionBadge =
-    permission === 'granted'
-      ? { className: 'anki-status-pill anki-status-pill-ok', label: 'مفعّلة' }
-      : permission === 'denied'
-        ? { className: 'anki-status-pill anki-status-pill-warn', label: 'محظورة من المتصفح' }
-        : permission === 'unsupported'
-          ? { className: 'anki-status-pill anki-status-pill-muted', label: 'غير مدعومة' }
-          : { className: 'anki-status-pill anki-status-pill-muted', label: 'غير مطلوبة بعد' };
-
-  return (
-    <section className="anki-s-card" data-testid="settings-habit-reminders-card">
-      <div className="anki-s-card-header">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className="us-group-icon" aria-hidden="true">
-            <Bell className="w-4 h-4" />
-          </span>
-          <div className="min-w-0">
-            <h2 className="anki-s-card-title">تذكيرات العادات</h2>
-            <p className="anki-s-card-subtitle">
-              تنبيه لطيف في المتصفح فقط إذا كانت العادة مجدولة اليوم ولم تكتمل بعد.
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <span data-testid="settings-notification-status" className={permissionBadge.className}>
-            <span className="anki-status-dot" aria-hidden="true" />
-            <span>{permissionBadge.label}</span>
-          </span>
-          {permission === 'default' && (
-            <button
-              type="button"
-              data-testid="settings-notification-request-btn"
-              onClick={() => void handleRequestPermission()}
-              className="anki-v3-btn !min-h-8 !px-3 !text-xs"
-            >
-              تفعيل الإشعارات
-            </button>
-          )}
-        </div>
-      </div>
-
-      {notice && (
-        <p role="status" className="us-banner">
-          {notice}
-        </p>
-      )}
-
-      {habits.length === 0 ? (
-        <p className="text-xs text-[var(--anki-text-muted)]">
-          لا توجد عادات نشطة حالياً. أضف عادة لتحديد وقت تذكير يومي لها.
-        </p>
-      ) : (
-        <div className="anki-s-rows">
-          {habits.map((habit) => {
-            const isBusy = busyId === habit.id;
-            const displayedTime = habit.id in draftTimes ? draftTimes[habit.id] : habit.reminderTime;
-            const isEditing = Boolean(editingIds[habit.id]);
-            const showTimeInput = Boolean(displayedTime) || isEditing;
-            return (
-              <div key={habit.id} className="anki-s-row" data-testid={`settings-reminder-row-${habit.id}`}>
-                <div className="anki-s-row-meta">
-                  <span className="anki-s-row-label">{habit.title}</span>
-                  <span className="anki-s-row-hint">
-                    {displayedTime
-                      ? `تذكير يومي عند ${displayedTime} (اضغط إلغاء لحذفه).`
-                      : 'دون تذكير حالياً — اضغط لإضافة وقت تذكير يومي.'}
-                  </span>
-                </div>
-                <div className="anki-s-row-control">
-                  {showTimeInput ? (
-                    <>
-                      <input
-                        ref={(el) => {
-                          inputRefs.current[habit.id] = el;
-                        }}
-                        type="time"
-                        dir="ltr"
-                        aria-label={`وقت تذكير ${habit.title}`}
-                        data-testid={`settings-reminder-time-${habit.id}`}
-                        value={displayedTime}
-                        onChange={(event) => {
-                          const nextVal = event.target.value;
-                          void handleChangeTime(habit.id, nextVal);
-                          if (!nextVal) closeTimeEditor(habit.id);
-                        }}
-                        className="anki-v3-input !w-[132px] tabular-nums"
-                      />
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        aria-label={displayedTime ? `إلغاء تذكير ${habit.title}` : `إغلاق اختيار وقت ${habit.title}`}
-                        data-testid={displayedTime ? `settings-reminder-clear-${habit.id}` : `settings-reminder-cancel-${habit.id}`}
-                        onClick={() => {
-                          closeTimeEditor(habit.id);
-                          if (displayedTime) void handleChangeTime(habit.id, '');
-                        }}
-                        className="anki-v3-btn !min-h-10 !px-3 !text-xs"
-                      >
-                        <X className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>إلغاء</span>
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      aria-label={`إضافة تذكير لعادة ${habit.title}`}
-                      data-testid={`settings-reminder-add-${habit.id}`}
-                      onClick={() => openTimeEditor(habit.id)}
-                      className="anki-v3-btn !min-h-10 !px-3.5 !text-xs gap-1.5"
-                    >
-                      <BellPlus className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>إضافة تذكير</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </section>
-  );
-}
-
 function AnkiSettingsPanel({
   store,
   initialSection = 'all',
@@ -1002,6 +1222,7 @@ export function UnifiedSettingsView({
                 onImportBackup={sync.onImportBackup}
                 renderAfterCloudCard={
                   <HabitRemindersCard
+                    todayKey={todayKey}
                     habits={habits}
                     onUpdateHabitReminder={onUpdateHabitReminder}
                   />
