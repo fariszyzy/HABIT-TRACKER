@@ -1,5 +1,4 @@
 /* Timeline Open Book */
-.eq-tl-app-main.eq-main { --eq-gutter: 22px; max-width: 1210px; }
 
 :root {
   --eq-tl-done-ink: #fff;
@@ -302,7 +301,6 @@ button.eq-tl-identity:hover { color: var(--eq-accent); }
   .eq-tl-impact { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 580px) {
-  .eq-tl-app-main.eq-main { --eq-gutter: 12px; }
   .eq-tl-tab { gap: 4px; padding-inline: 4px; font-size: 11.5px; }
   .eq-tl-tab svg { width: 12px; }
   .eq-tl-calendar-section, .eq-tl-spine, .eq-tl-compose, .eq-tl-journal-item,

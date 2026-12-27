@@ -76,6 +76,9 @@ describe('Phase 2 Open Book Habits', () => {
     assert.match(html, /data-testid="upcoming-habit-test-upcoming"/);
     assert.doesNotMatch(html, /data-testid="habit-row-test-upcoming"/);
     assert.match(html, /تصفية العادات.*ترتيب العادات.*الأرشيف/s);
+    assert.match(html, /id="eq-h-tab-2026-12-26"[\s\S]*?<span class="eq-h-spectrum"[^>]*>(?:<i data-status="upcoming"[^>]*><\/i>)+<\/span>/);
+    assert.match(html, /id="eq-h-tab-2026-12-25"[\s\S]*?<i data-status="completed"/);
+    assert.match(html, /id="eq-h-tab-2026-12-25"[\s\S]*?<i data-status="due_today"/);
   });
 
   it('shows dashed bridges, the selected quiet rest square, disabled future cells, and quit shields', () => {

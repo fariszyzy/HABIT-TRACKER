@@ -202,7 +202,7 @@ describe('Phase 3 SMLE Review UI overhaul', () => {
     assert.match(listHtml, /data-testid="smle-view-grid"/);
     assert.match(listHtml, /dir="ltr"/);
     assert.match(listHtml, /eq-smle-row-meta/);
-    assert.match(listHtml, /role="img"[^>]*title="143 مراجعة"[^>]*>(?:<span class="eq-smle-pip" data-filled="true" aria-hidden="true"><\/span>){5}/);
+    assert.doesNotMatch(listHtml, /eq-smle-pips/);
     assert.match(listHtml, /data-testid="smle-inspector" data-lecture="smle_hf_mgmt".*?data-tone="danger".*?تلاشي عالٍ.*?143×.*?متأخرة/s);
     assert.match(listHtml, /استرجاع الآن/);
     assert.match(listHtml, /ابدأ الاسترجاع/);

@@ -43,8 +43,11 @@ export function WeekDayTabs({ stats, habits, selected, onSelect }: WeekDayTabsPr
               onKeyDown={event => moveTab(event, index, stats.weekDates, onSelect)}>
               <strong>{isToday ? 'اليوم' : weekday.short} <bdi className="eq-tabular">{Number(dateKey.slice(-2))}</bdi></strong>
               <span className="eq-h-spectrum" aria-hidden="true">
-                {scheduled.slice(0, 6).map(habit => <i key={habit.id}
-                  style={{ '--eq-h-color': habit.color } as CSSProperties} />)}
+                {scheduled.slice(0, 6).map(habit => {
+                  const status = day.isFuture ? 'upcoming' : stats.perHabit[habit.id].cells[dateKey];
+                  return <i key={habit.id} data-status={status}
+                    style={{ '--eq-h-color': habit.color } as CSSProperties} />;
+                })}
                 {scheduled.length > 6 && <bdi className="eq-tabular eq-ltr-iso">+{scheduled.length - 6}</bdi>}
               </span>
               <bdi dir="ltr" className="eq-h-fraction eq-ltr-iso eq-tabular" data-full={full}>

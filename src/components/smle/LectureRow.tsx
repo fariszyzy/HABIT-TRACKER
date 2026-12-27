@@ -1,7 +1,6 @@
 import { Play } from 'lucide-react';
 import type { PrioritizedLecture } from '../../lib/fsrs';
-import { formatSmleDue, formatSmleLastReviewed, getRetentionTheme } from '../../utils/smlePresentation';
-import { ReviewPips } from './ReviewPips';
+import { formatSmleDue, getRetentionTheme } from '../../utils/smlePresentation';
 
 export function LectureRow({ item, todayKey, selected, onSelect, onRetrieve }: {
   item: PrioritizedLecture;
@@ -22,13 +21,9 @@ export function LectureRow({ item, todayKey, selected, onSelect, onRetrieve }: {
           <bdi className="eq-med-title" dir="ltr" title={lecture.title}>{lecture.title}</bdi>
           <span className="eq-smle-row-meta">
             <bdi className="eq-smle-tag">{lecture.specialty}</bdi>
-            <ReviewPips reps={lecture.fsrs.reps} />
-            <span className={band === 'new' ? 'eq-smle-new-meta' : undefined}>
-              {formatSmleLastReviewed(lecture.fsrs.last_review, todayKey)}
-            </span>
-            {solid && <><span className="eq-smle-meta-sep" aria-hidden="true" /><span className="eq-smle-next">
+            {solid && <span className="eq-smle-next">
               {formatSmleDue(lecture.fsrs.due, todayKey)}
-            </span></>}
+            </span>}
           </span>
         </span>
       </button>

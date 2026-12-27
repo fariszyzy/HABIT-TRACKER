@@ -354,7 +354,7 @@ export default function App() {
         </button>
       )}
 
-      <main className={`eq-main flex-1 max-w-[1160px] w-full mx-auto ${activeView === 'anki' ? 'eq-anki-main' : ''} ${activeView === 'smle' ? 'eq-smle-app-main' : ''} ${activeView === 'timeline' ? 'eq-tl-app-main' : ''} ${focusMode ? 'pt-14 sm:pt-14' : ''}`}>
+      <main className={`eq-main flex-1 max-w-[1220px] w-full mx-auto ${activeView === 'anki' ? 'eq-anki-main' : ''} ${activeView === 'smle' ? 'eq-smle-app-main' : ''} ${activeView === 'timeline' ? 'eq-tl-app-main' : ''} ${focusMode ? 'pt-14 sm:pt-14' : ''}`}>
         {!focusMode && showSlimDriveAlert && (
           <StatusBanner
             tone="warning"

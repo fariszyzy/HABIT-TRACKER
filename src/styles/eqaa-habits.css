@@ -70,7 +70,12 @@ html[data-theme="dark"] {
 .eq-h-tabs button[data-today="true"] strong { color: var(--eq-accent); }
 .eq-h-tabs strong { min-width: 0; font-size: 12px; line-height: 1.15; }
 .eq-h-spectrum { display: flex; align-items: center; justify-content: center; gap: 2px; min-height: 10px; font-size: 9px; }
-.eq-h-spectrum i { width: 5px; height: 5px; border-radius: 50%; background: var(--eq-h-color); }
+.eq-h-spectrum i {
+  width: 5px; height: 5px; border-radius: 50%;
+  background: color-mix(in srgb, var(--eq-ink-muted) 36%, transparent);
+}
+.eq-h-spectrum i[data-status="completed"] { background: var(--eq-h-color); }
+.eq-h-spectrum i[data-status="excused"] { background: var(--eq-info-bd); }
 .eq-h-fraction {
   padding-inline: 4px; min-width: 25px; text-align: center; font-size: 11px; font-weight: 700;
   border-radius: 6px; color: var(--eq-ink-secondary); background: var(--eq-surface-warm);

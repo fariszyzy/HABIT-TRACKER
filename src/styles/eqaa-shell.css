@@ -1,10 +1,11 @@
+html { scrollbar-gutter: stable; }
 .eq-app { background: var(--eq-bg); color: var(--eq-ink); }
 .eq-main {
-  padding-left: max(var(--eq-gutter, 1rem), env(safe-area-inset-left));
-  padding-right: max(var(--eq-gutter, 1rem), env(safe-area-inset-right));
+  padding-left: max(var(--eq-gutter, 12px), env(safe-area-inset-left));
+  padding-right: max(var(--eq-gutter, 12px), env(safe-area-inset-right));
   padding-bottom: calc(4rem + env(safe-area-inset-bottom));
 }
-@media (min-width: 640px) { .eq-main { --eq-gutter: 2rem; } }
+@media (min-width: 681px) { .eq-main { --eq-gutter: 22px; } }
 .eq-topbar {
   position: sticky;
   inset-block-start: 0;
@@ -24,11 +25,17 @@ html[data-theme='dark'] .eq-topbar {
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   column-gap: clamp(.5rem, 1.5vw, 1rem);
-  max-width: 1160px;
+  max-width: 1220px;
   margin-inline: auto;
-  padding-left: max(.75rem, env(safe-area-inset-left));
-  padding-right: max(.75rem, env(safe-area-inset-right));
+  padding-left: max(12px, env(safe-area-inset-left));
+  padding-right: max(12px, env(safe-area-inset-right));
   min-height: 52px;
+}
+@media (min-width: 681px) {
+  .eq-topbar-inner {
+    padding-left: max(22px, env(safe-area-inset-left));
+    padding-right: max(22px, env(safe-area-inset-right));
+  }
 }
 .eq-brand, .eq-brand-mark, .eq-nav-btn, .eq-topbar-tools, .eq-cta, .eq-ibtn, .eq-offline {
   display: inline-flex;

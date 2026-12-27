@@ -17,9 +17,9 @@
 }
 .eq-anki-ws {
   width: 100%;
-  max-width: 1140px;
+  max-width: 1220px;
   margin-inline: auto;
-  padding: 12px max(20px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  padding: 12px max(22px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(22px, env(safe-area-inset-left));
   gap: 8px;
   font: 14px/1.45 var(--eq-font-sans);
   color: var(--eq-ink);
