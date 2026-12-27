@@ -1,5 +1,4 @@
 import React, { useCallback, useLayoutEffect, useRef } from 'react';
-import { ensureElementVisibleInScrollParent } from '../utils/keyboardViewport';
 
 export interface AutoGrowHeightResult {
   height: number;
@@ -75,36 +74,48 @@ export const AutoGrowTextarea = React.forwardRef<HTMLTextAreaElement, AutoGrowTe
       [forwardedRef]
     );
 
-    const resizeNow = useCallback(
-      (keepVisible = false) => {
-        const el = innerRef.current;
-        if (!el || typeof window === 'undefined') return;
-        const computed = window.getComputedStyle(el);
-        const cssMin = Number.parseFloat(computed.minHeight) || 0;
-        const borderY =
-          (Number.parseFloat(computed.borderTopWidth) || 0) +
-          (Number.parseFloat(computed.borderBottomWidth) || 0);
-        const effectiveMin = Math.max(minHeight ?? 0, cssMin);
+    const resizeNow = useCallback(() => {
+      const el = innerRef.current;
+      if (!el || typeof window === 'undefined') return;
+      const computed = window.getComputedStyle(el);
+      const cssMin = Number.parseFloat(computed.minHeight) || 0;
+      const borderY =
+        (Number.parseFloat(computed.borderTopWidth) || 0) +
+        (Number.parseFloat(computed.borderBottomWidth) || 0);
+      const effectiveMin = Math.max(minHeight ?? 0, cssMin);
 
-        el.style.height = 'auto';
-        const contentHeight = el.scrollHeight + (computed.boxSizing === 'border-box' ? borderY : 0);
-        const { height, scrollable } = computeAutoGrowHeight(
-          contentHeight,
-          effectiveMin,
-          resolvedMaxHeight
-        );
-        el.style.height = `${height}px`;
-        el.style.overflowY = scrollable ? 'auto' : 'hidden';
-
-        if (keepVisible && document.activeElement === el) {
-          ensureElementVisibleInScrollParent(el, 'auto');
+      let scrollParent: HTMLElement | null = null;
+      for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+        const overflowY = window.getComputedStyle(p).overflowY;
+        if (overflowY === 'auto' || overflowY === 'scroll') {
+          scrollParent = p;
+          break;
         }
-      },
-      [minHeight, resolvedMaxHeight]
-    );
+      }
+      const prevScrollTop = scrollParent?.scrollTop;
+      const prevHeight = el.style.height;
+      const prevOverflow = el.style.overflowY;
+
+      el.style.height = 'auto';
+      const contentHeight = el.scrollHeight + (computed.boxSizing === 'border-box' ? borderY : 0);
+      const { height, scrollable } = computeAutoGrowHeight(
+        contentHeight,
+        effectiveMin,
+        resolvedMaxHeight
+      );
+      const nextHeight = `${height}px`;
+      const nextOverflow = scrollable ? 'auto' : 'hidden';
+      el.style.height = prevHeight !== nextHeight ? nextHeight : prevHeight;
+      if (prevOverflow !== nextOverflow) {
+        el.style.overflowY = nextOverflow;
+      }
+      if (scrollParent && prevScrollTop !== undefined && scrollParent.scrollTop !== prevScrollTop) {
+        scrollParent.scrollTop = prevScrollTop;
+      }
+    }, [minHeight, resolvedMaxHeight]);
 
     useLayoutEffect(() => {
-      resizeNow(false);
+      resizeNow();
     }, [value, defaultValue, resizeNow]);
 
     useLayoutEffect(() => {
@@ -119,7 +130,7 @@ export const AutoGrowTextarea = React.forwardRef<HTMLTextAreaElement, AutoGrowTe
           prevWidth = w;
           // Apply the height outside ResizeObserver delivery so WebKit can finish its layout pass.
           cancelAnimationFrame(resizeFrame);
-          resizeFrame = requestAnimationFrame(() => resizeNow(false));
+          resizeFrame = requestAnimationFrame(() => resizeNow());
         }
       });
       observer.observe(el);
@@ -135,12 +146,11 @@ export const AutoGrowTextarea = React.forwardRef<HTMLTextAreaElement, AutoGrowTe
         e.target.value = cleaned;
       }
       onChange?.(e);
-      resizeNow(true);
+      resizeNow();
     };
 
     const handleInput: React.InputEventHandler<HTMLTextAreaElement> = (e) => {
       onInput?.(e);
-      resizeNow(true);
     };
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -158,7 +168,7 @@ export const AutoGrowTextarea = React.forwardRef<HTMLTextAreaElement, AutoGrowTe
 
     const handleFocus = (e: React.FocusEvent<HTMLTextAreaElement>) => {
       onFocus?.(e);
-      resizeNow(false);
+      resizeNow();
     };
 
     const mergedClassName = [

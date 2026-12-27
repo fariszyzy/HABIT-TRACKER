@@ -26,25 +26,39 @@ export function createDayJournalDrafts() {
     edit(key: string, text: string) {
       put(key, { text, status: drafts.get(key)?.status === 'saving' ? 'saving' : 'dirty' });
     },
-    acknowledge(key: string, note: string) {
+    acknowledge(key: string, note: string, allowTrim = false) {
       const draft = drafts.get(key);
-      if (draft?.status === 'saved' && draft.text === note) put(key, { text: '', status: 'clean' });
+      if (draft?.status !== 'saved') return;
+      if (draft.text === note || (allowTrim && draft.text.trim() === note)) {
+        put(key, { text: '', status: 'clean' });
+      }
+    },
+    normalize(key: string, note?: string) {
+      const draft = drafts.get(key);
+      if (!draft || draft.status !== 'saved') return;
+      const trimmed = draft.text.trim();
+      if (note !== undefined && trimmed === note) {
+        put(key, { text: '', status: 'clean' });
+      } else if (draft.text !== trimmed) {
+        put(key, { text: trimmed, status: 'saved' });
+      }
     },
     async save(key: string, commit: (content: string) => ReturnType<SaveDayNote>) {
       const draft = drafts.get(key);
       if (!draft || (draft.status !== 'dirty' && draft.status !== 'failed')) return;
-      put(key, { text: draft.text, status: 'saving' });
-      const text = draft.text.trim();
+      const rawText = draft.text;
+      put(key, { text: rawText, status: 'saving' });
+      const trimmed = rawText.trim();
       let result: Awaited<ReturnType<SaveDayNote>>;
       try {
-        result = await commit(text);
+        result = await commit(trimmed);
       } catch {
         result = { ok: false };
       }
       const latest = drafts.get(key)!;
-      if (latest.text !== draft.text) put(key, { text: latest.text, status: 'dirty' });
-      else if (result.ok) put(key, { text, status: 'saved' });
-      else put(key, { text: draft.text, status: 'failed', error: result.error ?? 'تعذّر حفظ ملاحظة اليوم.' });
+      if (latest.text !== rawText) put(key, { text: latest.text, status: 'dirty' });
+      else if (result.ok) put(key, { text: rawText, status: 'saved' });
+      else put(key, { text: rawText, status: 'failed', error: result.error ?? 'تعذّر حفظ ملاحظة اليوم.' });
     },
   };
 }
@@ -83,7 +97,9 @@ function JournalDraftField({
   const getDraft = useCallback(() => drafts.get(keyId), [drafts, keyId]);
   const draft = useSyncExternalStore(drafts.subscribe, getDraft, noServerDraft);
   const saveRef = useRef(save);
+  const snapshotRef = useRef(snapshot);
   useLayoutEffect(() => { saveRef.current = save; }, [save]);
+  useLayoutEffect(() => { snapshotRef.current = snapshot; }, [snapshot]);
 
   const canWrite = active && ready && scope !== null && !composing;
   const saveDraft = useCallback(() => {
@@ -91,6 +107,7 @@ function JournalDraftField({
   }, [canWrite, dateKey, drafts, keyId]);
 
   useLayoutEffect(() => { drafts.acknowledge(keyId, snapshot); }, [draft, drafts, keyId, snapshot]);
+  useLayoutEffect(() => () => { drafts.normalize(keyId, snapshotRef.current); }, [drafts, keyId]);
   useLayoutEffect(() => {
     if (!canWrite || !autoSave || draft?.status !== 'dirty') return;
     const timer = window.setTimeout(saveDraft, 700);
@@ -121,6 +138,7 @@ function JournalDraftField({
         readOnly={!ready}
         data-testid="day-journal-textarea"
         onChange={event => { if (ready) drafts.edit(keyId, event.target.value); }}
+        onBlur={() => drafts.normalize(keyId, snapshotRef.current)}
         onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
         placeholder={!ready ? 'جارٍ تحميل المذكرة…' : 'ماذا لاحظت اليوم؟'} aria-describedby={id + '-status'} />
     </div>

@@ -41,7 +41,10 @@ export function WeekDayTabs({ stats, habits, selected, onSelect }: WeekDayTabsPr
               aria-label={isToday ? 'اليوم، ' + formatArabicShortDate(dateKey) : weekday.full + '، ' + formatArabicShortDate(dateKey)}
               tabIndex={dateKey === selected ? 0 : -1} onClick={() => onSelect(dateKey)}
               onKeyDown={event => moveTab(event, index, stats.weekDates, onSelect)}>
-              <strong>{isToday ? 'اليوم' : weekday.short} <bdi className="eq-tabular">{Number(dateKey.slice(-2))}</bdi></strong>
+              <strong>
+                <span className="eq-h-tab-day">{isToday ? 'اليوم' : weekday.short}</span>
+                <bdi className="eq-tabular eq-h-tab-num">{Number(dateKey.slice(-2))}</bdi>
+              </strong>
               <span className="eq-h-spectrum" aria-hidden="true">
                 {scheduled.slice(0, 6).map(habit => {
                   const status = day.isFuture ? 'upcoming' : stats.perHabit[habit.id].cells[dateKey];
