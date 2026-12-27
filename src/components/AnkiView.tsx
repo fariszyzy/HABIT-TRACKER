@@ -105,7 +105,7 @@ export function formatDryRunRatingToast(rating: AnkiEase): string {
 }
 
 function ReviewStage({
-  card, store, lectures, run, skip, dark, isActive = true, shortcutsDisabled, onNotify, onEditingChange,
+  card, store, lectures, run, skip, suspend, dark, isActive = true, shortcutsDisabled, onNotify, onEditingChange,
   revealed, revealedClozeIndices, onReveal, onRevealedClozeIndicesChange, onFlagPopoverOpenChange, onLecturePopoverOpenChange, onAmbossPopoverOpenChange,
   focusMode, rim, undo,
 }: {
@@ -117,6 +117,7 @@ function ReviewStage({
   lectures: LectureTopic[];
   run: Action;
   skip: () => void;
+  suspend: () => void;
   dark: boolean;
   isActive?: boolean;
   shortcutsDisabled?: boolean;
@@ -296,6 +297,9 @@ function ReviewStage({
       } else if (key === 's') {
         event.preventDefault();
         skip();
+      } else if (event.key === '!') {
+        event.preventDefault();
+        suspend();
       } else if (key === 'e' && revealed && canEdit) {
         event.preventDefault();
         startEdit();
@@ -311,7 +315,7 @@ function ReviewStage({
         lectureOpen={lecturePopoverOpen} onLecture={() => {
           setFlagPopoverOpen(false);
           setLecturePopoverOpen(open => !open);
-        }} onEdit={revealed && canEdit && !editing ? startEdit : undefined} onSkip={skip} />}
+        }} onEdit={revealed && canEdit && !editing ? startEdit : undefined} onSkip={skip} onSuspend={suspend} />}
       <AnkiFlagPopover open={isActive && flagPopoverOpen} anchor={focusMode ? focusDockRef : flagBtnRef} flag={activeFlag}
         onDismiss={() => setFlagPopoverOpen(false)} onSelect={selectFlag} />
       {isActive && lecturePopoverOpen && !focusMode && <AnkiLecturePopover open anchor={lectureBtnRef}
@@ -595,9 +599,12 @@ export function AnkiView({
   const isCardRevealed = Boolean(active && cardRevealState.key === activeCardKey && cardRevealState.revealed);
   const partialClozeIndices = active && cardRevealState.key === activeCardKey ? cardRevealState.clozeIndices : EMPTY_CLOZE_SET;
   const hasCardReveal = isCardRevealed || partialClozeIndices.size > 0;
-  const latestReview = store.profileQueue.filter(row => row.event.kind === 'review').at(-1);
-  const canUndoReview = latestReview?.status === 'pending' && !latestReview.submitted && !latestReview.drive;
-  const undoAction = resolveUndoAction(hasCardReveal, canUndoReview);
+  const latestUndoable = store.profileQueue
+    .filter(row => row.event.kind === 'review' || row.event.kind === 'card-suspend')
+    .at(-1);
+  const canUndoLatest = latestUndoable?.status === 'pending' && !latestUndoable.submitted && !latestUndoable.drive;
+  const latestUndoKind = latestUndoable?.event.kind;
+  const undoAction = resolveUndoAction(hasCardReveal, canUndoLatest);
   const canUndo = undoAction !== 'none';
 
   const clearCardReveal = useCallback(() => {
@@ -612,12 +619,19 @@ export function AnkiView({
     }
     if (undoAction === 'undo-review') {
       clearCardReveal();
+      if (latestUndoKind === 'card-suspend') {
+        run(async () => {
+          await store.undoSuspend();
+          showToast('تم التراجع عن تعليق البطاقة');
+        });
+        return;
+      }
       run(async () => {
         await store.undoReview();
         showToast('تم التراجع عن آخر تقييم');
       });
     }
-  }, [undoAction, clearCardReveal, showToast, store.undoReview]);
+  }, [undoAction, latestUndoKind, clearCardReveal, showToast, store.undoReview, store.undoSuspend]);
 
   useEffect(() => {
     if (!isActive || subTab !== 'review') return;
@@ -732,6 +746,15 @@ export function AnkiView({
                 if (previewCardId === active.cardId) setPreviewCardId(undefined);
                 setSkipped(current => new Set([...current, active.cardId]));
                 showToast('تم تخطي البطاقة');
+              }}
+              suspend={() => {
+                clearCardReveal();
+                if (previewCardId === active.cardId) setPreviewCardId(undefined);
+                const isDryRun = store.dryRunMode;
+                run(async () => {
+                  await store.suspendCard(active);
+                  showToast(isDryRun ? 'وضع التجربة: تعليق (لم يُحفظ)' : 'تم تعليق البطاقة');
+                });
               }} />
 
               : <>

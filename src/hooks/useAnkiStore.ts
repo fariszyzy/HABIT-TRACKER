@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_ANKI_AMBOSS_SETTINGS, DEFAULT_ANKI_CONFIG, normalizeAnkiFlag,
   type AmbossConnectionStatus, type AmbossDefinition, type AmbossMeta, type AnkiAmbossCredential, type AnkiAmbossSettings,
-  type AnkiBridgeConfig, type AnkiEase, type AnkiFlag, type AnkiReviewCard, type AnkiSyncSnapshot, type LocalMedia,
+  type AnkiBridgeConfig, type AnkiEase, type AnkiFlag, type AnkiReviewCard, type AnkiSyncSnapshot, type CardSuspendEvent, type LocalMedia,
   type NoteEditEvent, type QueuedEvent,
 } from '../types/anki';
 import { toLocalDateKey } from '../utils/habitEngine';
@@ -39,6 +39,7 @@ import { cardContent } from '../lib/ankiRender';
 import {
   applyDryRunAnswer,
   applyDryRunPreference,
+  applyDryRunSuspend,
   applyDryRunUndo,
   autoReconnectBridge,
   buildReviewCards,
@@ -1055,6 +1056,67 @@ export function useAnkiStore() {
     return update(local => local.recordReview(event, card.previousReviewId, dateKey));
   };
 
+  const suspendCard = (card: AnkiReviewCard) => {
+    const saved = activeProfile?.cards.find(item => item.cardId === card.cardId);
+    const previousQueue = saved?.queue ?? 0;
+    const event: CardSuspendEvent = {
+      id: operationId(),
+      kind: 'card-suspend',
+      profileId: selected(),
+      createdAt: new Date().toISOString(),
+      media_refs: [],
+      cardId: card.cardId,
+      noteId: card.noteId,
+      suspended: true,
+      previousQueue,
+      baseRevision: card.baseRevision,
+      ...(collectionId ? { collectionId } : {}),
+    };
+    if (previewModeRef.current) {
+      return updatePreviewProfile(state => ({
+        ...state,
+        profile: {
+          ...state.profile,
+          cards: state.profile.cards.map(item => item.cardId === card.cardId
+            ? { ...item, queue: -1, suspended: true, previousQueue: item.queue }
+            : item),
+        },
+        queue: [...state.queue, { event, status: 'pending' }],
+      }));
+    }
+    if (dryRunModeRef.current) {
+      setDryRunState(current => current ? applyDryRunSuspend(current, event) : current);
+      return Promise.resolve();
+    }
+    return update(local => local.recordSuspend(event));
+  };
+
+  const undoSuspend = () => {
+    if (previewModeRef.current) {
+      return updatePreviewProfile(state => {
+        const latest = [...state.queue].reverse().find(item => item.event.kind === 'card-suspend' && item.status === 'pending');
+        if (!latest || latest.event.kind !== 'card-suspend') return state;
+        const event = latest.event;
+        const restoredQueue = typeof event.previousQueue === 'number' ? event.previousQueue : 0;
+        return {
+          ...state,
+          profile: {
+            ...state.profile,
+            cards: state.profile.cards.map(item => item.cardId === event.cardId
+              ? { ...item, queue: restoredQueue, suspended: false, previousQueue: undefined }
+              : item),
+          },
+          queue: state.queue.filter(item => item.event.id !== event.id),
+        };
+      });
+    }
+    if (dryRunModeRef.current) {
+      setDryRunState(current => current ? applyDryRunUndo(current, iso => toLocalDateKey(new Date(iso))) : current);
+      return Promise.resolve();
+    }
+    return update(local => local.undoSuspend(selected()));
+  };
+
   const editCard = (card: AnkiReviewCard, values: Record<string, string>, added: Record<string, LocalMedia[]> = {},
     removed: Record<string, string[]> = {}) => {
     if (dryRunModeRef.current) {
@@ -1501,7 +1563,7 @@ export function useAnkiStore() {
     linkCardToLecture: (id: number, lectureId: string | null) => updateCardPreferenceOptimistic(id, { lectureId }),
     setCardFlag: (id: number, flag: AnkiFlag) => updateCardPreferenceOptimistic(id, { flag }),
     toggleFlagCard: (id: number, flagged: boolean) => updateCardPreferenceOptimistic(id, { flag: flagged ? 1 : 0, flagged }),
-    answerCard, editCard, readCardMedia, online, mediaUsage: activeMediaUsage, mediaMessage: activeMediaMessage,
+    answerCard, suspendCard, undoSuspend, editCard, readCardMedia, online, mediaUsage: activeMediaUsage, mediaMessage: activeMediaMessage,
     createNote, createIoNote, editIoNote, newNoteModels, noteDecks: activeProfile?.decks ?? [], profileQueue: activeProfileQueue, resolveConflict,
     triggerDriveIngest,
     undoReview: () => {

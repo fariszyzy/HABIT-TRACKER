@@ -3,6 +3,7 @@ import {
   type AnkiBridgeConfig,
   type AnkiFlag,
   type AnkiReviewCard,
+  type CardSuspendEvent,
   type NoteEditEvent,
   type PcCard,
   type PcModel,
@@ -89,6 +90,7 @@ export function buildReviewCards(
     cache.setScope(profile.meta.profileId, profile.meta.collectionId);
   }
   for (const card of profile.cards) {
+    if (card.queue === -1 || card.suspended === true) continue;
     const note = profile.notes.get(card.note);
     if (!note) continue;
     activeIds.add(card.cardId);
@@ -249,6 +251,7 @@ export interface DryRunState {
   baseProgress: LocalAnkiProfile['progress'];
   edits: LocalAnkiProfile['edits'];
   daily: LocalAnkiProfile['daily'];
+  suspendedCardIds: Set<number>;
   queue: QueuedEvent[];
 }
 
@@ -263,20 +266,38 @@ export function createDryRunState(profile: LocalAnkiProfile, config: AnkiBridgeC
     baseProgress: new Map(profile.progress),
     edits: new Map(profile.edits),
     daily: new Map(profile.daily),
+    suspendedCardIds: new Set(),
     queue: [],
   };
 }
 
 export function dryRunProfileView(base: LocalAnkiProfile, state: DryRunState): LocalAnkiProfile {
   if ((base.meta?.profileId ?? '') !== state.profileId) return base;
+  const cards = state.suspendedCardIds.size
+    ? base.cards.map(card => state.suspendedCardIds.has(card.cardId)
+      ? { ...card, queue: -1, suspended: true, previousQueue: card.queue }
+      : card)
+    : base.cards;
   return {
     ...base,
+    cards,
     settings: state.settings,
     preferences: state.preferences,
     specialties: state.specialties,
     progress: state.progress,
     edits: state.edits,
     daily: state.daily,
+  };
+}
+
+export function applyDryRunSuspend(state: DryRunState, event: CardSuspendEvent): DryRunState {
+  const suspendedCardIds = new Set(state.suspendedCardIds);
+  if (event.suspended) suspendedCardIds.add(event.cardId);
+  else suspendedCardIds.delete(event.cardId);
+  return {
+    ...state,
+    suspendedCardIds,
+    queue: [...state.queue, { event, status: 'pending' }],
   };
 }
 
@@ -304,8 +325,20 @@ export function applyDryRunAnswer(
 }
 
 export function applyDryRunUndo(state: DryRunState, dateKeyFor: (iso: string) => string): DryRunState {
-  const latest = [...state.queue].reverse().find(item => item.event.kind === 'review' && item.status === 'pending');
-  if (!latest || latest.event.kind !== 'review') return state;
+  const latest = [...state.queue].reverse().find(item =>
+    (item.event.kind === 'review' || item.event.kind === 'card-suspend') && item.status === 'pending');
+  if (!latest) return state;
+  if (latest.event.kind === 'card-suspend') {
+    const suspendedCardIds = new Set(state.suspendedCardIds);
+    if (latest.event.suspended) suspendedCardIds.delete(latest.event.cardId);
+    else suspendedCardIds.add(latest.event.cardId);
+    return {
+      ...state,
+      suspendedCardIds,
+      queue: state.queue.filter(item => item.event.id !== latest.event.id),
+    };
+  }
+  if (latest.event.kind !== 'review') return state;
   const event = latest.event;
   const progress = new Map(state.progress);
   const previous = event.previousReviewId

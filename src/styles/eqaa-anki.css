@@ -85,6 +85,11 @@
   border-color: var(--eq-border);
   color: var(--eq-ink);
 }
+.eq-anki-tool-suspend:hover {
+  background: var(--eq-warning-bg);
+  border-color: var(--eq-warning-bd);
+  color: var(--eq-warning);
+}
 .eq-anki-tool svg, .eq-anki-dock-side svg { flex: none; }
 .eq-anki-due-pill-active, .eq-anki-linked {
   border: 1px solid var(--eq-success-bd);

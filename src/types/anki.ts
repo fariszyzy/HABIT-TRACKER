@@ -102,6 +102,8 @@ export interface PcCard {
   /** Scheduler-day offset at capture. Null means outside the seven-day window. */
   dueOffset: number | null;
   observedAt?: string;
+  suspended?: boolean;
+  previousQueue?: number;
   [key: string]: unknown;
 }
 
@@ -259,7 +261,16 @@ export interface NoteCreateEvent extends EventBase {
   temporaryCards: Record<string, string>;
 }
 
-export type PendingEvent = ReviewEvent | NoteEditEvent | NoteCreateEvent;
+export interface CardSuspendEvent extends EventBase {
+  kind: 'card-suspend';
+  cardId: number;
+  noteId: number;
+  suspended: boolean;
+  previousQueue?: number;
+  baseRevision?: AnkiReviewCard['baseRevision'];
+}
+
+export type PendingEvent = ReviewEvent | NoteEditEvent | NoteCreateEvent | CardSuspendEvent;
 
 export interface SyncConflict {
   reason: string;

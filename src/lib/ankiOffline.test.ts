@@ -1,9 +1,9 @@
 import 'fake-indexeddb/auto';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { CollectionSnapshot, LocalMedia, NoteEditEvent, PcCard, PcNote, ReviewEvent } from '../types/anki';
+import type { CardSuspendEvent, CollectionSnapshot, LocalMedia, NoteEditEvent, PcCard, PcNote, ReviewEvent } from '../types/anki';
 import { downloadAnkiSnapshot, BridgeError, type BridgeDecks } from './ankiConnect';
-import { AnkiDrive, backupPending, requestDriveToken, sha256 } from './ankiDrive';
+import { AnkiDrive, backupPending, eventManifest, requestDriveToken, sha256 } from './ankiDrive';
 import { BLOB_SRC_RE, formatEditedClozeFragment } from './ankiFieldHtml';
 import { emergencyExport } from './ankiExport';
 import { inSelection, openAnkiDb } from './ankiDb';
@@ -13,6 +13,7 @@ import { provisionalReview, schedulerOffset } from './ankiSchedule';
 import {
   applyDryRunAnswer,
   applyDryRunPreference,
+  applyDryRunSuspend,
   applyDryRunUndo,
   autoReconnectBridge,
   buildReviewCards,
@@ -1015,4 +1016,127 @@ test('pre-go-live: BLOB_SRC_RE blocks leading whitespace, formatEditedClozeFragm
     detectRasterMimeFromMagic(new TextEncoder().encode('GIF87a')),
     'image/gif',
   );
+});
+
+test('Track C: card suspend removes card from queue, persists across reload, enqueues sync event, supports undo, and leaves Dry-Run IndexedDB untouched', async () => {
+  const db = await openAnkiDb(crypto.randomUUID());
+  const collectionId = crypto.randomUUID();
+  const scheduler = { today: 300, nextRollover: '2026-01-02T01:00:00.000Z' };
+  await db.installSnapshot({ ...collection(), collectionId, scheduler });
+
+  const suspendEvent: CardSuspendEvent = {
+    id: crypto.randomUUID(),
+    kind: 'card-suspend',
+    profileId: 'profile-a',
+    collectionId,
+    createdAt,
+    media_refs: [],
+    cardId: 100,
+    noteId: 10,
+    suspended: true,
+    previousQueue: 2,
+    baseRevision: { card: 11, note: 13, last_review: null },
+  };
+
+  // Dry-Run suspend updates only memory and performs ZERO IndexedDB writes.
+  const baseProfile = await db.readProfile('profile-a');
+  const cfg = await db.connection();
+  let dry = createDryRunState(baseProfile, cfg);
+  dry = applyDryRunSuspend(dry, suspendEvent);
+  const dryView = dryRunProfileView(baseProfile, dry);
+  assert.equal(buildReviewCards(dryView, createdAt).reviewCards.length, 0);
+  assert.equal(buildReviewCards(dryView, createdAt).dueCards.length, 0);
+  assert.equal(dry.queue.length, 1);
+  dry = applyDryRunUndo(dry, () => '2026-01-01');
+  assert.equal(dry.queue.length, 0);
+  assert.equal(buildReviewCards(dryRunProfileView(baseProfile, dry), createdAt).reviewCards.length, 1);
+  assert.equal((await db.queue('profile-a')).length, 0);
+
+  // Real suspend persists queue: -1 / suspended: true and enqueues durable event.
+  await db.recordSuspend(suspendEvent);
+  const afterSuspend = await db.readProfile('profile-a');
+  const suspendedCard = afterSuspend.cards.find(c => c.cardId === 100);
+  assert.equal(suspendedCard?.queue, -1);
+  assert.equal(suspendedCard?.suspended, true);
+  assert.equal(suspendedCard?.previousQueue, 2);
+  assert.equal(buildReviewCards(afterSuspend, createdAt).reviewCards.length, 0);
+  assert.equal(buildReviewCards(afterSuspend, createdAt).dueCards.length, 0);
+  assert.equal(buildReviewCards(afterSuspend, createdAt).decks[0]?.totalCards, 0);
+
+  // Fresh snapshot install preserves unsynced local suspend.
+  await db.installSnapshot({ ...collection(), collectionId, scheduler, capturedAt: '2026-01-01T09:00:00.000Z' });
+  const afterResync = await db.readProfile('profile-a');
+  assert.equal(afterResync.cards.find(c => c.cardId === 100)?.queue, -1);
+
+  // requiredMedia and eventManifest support card-suspend cleanly.
+  assert.deepEqual(await requiredMedia(db, suspendEvent), []);
+  const manifest = eventManifest(suspendEvent, 'dev-1', []);
+  assert.deepEqual(manifest.review_events, []);
+  assert.deepEqual(manifest.note_operations, []);
+  assert.equal(manifest.card_operations?.length, 1);
+  assert.equal(manifest.card_operations?.[0]?.kind, 'card-suspend');
+  assert.equal(manifest.card_operations?.[0]?.card_id, 100);
+  assert.equal(manifest.card_operations?.[0]?.suspended, true);
+
+  // emergencyExport includes queued card-suspend events.
+  const exported = await emergencyExport(db, 'profile-a', false);
+  const parsedExport = JSON.parse(await exported.text()) as { batches: Array<{ batch: { card_operations?: Array<{ card_id: number }> } }> };
+  assert.equal(parsedExport.batches[0]?.batch.card_operations?.[0]?.card_id, 100);
+
+  // Undo restores card before submission/backup.
+  await db.undoSuspend('profile-a');
+  const afterUndo = await db.readProfile('profile-a');
+  assert.equal(afterUndo.cards.find(c => c.cardId === 100)?.queue, 2);
+  assert.equal(afterUndo.cards.find(c => c.cardId === 100)?.suspended, undefined);
+  assert.equal((await db.queue('profile-a')).length, 0);
+
+  // Re-suspend and mark submitted: undo must reject so queue stays consistent.
+  await db.recordSuspend(suspendEvent);
+  await db.submit(suspendEvent);
+  await assert.rejects(() => db.undoSuspend('profile-a'));
+
+  // applySync applied removes the suspended card and clears the queued event.
+  await db.applySync('profile-a', collectionId, 0, [{
+    profileId: 'profile-a',
+    collectionId,
+    cursor: 1,
+    hasMore: false,
+    scheduler,
+    reviewedToday: 0,
+    changes: [],
+  }], [{ eventId: suspendEvent.id, status: 'applied', result: null }]);
+  const afterApply = await db.readProfile('profile-a');
+  assert.equal(afterApply.cards.find(c => c.cardId === 100), undefined);
+  assert.equal((await db.queue('profile-a')).length, 0);
+
+  // applySync conflict restores previousQueue so the card is not stuck suspended locally.
+  const futureBase = Date.now() + 60_000;
+  const conflictSnapshot = {
+    ...collection(),
+    collectionId,
+    scheduler,
+    capturedAt: new Date(futureBase).toISOString(),
+    deltaCursor: 1,
+  };
+  await db.installSnapshot(conflictSnapshot);
+  const suspendConflict: CardSuspendEvent = {
+    ...suspendEvent,
+    id: crypto.randomUUID(),
+    createdAt: new Date(futureBase + 1_000).toISOString(),
+  };
+  await db.recordSuspend(suspendConflict);
+  await db.applySync('profile-a', collectionId, 1, [{
+    profileId: 'profile-a',
+    collectionId,
+    cursor: 2,
+    hasMore: false,
+    scheduler,
+    reviewedToday: 0,
+    changes: [],
+  }], [{ eventId: suspendConflict.id, status: 'conflict', result: { reason: 'intervening_note_edit' } }]);
+  const afterConflict = await db.readProfile('profile-a');
+  assert.equal(afterConflict.cards.find(c => c.cardId === 100)?.queue, 2);
+  assert.equal((await db.queue('profile-a'))[0]?.status, 'conflict');
+
+  db.close();
 });

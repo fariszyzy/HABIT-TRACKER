@@ -1,7 +1,7 @@
 import {
   DEFAULT_ANKI_AMBOSS_SETTINGS, DEFAULT_ANKI_CONFIG, normalizeAnkiFlag,
   type AmbossDefinitionCacheMap, type AnkiAmbossCredential, type AnkiAmbossSettings, type AnkiBridgeConfig, type AnkiFlag,
-  type CollectionSnapshot, type DriveReservation,
+  type CardSuspendEvent, type CollectionSnapshot, type DriveReservation,
   type LocalMedia, type NoteCreateEvent, type NoteEditEvent, type PcCard, type PcModel, type PcNote,
   type PendingEvent, type QueuedEvent, type ReviewEvent,
   type ReviewHorizon, type SyncReceipt, type SyncDelta, type ProvisionalSchedule,
@@ -308,8 +308,19 @@ export class AnkiDb {
           if (inSelection(value, meta.selection, meta.capturedAt)) tx.objectStore('cards').delete(key);
         }
       }
+      const pendingSuspendIds = new Set(
+        (await this.entries<QueuedEvent>(tx, 'queue', profile))
+          .filter(({ value }) => value.status !== 'resolved' && value.status !== 'conflict' && value.event.kind === 'card-suspend' && value.event.suspended)
+          .map(({ value }) => (value.event as CardSuspendEvent).cardId),
+      );
       for (const card of cards) {
         if (card.queue === -1) continue;
+        if (pendingSuspendIds.has(card.cardId)) {
+          this.put(tx, 'cards', [profile, card.cardId], {
+            ...card, observedAt: meta.capturedAt, queue: -1, suspended: true, previousQueue: card.queue,
+          });
+          continue;
+        }
         this.put(tx, 'cards', [profile, card.cardId], { ...card, observedAt: meta.capturedAt });
       }
       for (const note of notes) this.put(tx, 'notes', [profile, note.noteId], note);
@@ -539,6 +550,54 @@ export class AnkiDb {
     });
   }
 
+  async recordSuspend(event: CardSuspendEvent) {
+    return this.run(['cards', 'queue'], 'readwrite', async tx => {
+      const key = [event.profileId, event.cardId];
+      if (await this.get(tx, 'queue', [event.profileId, event.id])) return;
+      const card = await this.get<PcCard>(tx, 'cards', key);
+      if (!card || card.note !== event.noteId) {
+        throw new Error('البطاقة غير متاحة محلياً.');
+      }
+      if (card.queue === -1 && event.suspended) return;
+      const restoredQueue = typeof event.previousQueue === 'number'
+        ? event.previousQueue
+        : (typeof card.previousQueue === 'number' ? card.previousQueue : card.queue);
+      const nextCard: PcCard = {
+        ...card,
+        queue: event.suspended ? -1 : restoredQueue,
+        suspended: event.suspended,
+        ...(event.suspended && card.queue !== -1 ? { previousQueue: card.queue } : {}),
+      };
+      if (!event.suspended) delete nextCard.previousQueue;
+      this.put(tx, 'cards', key, nextCard);
+      this.enqueue(tx, event);
+    });
+  }
+
+  async undoSuspend(profile: string) {
+    await this.run(['queue', 'cards'], 'readwrite', async tx => {
+      const entries = await this.entries<QueuedEvent>(tx, 'queue', profile);
+      const latest = entries.filter(({ value }) => value.event.kind === 'card-suspend')
+        .sort((a, b) => b.value.event.createdAt.localeCompare(a.value.event.createdAt))[0]?.value;
+      if (latest?.event.kind !== 'card-suspend' || latest.status !== 'pending' || latest.drive || latest.submitted) {
+        throw new Error('يمكن التراجع عن آخر تعليق محلي قبل إرساله أو نسخه.');
+      }
+      const event = latest.event;
+      const key = [profile, event.cardId];
+      const card = await this.get<PcCard>(tx, 'cards', key);
+      if (card && card.queue === -1 && event.suspended) {
+        const restoredQueue = typeof event.previousQueue === 'number'
+          ? event.previousQueue
+          : (typeof card.previousQueue === 'number' ? card.previousQueue : 0);
+        const restored: PcCard = { ...card, queue: restoredQueue };
+        delete restored.suspended;
+        delete restored.previousQueue;
+        this.put(tx, 'cards', key, restored);
+      }
+      tx.objectStore('queue').delete([profile, event.id]);
+    });
+  }
+
   private async removePreview(tx: IDBTransaction, event: PendingEvent) {
     if (event.kind === 'review') {
       const key = [event.profileId, event.cardId];
@@ -546,6 +605,18 @@ export class AnkiDb {
     } else if (event.kind === 'note-edit') {
       const key = [event.profileId, event.noteId];
       if ((await this.get<NoteEditEvent>(tx, 'noteEdits', key))?.id === event.id) tx.objectStore('noteEdits').delete(key);
+    } else if (event.kind === 'card-suspend' && event.suspended) {
+      const key = [event.profileId, event.cardId];
+      const card = await this.get<PcCard>(tx, 'cards', key);
+      if (card && card.queue === -1 && card.suspended) {
+        const restoredQueue = typeof event.previousQueue === 'number'
+          ? event.previousQueue
+          : (typeof card.previousQueue === 'number' ? card.previousQueue : 0);
+        const restored: PcCard = { ...card, queue: restoredQueue };
+        delete restored.suspended;
+        delete restored.previousQueue;
+        this.put(tx, 'cards', key, restored);
+      }
     }
   }
 
@@ -574,7 +645,7 @@ export class AnkiDb {
     for (const { value: row } of queueRows) {
       if (row.status === 'resolved') continue;
       for (const ref of row.event.media_refs) referenced.add(ref.name);
-      if (row.event.kind !== 'review') {
+      if (row.event.kind === 'note-edit' || row.event.kind === 'note-create') {
         Object.values(row.event.fields).forEach(value => add(value));
       }
     }
@@ -645,8 +716,11 @@ export class AnkiDb {
               return cardId ? [[id, cardId]] : [];
             }));
             this.put(tx, 'settings', [profile, 'note-mapping', row.event.noteId], { noteId: result.noteId, cards });
+          } else if (row.event.kind === 'card-suspend' && row.event.suspended) {
+            tx.objectStore('cards').delete([profile, row.event.cardId]);
+            prunedCardIds.add(row.event.cardId);
           }
-          await this.removePreview(tx, row.event);
+          if (row.event.kind !== 'card-suspend') await this.removePreview(tx, row.event);
           tx.objectStore('queue').delete(key);
         } else if (receipt.status === 'conflict' && receipt.result && 'reason' in receipt.result) {
           await this.removePreview(tx, row.event);
