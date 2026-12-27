@@ -37,16 +37,14 @@ export function TopBar({
     const root = document.documentElement;
     if (focusMode) {
       root.style.setProperty('--eq-topbar-height', '0px');
-      return () => {
-        root.style.removeProperty('--eq-topbar-height');
-      };
+      return;
     }
 
     const header = headerRef.current;
     if (!header) return;
 
     const syncHeight = () => {
-      const height = Math.floor(header.getBoundingClientRect().height);
+      const height = Math.round(header.getBoundingClientRect().height);
       if (height > 0) {
         root.style.setProperty('--eq-topbar-height', `${height}px`);
       }
@@ -60,7 +58,7 @@ export function TopBar({
     return () => {
       observer?.disconnect();
       window.removeEventListener('resize', syncHeight);
-      root.style.removeProperty('--eq-topbar-height');
+      root.style.setProperty('--eq-topbar-height', '0px');
     };
   }, [focusMode]);
 

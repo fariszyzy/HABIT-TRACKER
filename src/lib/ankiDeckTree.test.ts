@@ -167,4 +167,57 @@ describe('ankiDeckTree', () => {
     );
     assert.equal(findDeckNode(tree, '   '), undefined);
   });
+
+  it('uses preAggregated counts verbatim without double-counting rolled-up Bridge activeCount values', () => {
+    const rolledUp = [
+      { deckName: 'AnKing', dueCount: 120 },
+      { deckName: 'AnKing::Step 2', dueCount: 100 },
+      { deckName: 'AnKing::Step 2::IM', dueCount: 60 },
+      { deckName: 'AnKing::Step 2::Surgery', dueCount: 40 },
+      { deckName: 'AnKing::Step 1', dueCount: 20 },
+      // Missing intermediate parent "MissingRoot::MissingMid" with two children
+      { deckName: 'MissingRoot::MissingMid::A', dueCount: 12 },
+      { deckName: 'MissingRoot::MissingMid::B', dueCount: 8 },
+    ];
+
+    const tree = (buildDeckTree as unknown as (
+      d: typeof rolledUp,
+      c: undefined,
+      opts: { preAggregated: boolean },
+    ) => ReturnType<typeof buildDeckTree>)(rolledUp, undefined, { preAggregated: true });
+
+    const anking = findDeckNode(tree, 'AnKing');
+    assert.equal(anking?.totalDue, 120, 'parent must NOT double-count children');
+    assert.equal(anking?.directDue, 0);
+
+    const step2 = findDeckNode(tree, 'AnKing::Step 2');
+    assert.equal(step2?.totalDue, 100);
+    assert.equal(step2?.directDue, 0);
+
+    const im = findDeckNode(tree, 'AnKing::Step 2::IM');
+    assert.equal(im?.totalDue, 60);
+    assert.equal(im?.directDue, 60);
+
+    const missingMid = findDeckNode(tree, 'MissingRoot::MissingMid');
+    assert.equal(missingMid?.totalDue, 20, 'synthesized intermediate parent sums direct child totals once');
+    const missingRoot = findDeckNode(tree, 'MissingRoot');
+    assert.equal(missingRoot?.totalDue, 20);
+  });
+
+  it('preserves direct cards on a listed parent when preAggregated parent total exceeds child sum', () => {
+    const rolledUp = [
+      { deckName: 'Medicine', dueCount: 55 },
+      { deckName: 'Medicine::Cardio', dueCount: 30 },
+      { deckName: 'Medicine::Pulm', dueCount: 20 },
+    ];
+    const tree = (buildDeckTree as unknown as (
+      d: typeof rolledUp,
+      c: undefined,
+      opts: { preAggregated: boolean },
+    ) => ReturnType<typeof buildDeckTree>)(rolledUp, undefined, { preAggregated: true });
+
+    const med = findDeckNode(tree, 'Medicine');
+    assert.equal(med?.totalDue, 55);
+    assert.equal(med?.directDue, 5);
+  });
 });

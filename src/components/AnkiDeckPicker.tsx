@@ -19,6 +19,14 @@ export interface AnkiDeckPickerProps {
   totalDueCount: number;
   isActive?: boolean;
   onOpenChange?: (open: boolean) => void;
+  preAggregated?: boolean;
+  countLabel?: string;
+  filterToggleLabel?: string;
+  showCounts?: boolean;
+  disabled?: boolean;
+  fullWidth?: boolean;
+  testIdPrefix?: string;
+  allLabel?: string;
 }
 
 function collectParentPaths(nodes: DeckTreeNode[], target = new Set<string>()): Set<string> {
@@ -39,6 +47,14 @@ export function AnkiDeckPicker({
   totalDueCount,
   onOpenChange,
   isActive = true,
+  preAggregated = false,
+  countLabel = 'مستحقة',
+  filterToggleLabel = 'المستحقة فقط',
+  showCounts = true,
+  disabled = false,
+  fullWidth = false,
+  testIdPrefix = 'anki-deck',
+  allLabel = 'كل المجموعات',
 }: AnkiDeckPickerProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -53,16 +69,19 @@ export function AnkiDeckPicker({
     onOpenChangeRef.current?.(false);
   }, []);
 
-  const tree = useMemo(() => buildDeckTree(decks, dueCards), [decks, dueCards]);
+  const tree = useMemo(
+    () => buildDeckTree(decks, dueCards, preAggregated ? { preAggregated: true } : undefined),
+    [decks, dueCards, preAggregated],
+  );
   const filteredTree = useMemo(
-    () => filterDeckTree(tree, query, dueOnly),
-    [tree, query, dueOnly],
+    () => filterDeckTree(tree, query, showCounts ? dueOnly : false),
+    [tree, query, dueOnly, showCounts],
   );
   const selectedNode = useMemo(
     () => (value ? findDeckNode(tree, value) : undefined),
     [tree, value],
   );
-  const selectedLabel = getDeckDisplayName(value);
+  const selectedLabel = value ? getDeckDisplayName(value) : allLabel;
   const selectedDue = value ? (selectedNode?.totalDue ?? 0) : totalDueCount;
   const isSearching = query.trim().length > 0;
 
@@ -85,17 +104,18 @@ export function AnkiDeckPicker({
   }, [tree, initializedDefaults]);
 
   const setOpenState = (next: boolean) => {
+    if (next && disabled) return;
     setOpen(next);
     onOpenChangeRef.current?.(next);
   };
 
   useEffect(() => {
-    if (!isActive && open) setOpenState(false);
-  }, [isActive, open]);
+    if ((!isActive || disabled) && open) setOpenState(false);
+  }, [isActive, disabled, open]);
 
   useEffect(() => {
-    if (open && isActive) searchInputRef.current?.focus({ preventScroll: true });
-  }, [open, isActive]);
+    if (open && isActive && !disabled) searchInputRef.current?.focus({ preventScroll: true });
+  }, [open, isActive, disabled]);
 
   const expandedWhileSearching = useMemo(
     () => (isSearching ? collectParentPaths(filteredTree) : undefined),
@@ -137,7 +157,7 @@ export function AnkiDeckPicker({
                 type="button"
                 aria-expanded={isExpanded}
                 aria-label={isExpanded ? `Collapse ${node.name}` : `Expand ${node.name}`}
-                data-testid={`anki-deck-toggle-${encodeURIComponent(node.path)}`}
+                data-testid={`${testIdPrefix}-toggle-${encodeURIComponent(node.path)}`}
                 onClick={event => {
                   event.stopPropagation();
                   toggleExpand(node.path);
@@ -160,12 +180,12 @@ export function AnkiDeckPicker({
               type="button"
               role="option"
               aria-selected={isSelected}
-              data-testid={`anki-deck-option-${encodeURIComponent(node.path)}`}
+              data-testid={`${testIdPrefix}-option-${encodeURIComponent(node.path)}`}
               onClick={() => selectDeck(node.path)}
               className={`flex min-w-0 flex-1 items-center justify-between gap-2 py-1.5 text-left text-xs sm:text-[13px] cursor-pointer ${
                 hasChildren ? 'font-semibold' : 'font-normal'
               } ${
-                hasDue ? 'text-[var(--eq-ink)]' : 'text-[var(--eq-ink-muted)]'
+                !showCounts || hasDue ? 'text-[var(--eq-ink)]' : 'text-[var(--eq-ink-muted)]'
               }`}
               title={node.path}
             >
@@ -175,13 +195,15 @@ export function AnkiDeckPicker({
                   <Check className="h-3.5 w-3.5 shrink-0 text-[var(--eq-success)]" aria-hidden="true" />
                 )}
               </span>
-              <span
-                className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
-                  hasDue ? 'eq-anki-due-pill-active' : 'eq-anki-due-pill-muted'
-                }`}
-              >
-                {node.totalDue}
-              </span>
+              {showCounts && (
+                <span
+                  className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                    hasDue ? 'eq-anki-due-pill-active' : 'eq-anki-due-pill-muted'
+                  }`}
+                >
+                  {node.totalDue}
+                </span>
+              )}
             </button>
           </div>
 
@@ -195,33 +217,36 @@ export function AnkiDeckPicker({
     });
 
   return (
-    <div className="eq-anki-deck">
+    <div className={`eq-anki-deck${fullWidth ? ' w-full' : ''}`}>
       <button
         ref={triggerRef}
         type="button"
-        data-testid="anki-deck-picker-trigger"
+        disabled={disabled}
+        data-testid={`${testIdPrefix}-picker-trigger`}
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpenState(!open)}
-        className="eq-anki-deck-btn"
-        title={value || 'كل المجموعات'}
+        className={`eq-anki-deck-btn${fullWidth ? ' w-full justify-between !min-h-[42px]' : ''}${disabled ? ' opacity-55 cursor-default' : ''}`}
+        title={value || allLabel}
       >
         <span className="flex min-w-0 items-center gap-1.5">
           <span className="text-[11px] text-[var(--eq-ink-secondary)] shrink-0" aria-hidden="true">▾</span>
           <span className="truncate" dir="auto">{selectedLabel}</span>
         </span>
-        <span
-          data-testid="anki-deck-picker-due-pill"
-          className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums whitespace-nowrap ${
-            selectedDue > 0 ? 'eq-anki-due-pill-active' : 'eq-anki-due-pill-muted'
-          }`}
-        >
-          {selectedDue} مستحقة
-        </span>
+        {showCounts && (
+          <span
+            data-testid={`${testIdPrefix}-picker-due-pill`}
+            className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums whitespace-nowrap ${
+              selectedDue > 0 ? 'eq-anki-due-pill-active' : 'eq-anki-due-pill-muted'
+            }`}
+          >
+            {selectedDue} {countLabel}
+          </span>
+        )}
       </button>
 
-      <FloatingPopover open={open && isActive} anchor={triggerRef} onDismiss={() => setOpenState(false)}
-        label="اختيار مجموعة أنكي" className="eq-anki-popover eq-anki-deck-popover" testId="anki-deck-picker-popover">
+      <FloatingPopover open={open && isActive && !disabled} anchor={triggerRef} onDismiss={() => setOpenState(false)}
+        label="اختيار مجموعة أنكي" className="eq-anki-popover eq-anki-deck-popover" testId={`${testIdPrefix}-picker-popover`}>
           <div className="flex items-center gap-2">
             <div className="relative min-w-0 flex-1">
               <Search
@@ -235,49 +260,53 @@ export function AnkiDeckPicker({
                 onChange={event => setQuery(event.target.value)}
                 placeholder="ابحث عن مجموعة..."
                 aria-label="ابحث عن مجموعة"
-                data-testid="anki-deck-search-input"
+                data-testid={`${testIdPrefix}-search-input`}
                 className="eq-anki-input eq-anki-deck-search"
               />
             </div>
-            <button
-              type="button"
-              aria-pressed={dueOnly}
-              data-testid="anki-deck-due-only-btn"
-              onClick={() => setDueOnly(current => !current)}
-              className={`inline-flex h-8 shrink-0 items-center rounded-full px-2.5 text-[11px] font-semibold cursor-pointer whitespace-nowrap border transition-colors ${
-                dueOnly
-                  ? 'border-[var(--eq-success-bd)] bg-[var(--eq-success-bg)] text-[var(--eq-success)]'
-                  : 'border-[var(--eq-border)] bg-[var(--eq-surface-warm)] text-[var(--eq-ink-secondary)] hover:text-[var(--eq-ink)]'
-              }`}
-            >
-              المستحقة فقط
-            </button>
+            {showCounts && (
+              <button
+                type="button"
+                aria-pressed={dueOnly}
+                data-testid={`${testIdPrefix}-due-only-btn`}
+                onClick={() => setDueOnly(current => !current)}
+                className={`inline-flex h-8 shrink-0 items-center rounded-full px-2.5 text-[11px] font-semibold cursor-pointer whitespace-nowrap border transition-colors ${
+                  dueOnly
+                    ? 'border-[var(--eq-success-bd)] bg-[var(--eq-success-bg)] text-[var(--eq-success)]'
+                    : 'border-[var(--eq-border)] bg-[var(--eq-surface-warm)] text-[var(--eq-ink-secondary)] hover:text-[var(--eq-ink)]'
+                }`}
+              >
+                {filterToggleLabel}
+              </button>
+            )}
           </div>
 
           <button
             type="button"
             role="option"
             aria-selected={value === ''}
-            data-testid="anki-deck-option-all"
+            data-testid={`${testIdPrefix}-option-all`}
             onClick={() => selectDeck('')}
             className={`eq-anki-deck-row w-full flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs sm:text-[13px] font-semibold cursor-pointer ${
               value === '' ? 'eq-anki-deck-row-selected' : ''
             }`}
           >
             <span className="flex items-center gap-1.5 min-w-0">
-              <span className="truncate">كل المجموعات</span>
+              <span className="truncate">{allLabel}</span>
               <span className="text-[11px] font-normal text-[var(--eq-ink-secondary)]" dir="ltr">All Decks</span>
               {value === '' && (
                 <Check className="h-3.5 w-3.5 shrink-0 text-[var(--eq-success)]" aria-hidden="true" />
               )}
             </span>
-            <span
-              className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
-                totalDueCount > 0 ? 'eq-anki-due-pill-active' : 'eq-anki-due-pill-muted'
-              }`}
-            >
-              {totalDueCount}
-            </span>
+            {showCounts && (
+              <span
+                className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                  totalDueCount > 0 ? 'eq-anki-due-pill-active' : 'eq-anki-due-pill-muted'
+                }`}
+              >
+                {totalDueCount}
+              </span>
+            )}
           </button>
 
           <div className="border-t border-[var(--eq-border)] pt-1.5">
@@ -292,7 +321,7 @@ export function AnkiDeckPicker({
               </ul>
             ) : (
               <p
-                data-testid="anki-deck-empty"
+                data-testid={`${testIdPrefix}-empty`}
                 className="py-6 text-center text-xs font-medium text-[var(--eq-ink-secondary)]"
               >
                 لا توجد مجموعات مطابقة

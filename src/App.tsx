@@ -33,6 +33,20 @@ import { useVisualViewport } from './hooks/useVisualViewport';
 const AnkiView = lazy(() => import('./components/AnkiView').then(module => ({ default: module.AnkiView })));
 const SMLE_HABIT_INIT_KEY = 'iqa_smle_habit_init_v1';
 
+declare global {
+  interface Window {
+    eqaaNative?: {
+      setFocusMode?: (enabled: boolean) => void;
+    };
+  }
+}
+
+function detectIPadOS(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return /iPad/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
 export default function App() {
   useVisualViewport();
   const store = useHabitStore();
@@ -46,6 +60,7 @@ export default function App() {
   const [settingsReturnTarget, setSettingsReturnTarget] = useState<SettingsReturnTarget>(null);
   const [ankiSettingsInitialSection, setAnkiSettingsInitialSection] = useState<AnkiSettingsSection>('all');
   const [focusMode, setFocusMode] = useState(false);
+  const [isIPadOS] = useState(detectIPadOS);
   const [journalDrafts] = useState(createDayJournalDrafts);
   const [smleNoteDrafts] = useState(createSmleNoteDrafts);
   const [smleAddRequested, setSmleAddRequested] = useState(false);
@@ -302,6 +317,13 @@ export default function App() {
   );
 
   useEffect(() => {
+    if (focusMode) {
+      document.documentElement.style.setProperty('--eq-topbar-height', '0px');
+    }
+    window.eqaaNative?.setFocusMode?.(focusMode);
+  }, [focusMode]);
+
+  useEffect(() => {
     if (!focusMode) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
@@ -323,7 +345,10 @@ export default function App() {
   }, [focusMode]);
 
   return (
-    <div className={`eq-app min-h-screen flex flex-col ${activeView === 'anki' ? 'eq-anki-app' : ''} ${activeView === 'smle' ? 'eq-smle-shell' : ''}`}>
+    <div
+      className={`eq-app min-h-[100dvh] flex flex-col ${activeView === 'anki' ? 'eq-anki-app' : ''} ${activeView === 'smle' ? 'eq-smle-shell' : ''}`}
+      data-ipados={isIPadOS ? 'true' : undefined}
+    >
       {!focusMode && (
         <TopBar
           activeView={activeView}
@@ -334,8 +359,8 @@ export default function App() {
           onToggleFocusMode={() => setFocusMode((v) => !v)}
           primaryAction={activeView === 'smle' ? (
             <button type="button" className="eq-cta eq-smle-topbar-add" aria-label="إضافة محاضرة"
-              data-testid="smle-add-lecture-btn" onClick={() => setSmleAddRequested(true)}>
-              <Plus size={16} aria-hidden="true" /><span>إضافة محاضرة</span>
+              title="إضافة محاضرة" data-testid="smle-add-lecture-btn" onClick={() => setSmleAddRequested(true)}>
+              <Plus size={16} aria-hidden="true" /><span className="eq-cta-label">إضافة محاضرة</span>
             </button>
           ) : undefined}
         />
@@ -354,7 +379,7 @@ export default function App() {
         </button>
       )}
 
-      <main className={`eq-main flex-1 max-w-[1220px] w-full mx-auto ${activeView === 'anki' ? 'eq-anki-main' : ''} ${activeView === 'smle' ? 'eq-smle-app-main' : ''} ${activeView === 'timeline' ? 'eq-tl-app-main' : ''} ${focusMode ? 'pt-14 sm:pt-14' : ''}`}>
+      <main className={`eq-main flex-1 max-w-[1220px] w-full mx-auto ${activeView === 'anki' ? 'eq-anki-main' : ''} ${activeView === 'smle' ? 'eq-smle-app-main' : ''} ${activeView === 'timeline' ? 'eq-tl-app-main' : ''}`}>
         {!focusMode && showSlimDriveAlert && (
           <StatusBanner
             tone="warning"
@@ -648,7 +673,7 @@ export default function App() {
         }}
       />
 
-      {focusMode && <OfflineIndicator />}
+      {focusMode && (anki.queue.pending > 0 || Boolean(store.syncError)) && <OfflineIndicator />}
     </div>
   );
 }

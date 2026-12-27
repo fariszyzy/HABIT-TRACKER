@@ -4,7 +4,9 @@ import type { useAnkiStore } from '../hooks/useAnkiStore';
 import { AMBOSS_HIGHLIGHT_COLOR_PRESETS } from '../lib/ankiAmboss';
 import { DEFAULT_PROFILE_SETTINGS, type ProfileSettings } from '../lib/ankiDb';
 import { formatLastSyncedArabic } from '../lib/ankiCloze';
+import { buildDeckTree } from '../lib/ankiDeckTree';
 import type { QueuedEvent, ReviewHorizon } from '../types/anki';
+import { AnkiDeckPicker } from './AnkiDeckPicker';
 
 export type AnkiSettingsSection = 'pc' | 'drive' | 'prefs' | 'dev' | 'all';
 
@@ -427,19 +429,24 @@ export function AnkiSettingsView({
   const hasListingCounts =
     typeof activeCount === 'number' && typeof suspendedCount === 'number' && typeof totalCount === 'number';
 
-  const downloadDecks = listing
-    ? [...listing.decks]
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map(deck => ({
-        value: deck.name,
-        label: typeof deck.activeCount === 'number'
-          ? `${deck.name} (${deck.activeCount.toLocaleString('en-US')} نشطة)`
-          : deck.name,
-      }))
+  const downloadDeckInputs = listing
+    ? listing.decks.map(deck => ({
+      deckName: deck.name,
+      dueCount: deck.activeCount ?? 0,
+    }))
     : store.snapshot.decks.map(deck => ({
-      value: deck.deckName,
-      label: deck.deckName,
+      deckName: deck.deckName,
+      dueCount: deck.totalCards ?? deck.dueCards ?? 0,
     }));
+  const downloadHasCounts = listing
+    ? listing.decks.some(deck => typeof deck.activeCount === 'number')
+    : false;
+  const downloadTotalActive = listing
+    ? (typeof listing.summary?.activeCards === 'number'
+      ? listing.summary.activeCards
+      : buildDeckTree(downloadDeckInputs, undefined, { preAggregated: true })
+        .reduce((sum, node) => sum + node.totalDue, 0))
+    : 0;
 
   const selectedSpecialtyDeck = store.snapshot.decks.find(item => item.deckName === specialtyDeck);
   const poller = listing?.drivePoller;
@@ -728,21 +735,22 @@ export function AnkiSettingsView({
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="المجموعة">
-                  <select
-                    className="anki-v3-input"
-                    dir="auto"
+                <div className="grid min-w-0 gap-1.5 text-sm font-medium text-[var(--anki-text)]">
+                  <span>المجموعة</span>
+                  <AnkiDeckPicker
                     value={selection.deck}
-                    data-testid="anki-download-deck-select"
+                    onChange={deck => setSelection(current => ({ ...current, deck }))}
+                    decks={downloadDeckInputs}
+                    totalDueCount={downloadTotalActive}
+                    preAggregated={Boolean(listing)}
+                    showCounts={downloadHasCounts}
+                    countLabel="نشطة"
+                    filterToggleLabel="النشطة فقط"
+                    fullWidth
                     disabled={syncing || store.dryRunMode}
-                    onChange={event => setSelection(current => ({ ...current, deck: event.target.value }))}
-                  >
-                    <option value="">كل المجموعات</option>
-                    {downloadDecks.map(item => (
-                      <option key={item.value} value={item.value}>{item.label}</option>
-                    ))}
-                  </select>
-                </Field>
+                    testIdPrefix="anki-download-deck"
+                  />
+                </div>
                 <Field label="الفترة">
                   <select
                     className="anki-v3-input"

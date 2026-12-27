@@ -461,18 +461,22 @@ html[data-theme='dark'] :is(.eq-anki-ws, .eq-anki-editor, .eq-anki-overlay, .eq-
 .eq-anki-ws :focus-visible, .eq-anki-popover :focus-visible { outline: 2px solid var(--eq-accent); outline-offset: -2px; }
 @media (max-width: 899px) {
   .eq-anki-io-split { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .eq-anki-rim { gap: 6px; padding-inline: 10px; }
-  .eq-anki-rim-end .eq-anki-tool { padding-inline: 5px; }
+  .eq-anki-rim { flex-wrap: wrap; gap: 6px; padding-inline: 10px; }
+  .eq-anki-rim-start { flex: 1 1 auto; flex-wrap: wrap; }
+  .eq-anki-rim-end { flex: 0 1 auto; flex-wrap: wrap; }
+  .eq-anki-deck { flex: 0 1 auto; max-width: min(320px, 100%); }
+  .eq-anki-rim-end .eq-anki-tool { padding-inline: 6px; }
+  .eq-anki-rim-end .eq-anki-tool > span { display: none; }
   .eq-anki-rim .eq-anki-kbd { display: none; }
 }
 @media (max-width: 679px) {
   .eq-anki-ws { padding: 7px max(6px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left)); gap: 5px; }
-  .eq-anki-rim { flex-wrap: wrap; padding: 4px 8px; gap: 2px; }
-  .eq-anki-rim-start, .eq-anki-rim-end { flex: 1 1 auto; }
+  .eq-anki-rim { flex-wrap: wrap; padding: 4px 8px; gap: 4px; }
+  .eq-anki-rim-start, .eq-anki-rim-end { flex: 1 1 auto; min-width: 0; }
   .eq-anki-rim-end { justify-content: start; }
   .eq-anki-rim-start { flex-wrap: wrap; }
   .eq-anki-daily { margin-inline-start: auto; font-size: 11px; }
-  .eq-anki-deck { flex: 1 1 auto; max-width: 55%; }
+  .eq-anki-deck { flex: 1 1 auto; max-width: 100%; min-width: 0; }
   .eq-anki-deck-btn, .eq-anki-rim .eq-anki-tool, .eq-anki-resource-pill,
   .eq-anki-popover .eq-anki-tool, .eq-anki-option, .eq-anki-io-pill button,
   button.eq-anki-io-pill, .eq-anki-mode-exit { min-height: 44px; }
