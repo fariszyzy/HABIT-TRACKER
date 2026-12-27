@@ -352,4 +352,127 @@ describe('Phase 3 Unified Settings Window', () => {
     assert.doesNotMatch(prevEnable[0], /checked=""/);
     assert.match(previewHtml, /معطّل في وضع المعاينة/);
   });
+
+  it('6. renders Habit Reminders permission states, iPadOS non-standalone guidance, and test-notification trigger', () => {
+    const withGlobals = (overrides: Record<string, unknown>, fn: () => void) => {
+      const saved = new Map<string, PropertyDescriptor | undefined>();
+      for (const [k, v] of Object.entries(overrides)) {
+        saved.set(k, Object.getOwnPropertyDescriptor(globalThis, k));
+        Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
+      }
+      try {
+        fn();
+      } finally {
+        for (const [k, desc] of saved.entries()) {
+          if (desc) Object.defineProperty(globalThis, k, desc);
+          else delete (globalThis as Record<string, unknown>)[k];
+        }
+      }
+    };
+
+    const makeStorage = (initial: Record<string, string> = {}) => {
+      const map = new Map(Object.entries(initial));
+      return {
+        getItem: (k: string) => map.get(k) ?? null,
+        setItem: (k: string, v: string) => map.set(k, v),
+        removeItem: (k: string) => map.delete(k),
+      };
+    };
+
+    // Case A: iPadOS Safari tab (non-standalone)
+    withGlobals(
+      {
+        navigator: {
+          userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+          platform: 'MacIntel',
+          maxTouchPoints: 5,
+          standalone: false,
+        },
+        window: { matchMedia: () => ({ matches: false }), localStorage: makeStorage() },
+        Notification: { permission: 'default' },
+      },
+      () => {
+        const html = renderToStaticMarkup(<UnifiedSettingsView {...makeUnifiedProps('habits')} />);
+        assert.match(html, /data-testid="settings-ios-install-hint"/);
+        assert.match(html, /افتح التطبيق من الشاشة الرئيسية للآيباد لتفعيل الإشعارات/);
+        assert.match(html, /افتح من الشاشة الرئيسية/);
+        const testBtn = html.match(/<button[^>]*data-testid="settings-notification-test-btn"[^>]*>/);
+        assert.ok(testBtn);
+        assert.match(testBtn[0], /\bdisabled=""/);
+      }
+    );
+
+    // Case B: Permission default on desktop/standalone -> shows activate button & disabled test button
+    withGlobals(
+      {
+        navigator: { userAgent: 'Mozilla/5.0 Windows', platform: 'Win32', maxTouchPoints: 0 },
+        window: { matchMedia: () => ({ matches: false }), localStorage: makeStorage() },
+        Notification: { permission: 'default' },
+      },
+      () => {
+        const html = renderToStaticMarkup(<UnifiedSettingsView {...makeUnifiedProps('habits')} />);
+        assert.match(html, /غير مفعّلة/);
+        assert.match(html, /data-testid="settings-notification-request-btn"/);
+        assert.match(html, /تفعيل الإشعارات/);
+        const testBtn = html.match(/<button[^>]*data-testid="settings-notification-test-btn"[^>]*>/);
+        assert.ok(testBtn);
+        assert.match(testBtn[0], /\bdisabled=""/);
+        assert.match(html, /إرسال إشعار تجريبي/);
+      }
+    );
+
+    // Case C: Permission granted (local SW only — no push URL configured) -> test button enabled
+    withGlobals(
+      {
+        navigator: { userAgent: 'iPad', platform: 'MacIntel', maxTouchPoints: 5, standalone: true },
+        window: { matchMedia: () => ({ matches: true }), localStorage: makeStorage() },
+        Notification: { permission: 'granted' },
+      },
+      () => {
+        const html = renderToStaticMarkup(<UnifiedSettingsView {...makeUnifiedProps('habits')} />);
+        assert.match(html, /مفعّلة \(داخل التطبيق فقط — بانتظار خادم الإشعارات\)/);
+        const testBtn = html.match(/<button[^>]*data-testid="settings-notification-test-btn"[^>]*>/);
+        assert.ok(testBtn);
+        assert.doesNotMatch(testBtn[0], /disabled=""/);
+      }
+    );
+
+    // Case D: Permission granted + Web Push active
+    withGlobals(
+      {
+        navigator: { userAgent: 'iPad', platform: 'MacIntel', maxTouchPoints: 5, standalone: true },
+        window: {
+          matchMedia: () => ({ matches: true }),
+          localStorage: makeStorage({
+            iqa_push_service_url_v1: 'https://push.eqaa.test',
+            iqa_push_sync_meta_v1: JSON.stringify({
+              deviceId: 'dev-1',
+              pushUrl: 'https://push.eqaa.test',
+              active: true,
+              subscribedAt: '2026-12-28T00:00:00Z',
+            }),
+          }),
+        },
+        Notification: { permission: 'granted' },
+      },
+      () => {
+        const html = renderToStaticMarkup(<UnifiedSettingsView {...makeUnifiedProps('habits')} />);
+        assert.match(html, /مفعّلة \(إشعارات الخلفية Web Push\)/);
+      }
+    );
+
+    // Case E: Permission denied
+    withGlobals(
+      {
+        navigator: { userAgent: 'Mozilla/5.0 Windows', platform: 'Win32', maxTouchPoints: 0 },
+        window: { matchMedia: () => ({ matches: false }), localStorage: makeStorage() },
+        Notification: { permission: 'denied' },
+      },
+      () => {
+        const html = renderToStaticMarkup(<UnifiedSettingsView {...makeUnifiedProps('habits')} />);
+        assert.match(html, /مرفوضة من المتصفح/);
+        assert.match(html, /data-testid="settings-notification-denied-hint"/);
+      }
+    );
+  });
 });

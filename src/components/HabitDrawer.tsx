@@ -25,6 +25,12 @@ import {
   IconCategory,
   resolveHabitIcon,
 } from '../utils/habitIcons';
+import {
+  getNotificationPlatformInfo,
+  readNotificationPermissionState,
+  requestReminderPermission,
+  type NotificationPermissionState,
+} from '../lib/reminderNotifications';
 import { DrawerShell } from './ui/DrawerShell';
 import { AutoGrowTextarea } from './AutoGrowTextarea';
 import { DatePickerField } from './DatePickerField';
@@ -92,10 +98,12 @@ function HabitDrawerInner({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const notifSupported = typeof window !== 'undefined' && typeof Notification !== 'undefined';
-  const [notifPerm, setNotifPerm] = useState<NotificationPermission>(
-    notifSupported ? Notification.permission : 'denied'
+  const platformInfo = getNotificationPlatformInfo();
+  const notifSupported = platformInfo.supportsNotificationApi;
+  const [notifPerm, setNotifPerm] = useState<NotificationPermissionState>(() =>
+    readNotificationPermissionState()
   );
+  const [notifMessage, setNotifMessage] = useState<string | null>(null);
 
   const previewHabit: Habit = {
     id: 'preview',
@@ -238,12 +246,19 @@ function HabitDrawerInner({
   };
 
   const requestNotifPermission = async () => {
-    if (!notifSupported) return;
-    try {
-      const res = await Notification.requestPermission();
-      setNotifPerm(res);
-    } catch {
-      // ignore unsupported permission errors
+    setNotifMessage(null);
+    if (platformInfo.requiresHomeScreenInstall) {
+      setNotifMessage('افتح التطبيق من الشاشة الرئيسية للآيباد لتفعيل الإشعارات.');
+      return;
+    }
+    const res = await requestReminderPermission();
+    setNotifPerm(res.permission);
+    if (res.permission === 'granted') {
+      setNotifMessage('تم تفعيل الإشعارات بنجاح.');
+    } else if (res.permission === 'denied') {
+      setNotifMessage('تم رفض الإشعارات. يمكنك السماح بها لاحقاً من إعدادات المتصفح.');
+    } else if (res.error) {
+      setNotifMessage(res.error);
     }
   };
 
@@ -870,11 +885,31 @@ function HabitDrawerInner({
               id="habit-reminder-time"
               data-testid="habit-reminder-input"
               type="time"
+              dir="ltr"
               value={form.reminderTime}
-              onChange={(e) => setForm((prev) => ({ ...prev, reminderTime: e.target.value }))}
+              onChange={(e) => {
+                setForm((prev) => ({ ...prev, reminderTime: e.target.value }));
+                if (errors.reminderTime) {
+                  setErrors((prev) => {
+                    const next = { ...prev };
+                    delete next.reminderTime;
+                    return next;
+                  });
+                }
+              }}
               className="eq-h-name-in !h-[38px] !text-[13px] tabular-nums"
             />
-            {form.reminderTime && notifSupported && notifPerm === 'default' && (
+            {errors.reminderTime && (
+              <p role="alert" style={{ fontSize: 12, color: 'var(--eq-danger)', fontWeight: 600 }}>
+                {errors.reminderTime}
+              </p>
+            )}
+            {form.reminderTime && platformInfo.requiresHomeScreenInstall && (
+              <p role="status" style={{ fontSize: 12, color: 'var(--anki-amber, #B66B07)', fontWeight: 600 }}>
+                افتح التطبيق من الشاشة الرئيسية للآيباد لتفعيل الإشعارات.
+              </p>
+            )}
+            {form.reminderTime && !platformInfo.requiresHomeScreenInstall && notifSupported && notifPerm === 'default' && (
               <button
                 type="button"
                 onClick={() => void requestNotifPermission()}
@@ -889,8 +924,13 @@ function HabitDrawerInner({
                   padding: 0,
                 }}
               >
-                السماح بإشعارات المتصفح ليصلك التذكير تلقائياً
+                السماح بإشعارات التطبيق ليصلك التذكير تلقائياً
               </button>
+            )}
+            {notifMessage && (
+              <p role="status" style={{ fontSize: 12, color: 'var(--eq-ink-secondary)', fontWeight: 600 }}>
+                {notifMessage}
+              </p>
             )}
           </div>
         </details>
