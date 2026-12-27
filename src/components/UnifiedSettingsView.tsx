@@ -16,7 +16,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { User } from 'firebase/auth';
+import type { EqaaAccountUser } from '../lib/googleDriveAuth';
 import type { useAnkiStore } from '../hooks/useAnkiStore';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { ThemePreference } from '../hooks/useThemeMode';
@@ -56,7 +56,7 @@ export interface UnifiedSettingsViewProps {
   habits: Habit[];
   onUpdateHabitReminder: (habitId: string, reminderTime: string) => Promise<void>;
   sync: {
-    user: User | null;
+    user: EqaaAccountUser | null;
     authReady: boolean;
     cloudLoaded: boolean;
     cloudHabitCount: number;
@@ -928,7 +928,7 @@ export function UnifiedSettingsView({
           </p>
         </div>
 
-        {returnTarget && onReturn && (
+        {!focusMode && returnTarget && onReturn && (
           <button
             type="button"
             data-testid="settings-return-btn"

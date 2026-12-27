@@ -17,7 +17,20 @@ import {
   isSafeComposedFieldEdit,
   splitFieldHtml,
 } from '../lib/ankiFieldHtml';
-import { AnkiDrive, backupPending, DriveError, loadGoogleIdentity, requestDriveToken, type DriveToken } from '../lib/ankiDrive';
+import { AnkiDrive, backupPending, DriveError } from '../lib/ankiDrive';
+import {
+  attachGoogleDriveAuthDb,
+  connectGoogleDriveInteractive,
+  disconnectGoogleDrive,
+  getActiveDriveToken,
+  getGoogleDriveAbortSignal,
+  hydrateGoogleDriveAuth,
+  markDriveTokenExpired,
+  prepareGoogleIdentity,
+  refreshDriveAccessTokenSilently,
+  setGoogleDriveAuthError,
+  useGoogleDriveAuth,
+} from '../lib/googleDriveAuth';
 import { downloadExport, emergencyExport } from '../lib/ankiExport';
 import { cacheSnapshotMedia, mediaRef, ownMediaName } from '../lib/ankiMedia';
 import { synchronize } from '../lib/ankiSync';
@@ -104,13 +117,10 @@ export function useAnkiStore() {
   const [mediaUsage, setMediaUsage] = useState({ files: 0, bytes: 0 });
   const [mediaMessage, setMediaMessage] = useState<string>();
   const [mediaRevision, setMediaRevision] = useState(0);
-  const [driveToken, setDriveToken] = useState<DriveToken>();
-  const [driveReady, setDriveReady] = useState(false);
-  const [driveLoading, setDriveLoading] = useState(false);
-  const [driveConnecting, setDriveConnecting] = useState(false);
+  const driveAuth = useGoogleDriveAuth();
   const [online, setOnline] = useState(() => navigator.onLine);
   const [driveBusy, setDriveBusy] = useState(false);
-  const [driveError, setDriveError] = useState<string>();
+  const [driveLocalError, setDriveLocalError] = useState<string>();
   const [now, setNow] = useState(() => new Date());
   const [previewState, setPreviewState] = useState<PreviewState>();
   const [previewNotice, setPreviewNotice] = useState<string>();
@@ -128,6 +138,11 @@ export function useAnkiStore() {
   const previewFactory = useRef<typeof import('../lib/ankiPreview') | undefined>(undefined);
   const previewMode = Boolean(previewState);
   const dryRunMode = Boolean(dryRunState);
+  const driveConnected = !previewMode && driveAuth.status === 'connected' && Boolean(driveAuth.accessToken);
+  const driveReady = driveAuth.gisReady;
+  const driveLoading = driveAuth.gisLoading;
+  const driveConnecting = driveAuth.status === 'connecting';
+  const driveError = previewMode ? undefined : (driveLocalError ?? driveAuth.error ?? undefined);
   const previewModeRef = useRef(previewMode);
   previewModeRef.current = previewMode;
   const dryRunModeRef = useRef(dryRunMode);
@@ -143,7 +158,6 @@ export function useAnkiStore() {
   const bridge = useRef<{ url: string; token: string; listing: BridgeDecks } | undefined>(undefined);
   const busy = useRef(false);
   const backupBusy = useRef(false);
-  const driveSession = useRef<AbortController | undefined>(undefined);
   const refreshVersion = useRef(0);
 
   const broadcastChanged = useCallback(() => {
@@ -215,6 +229,8 @@ export function useAnkiStore() {
       removeLegacy(legacyKeys.config, legacyKeys.log);
       const loaded = await refresh(instance);
       if (canceled) return;
+      attachGoogleDriveAuthDb(instance);
+      void hydrateGoogleDriveAuth(instance);
       setDb(instance);
       if (loaded?.hasToken && !autoReconnectAttempted.current && navigator.onLine && !previewModeRef.current && !dryRunModeRef.current && !bridge.current) {
         autoReconnectAttempted.current = true;
@@ -875,20 +891,25 @@ export function useAnkiStore() {
       notifyDryRunBlocked();
       return;
     }
-    const session = driveSession.current;
-    if (!db || !driveToken || !session || backupBusy.current) return;
+    if (!db || backupBusy.current) return;
+    const token = getActiveDriveToken() ?? await refreshDriveAccessTokenSilently();
+    if (!token) return;
+    const signal = getGoogleDriveAbortSignal();
     backupBusy.current = true;
     setDriveBusy(true);
-    setDriveError(undefined);
+    setDriveLocalError(undefined);
+    setGoogleDriveAuthError(null);
     try {
       await update(async local => {
-        const drive = new AnkiDrive(driveToken, session.signal);
+        const drive = new AnkiDrive(token, signal);
         for (const id of pendingProfiles) await backupPending(local, drive, id);
       });
     } catch (failure) {
-      if (!session.signal.aborted) {
-        if (failure instanceof DriveError && failure.status === 401) setDriveToken(undefined);
-        setDriveError(message(failure));
+      if (!signal?.aborted) {
+        if (failure instanceof DriveError && failure.status === 401) {
+          await markDriveTokenExpired();
+        }
+        setDriveLocalError(message(failure));
       }
       // Earlier items in a batch pass may already have been committed.
       await refresh(db).catch(() => {});
@@ -896,11 +917,10 @@ export function useAnkiStore() {
       backupBusy.current = false;
       setDriveBusy(false);
     }
-  }, [previewMode, notifyPreviewDisabled, notifyDryRunBlocked, db, pendingProfiles, driveToken, update, refresh]);
+  }, [previewMode, notifyPreviewDisabled, notifyDryRunBlocked, db, pendingProfiles, update, refresh]);
 
   useEffect(() => {
-    if (!driveToken || previewMode || dryRunMode) return;
-    const expiry = setTimeout(() => setDriveToken(undefined), Math.max(0, driveToken.expiresAt - Date.now()));
+    if (!driveConnected || previewMode || dryRunMode) return;
     const foreground = () => {
       if (!dryRunModeRef.current && queue.pending && document.visibilityState === 'visible' && navigator.onLine) void backup();
     };
@@ -909,12 +929,11 @@ export function useAnkiStore() {
     window.addEventListener('online', foreground);
     document.addEventListener('visibilitychange', foreground);
     return () => {
-      clearTimeout(expiry);
       clearInterval(retry);
       window.removeEventListener('online', foreground);
       document.removeEventListener('visibilitychange', foreground);
     };
-  }, [backup, driveToken, queue.pending, previewMode, dryRunMode]);
+  }, [backup, driveConnected, queue.pending, previewMode, dryRunMode]);
 
   function disconnectDrive() {
     if (previewMode) {
@@ -925,31 +944,19 @@ export function useAnkiStore() {
       notifyDryRunBlocked();
       return;
     }
-    driveSession.current?.abort();
-    driveSession.current = undefined;
-    setDriveToken(undefined);
+    setDriveLocalError(undefined);
+    void disconnectGoogleDrive();
   }
 
   const prepareDrive = useCallback(async (): Promise<boolean> => {
     if (previewMode || dryRunModeRef.current || !navigator.onLine) return false;
-    if (driveReady) return true;
-    setDriveLoading(true);
-    try {
-      await loadGoogleIdentity();
-      setDriveReady(true);
-      setDriveError(undefined);
-      return true;
-    } catch (failure) {
-      setDriveError(message(failure));
-      return false;
-    } finally {
-      setDriveLoading(false);
-    }
-  }, [previewMode, driveReady]);
+    setDriveLocalError(undefined);
+    return prepareGoogleIdentity();
+  }, [previewMode]);
 
   useEffect(() => {
-    if (!previewMode && !dryRunMode && online && !driveToken && !driveReady) void prepareDrive();
-  }, [previewMode, dryRunMode, online, driveToken, driveReady, prepareDrive]);
+    if (!previewMode && !dryRunMode && online && !driveConnected && !driveReady) void prepareDrive();
+  }, [previewMode, dryRunMode, online, driveConnected, driveReady, prepareDrive]);
 
   async function connectDrive() {
     if (previewMode) {
@@ -961,30 +968,8 @@ export function useAnkiStore() {
       return;
     }
     if (driveConnecting || driveLoading) return;
-    setDriveError(undefined);
-    const preparedBeforeClick = driveReady;
-    if (!preparedBeforeClick) {
-      const ok = await prepareDrive();
-      if (!ok) return;
-    }
-    setDriveConnecting(true);
-    try {
-      const token = await requestDriveToken();
-      const session = new AbortController();
-      const drive = new AnkiDrive(token, session.signal);
-      const root = await drive.resolveRoot(await db?.rootHint());
-      await db?.saveRootHint(root);
-      driveSession.current?.abort();
-      driveSession.current = session;
-      setDriveToken(token);
-    } catch (failure) {
-      if (!preparedBeforeClick) {
-        setDriveError('تم تجهيز Google Drive — اضغط مرة أخرى للمتابعة إذا حظر المتصفح النافذة المنبثقة.');
-      } else {
-        setDriveError(message(failure));
-      }
-    }
-    finally { setDriveConnecting(false); }
+    setDriveLocalError(undefined);
+    await connectGoogleDriveInteractive();
   }
 
   const { reviewCards, dueCards, decks } = useMemo(
@@ -1618,7 +1603,7 @@ export function useAnkiStore() {
       await update(local => local.clearLibraryMedia());
       setMediaRevision(value => value + 1);
     },
-    driveConnected: previewMode ? false : Boolean(driveToken), driveReady, driveLoading, driveConnecting, driveBusy, driveError: previewMode ? undefined : driveError, prepareDrive, connectDrive, backup,
+    driveConnected, driveReady, driveLoading, driveConnecting, driveBusy, driveError, prepareDrive, connectDrive, backup,
     disconnectDrive,
     exportPending: async (zip: boolean) => {
       if (previewMode) {

@@ -2,7 +2,6 @@ import React, { useRef, useState } from 'react';
 import {
   CheckCircle2,
   Cloud,
-  CloudUpload,
   Download,
   Eraser,
   FileJson,
@@ -12,13 +11,20 @@ import {
   RotateCcw,
   Upload,
 } from 'lucide-react';
-import { User } from 'firebase/auth';
-import { formatHabitsCount, formatLocalHabitsCount } from '../utils/arabicGrammar';
+import {
+  connectGoogleDriveInteractive,
+  disconnectGoogleDrive,
+  useGoogleDriveAuth,
+  type EqaaAccountUser,
+} from '../lib/googleDriveAuth';
+import { syncEqaaStateWithDrive, useEqaaSyncStatus } from '../lib/eqaaDriveSync';
+import { formatLastSyncedArabic } from '../lib/ankiCloze';
+import { formatLocalHabitsCount } from '../utils/arabicGrammar';
 import { PWAInstallButton } from './PWAInstallButton';
 import { checkForPwaUpdate, forceRefreshPwaShell } from '../lib/pwaUpdate';
 
 interface SyncViewProps {
-  user: User | null;
+  user: EqaaAccountUser | null;
   todayKey: string;
   authReady: boolean;
   cloudLoaded: boolean;
@@ -45,10 +51,7 @@ export function SyncView({
   user,
   todayKey,
   authReady,
-  cloudLoaded,
-  cloudHabitCount,
   localHabitCount,
-  unsyncedLocalCount,
   isDemoSeedOnly,
   syncError,
   syncNotice,
@@ -64,6 +67,9 @@ export function SyncView({
   embedded = false,
   renderAfterCloudCard,
 }: SyncViewProps) {
+  const driveAuth = useGoogleDriveAuth();
+  const eqaaSync = useEqaaSyncStatus();
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [confirmFresh, setConfirmFresh] = useState(false);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
@@ -71,6 +77,42 @@ export function SyncView({
   const [isImporting, setIsImporting] = useState(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateNotice, setUpdateNotice] = useState<string | null>(null);
+
+  const effectiveStatus =
+    driveAuth.status !== 'disconnected'
+      ? driveAuth.status
+      : user
+        ? 'connected'
+        : 'disconnected';
+  const effectiveUser = driveAuth.user ?? user;
+  const effectiveSyncing = eqaaSync.syncing || isMigrating;
+  const effectiveAuthBusy = isAuthBusy || driveAuth.status === 'connecting' || driveAuth.gisLoading;
+  const effectiveError = syncError ?? eqaaSync.lastError ?? driveAuth.error;
+  const lastSyncedLabel = eqaaSync.lastSyncedAt ? formatLastSyncedArabic(eqaaSync.lastSyncedAt) : null;
+
+  const statusPill =
+    effectiveStatus === 'connected'
+      ? { className: 'anki-status-pill anki-status-pill-ok', label: 'متصل' }
+      : effectiveStatus === 'needs_reconnect'
+        ? { className: 'anki-status-pill anki-status-pill-warn', label: 'بحاجة لتحديث الاتصال' }
+        : effectiveStatus === 'connecting'
+          ? { className: 'anki-status-pill anki-status-pill-muted', label: 'جارٍ الاتصال…' }
+          : { className: 'anki-status-pill anki-status-pill-muted', label: 'وضع محلي فقط' };
+
+  const handleConnectClick = () => {
+    if (onGoogleSignIn) onGoogleSignIn();
+    else void connectGoogleDriveInteractive();
+  };
+
+  const handleSyncNowClick = () => {
+    if (onMergeLocal) onMergeLocal();
+    else void syncEqaaStateWithDrive({ forceUpload: true });
+  };
+
+  const handleDisconnectClick = () => {
+    if (onSignOut) onSignOut();
+    else void disconnectGoogleDrive();
+  };
 
   const handleCheckUpdate = async () => {
     setUpdateNotice(null);
@@ -149,8 +191,8 @@ export function SyncView({
             المزامنة والبيانات
           </h1>
           <p className="text-sm text-[var(--eq-ink-secondary)] leading-relaxed">
-            تُحفظ عاداتك وملاحظاتك تلقائياً على هذا الجهاز، وعند تسجيل الدخول بحساب Google تُنقل
-            عاداتك المحلية تلقائياً إلى حسابك السحابي وتبقى متزامنة عبر جميع أجهزتك.
+            تُحفظ جميع بياناتك محلياً أولاً، وعند ربط حساب Google Drive تتزامن العادات والملاحظات
+            والتذكيرات ومراجعة SMLE ونسخ أنكي الاحتياطية عبر اتصال واحد موحّد.
           </p>
         </div>
       )}
@@ -165,177 +207,206 @@ export function SyncView({
         </div>
       )}
 
-      {syncError && (
+      {effectiveError && (
         <div
           role="alert"
           className="rounded-2xl bg-[var(--eq-danger-bg)] border border-[#E0432C]/25 px-4 py-3 text-sm text-[var(--eq-ink)]"
         >
-          {syncError}
+          {effectiveError}
         </div>
       )}
 
-      {/* Cloud Sync / Local Account Card */}
-      {!authReady ? (
-        <div className="eq-sync-card rounded-2xl p-6 text-sm text-[var(--eq-ink-secondary)]">
-          جاري التحقق من حالة الحساب...
-        </div>
-      ) : user ? (
-        <div className="eq-sync-card rounded-2xl p-6 space-y-5">
-          <div className="flex items-start justify-between gap-4">
-            <div className="flex items-center gap-3.5">
-              <div className="w-12 h-12 rounded-xl bg-[var(--eq-success-bg)] text-[#0F8A5F] flex items-center justify-center shrink-0">
-                <Cloud className="w-6 h-6" />
-              </div>
-              <div>
-                <h2 className="font-display text-base font-bold text-[var(--eq-ink)]">
-                  {user.displayName || 'مستخدم إيقاع'}
-                </h2>
-                <p className="text-xs text-[var(--eq-ink-secondary)] mt-0.5">{user.email}</p>
-              </div>
-            </div>
-
-            <span className="text-xs font-semibold text-[#0F8A5F]">المزامنة مفعّلة</span>
-          </div>
-
-          <div className="border-t border-[var(--eq-border)] pt-4 text-sm text-[var(--eq-ink-secondary)] flex items-center justify-between">
-            <span>العادات المحفوظة سحابياً</span>
-            <span className="font-mono font-semibold text-[var(--eq-ink)] tabular-nums">
-              {cloudLoaded ? formatHabitsCount(cloudHabitCount) : '...'}
-            </span>
-          </div>
-
-          {cloudLoaded && unsyncedLocalCount > 0 && (
-            <div className="rounded-xl bg-[var(--eq-surface-warm)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="text-xs text-[var(--eq-ink-secondary)] leading-relaxed">
-                لديك{' '}
-                <strong className="text-[var(--eq-ink)]">
-                  {formatLocalHabitsCount(unsyncedLocalCount)}
-                </strong>{' '}
-                غير مدمجة بعد في حسابك السحابي. يمكنك دمجها مع سجلاتها وملاحظاتها بضغطة واحدة.
-              </div>
-              <button
-                type="button"
-                disabled={isMigrating}
-                onClick={onMergeLocal}
-                className="h-10 px-4 rounded-full bg-[var(--eq-ink)] text-[var(--eq-surface)] text-xs font-semibold inline-flex items-center gap-2 hover:bg-[var(--eq-ink-secondary)] transition-colors shrink-0 cursor-pointer disabled:opacity-50"
-              >
-                <CloudUpload className="w-4 h-4" />
-                <span>{isMigrating ? 'جاري الدمج...' : 'دمج العادات المحلية مع السحابة'}</span>
-              </button>
-            </div>
-          )}
-
-          <div className="pt-2">
-            <button
-              type="button"
-              disabled={isAuthBusy}
-              onClick={onSignOut}
-              className="h-10 px-4 rounded-xl border border-[var(--eq-border)] text-xs font-medium text-[var(--eq-ink-secondary)] hover:text-[var(--eq-ink)] hover:border-[var(--eq-border)] inline-flex items-center gap-2 transition-colors cursor-pointer"
+      {/* Unified Google Drive Sync Card */}
+      <section
+        className="eq-sync-card rounded-2xl p-6 space-y-5"
+        data-testid="unified-drive-sync-card"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div
+              className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 ${
+                effectiveStatus === 'connected'
+                  ? 'bg-[var(--eq-success-bg)] text-[#0F8A5F]'
+                  : 'bg-[var(--eq-accent-soft)] text-[var(--eq-accent)]'
+              }`}
             >
-              <LogOut className="w-4 h-4" />
-              <span>تسجيل الخروج</span>
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="eq-sync-card rounded-2xl p-6 space-y-5">
-          <div className="flex items-start gap-3.5">
-            <div className="w-12 h-12 rounded-xl bg-[var(--eq-accent-soft)] text-[var(--eq-accent)] flex items-center justify-center shrink-0">
-              <HardDrive className="w-5 h-5" />
+              {effectiveStatus === 'disconnected' ? (
+                <HardDrive className="w-5 h-5" aria-hidden="true" />
+              ) : (
+                <Cloud className="w-6 h-6" aria-hidden="true" />
+              )}
             </div>
-            <div>
+            <div className="min-w-0">
               <h2 className="font-display text-base font-bold text-[var(--eq-ink)]">
-                الوضع المحلي النشط
+                مزامنة Google Drive الموحدة
               </h2>
               <p className="text-xs text-[var(--eq-ink-secondary)] mt-1 leading-relaxed">
-                {localHabitCount > 0 ? (
-                  <>
-                    لديك حالياً{' '}
-                    <strong className="text-[var(--eq-ink)]">
-                      {formatLocalHabitsCount(localHabitCount)}
-                    </strong>{' '}
-                    محفوظة في هذا المتصفح. عند تسجيل الدخول بحساب Google سيتم نقلها وملاحظاتها
-                    تلقائياً إلى السحابة دون فقدان أي بيانات.
-                  </>
-                ) : (
-                  'صفحتك المحلية فارغة حالياً وجاهزة لبناء عاداتك الخاصة أو تسجيل الدخول للمزامنة.'
-                )}
+                اتصال واحد يجمع العادات والملاحظات والتذكيرات ومراجعة SMLE ونسخ أنكي الاحتياطية
+                في مجلدك الخاص على Google Drive.
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+          <span data-testid="unified-drive-status-badge" className={statusPill.className}>
+            <span className="anki-status-dot" aria-hidden="true" />
+            <span>{statusPill.label}</span>
+          </span>
+        </div>
+
+        {!authReady && effectiveStatus === 'disconnected' ? (
+          <p className="text-xs text-[var(--eq-ink-secondary)]">جاري استعادة حالة الاتصال...</p>
+        ) : (
+          <div className="border-t border-[var(--eq-border)] pt-4 space-y-2 text-xs text-[var(--eq-ink-secondary)]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>الحساب المرتبط</span>
+              <span
+                data-testid="unified-drive-account"
+                className="font-medium text-[var(--eq-ink)]"
+              >
+                {effectiveUser
+                  ? `${effectiveUser.displayName || 'حساب Google Drive'}${effectiveUser.email ? ` (${effectiveUser.email})` : ''}`
+                  : 'غير مرتبط — الحفظ محلي على هذا الجهاز'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>العادات المحلية</span>
+              <span className="font-mono font-semibold text-[var(--eq-ink)] tabular-nums">
+                {formatLocalHabitsCount(localHabitCount)}
+              </span>
+            </div>
+
+            {lastSyncedLabel && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>آخر مزامنة</span>
+                <span data-testid="unified-drive-last-synced" className="text-[var(--eq-ink)]">
+                  {lastSyncedLabel}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2.5 pt-1">
+          {effectiveStatus === 'connected' ? (
+            <>
+              <button
+                type="button"
+                disabled={effectiveSyncing}
+                data-testid="unified-drive-sync-now-btn"
+                onClick={handleSyncNowClick}
+                className="h-10 px-5 rounded-full bg-[var(--eq-ink)] text-[var(--eq-surface)] text-xs font-semibold inline-flex items-center gap-2 hover:bg-[var(--eq-ink-secondary)] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${effectiveSyncing ? 'animate-spin' : ''}`} />
+                <span>{effectiveSyncing ? 'جارٍ المزامنة…' : 'مزامنة الآن'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={effectiveAuthBusy}
+                data-testid="unified-drive-disconnect-btn"
+                onClick={handleDisconnectClick}
+                className="h-10 px-4 rounded-full border border-[var(--eq-border)] text-xs font-medium text-[var(--eq-ink-secondary)] hover:text-[var(--eq-ink)] inline-flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>قطع الاتصال</span>
+              </button>
+            </>
+          ) : effectiveStatus === 'needs_reconnect' ? (
+            <>
+              <button
+                type="button"
+                disabled={effectiveAuthBusy || effectiveSyncing}
+                data-testid="unified-drive-reconnect-btn"
+                onClick={handleConnectClick}
+                className="h-10 px-5 rounded-full bg-[var(--eq-ink)] text-[var(--eq-surface)] text-xs font-semibold inline-flex items-center gap-2 hover:bg-[var(--eq-ink-secondary)] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${effectiveAuthBusy ? 'animate-spin' : ''}`} />
+                <span>{effectiveAuthBusy ? 'جارٍ تحديث الاتصال…' : 'تحديث الاتصال'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={effectiveAuthBusy}
+                data-testid="unified-drive-disconnect-btn"
+                onClick={handleDisconnectClick}
+                className="h-10 px-4 rounded-full border border-[var(--eq-border)] text-xs font-medium text-[var(--eq-ink-secondary)] hover:text-[var(--eq-ink)] inline-flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>قطع الاتصال</span>
+              </button>
+            </>
+          ) : (
             <button
               type="button"
-              disabled={isAuthBusy || isMigrating}
-              onClick={onGoogleSignIn}
+              disabled={effectiveAuthBusy || effectiveSyncing}
+              data-testid="unified-drive-connect-btn"
+              onClick={handleConnectClick}
               className="h-11 px-5 rounded-full bg-[var(--eq-ink)] text-[var(--eq-surface)] text-sm font-semibold inline-flex items-center gap-2.5 hover:bg-[var(--eq-ink-secondary)] transition-colors cursor-pointer disabled:opacity-50"
             >
               <Cloud className="w-4 h-4" />
               <span>
-                {isMigrating
-                  ? 'جاري نقل عاداتك...'
-                  : isAuthBusy
-                    ? 'جاري الاتصال...'
-                    : 'المتابعة بحساب Google'}
+                {effectiveSyncing
+                  ? 'جارٍ المزامنة…'
+                  : effectiveAuthBusy
+                    ? 'جارٍ الاتصال…'
+                    : 'ربط Google Drive'}
               </span>
             </button>
+          )}
 
-            {localHabitCount > 0 && !confirmFresh && (
-              <button
-                type="button"
-                onClick={() => setConfirmFresh(true)}
-                className="h-11 px-4 rounded-full border border-[var(--eq-border)] text-xs font-medium text-[var(--eq-ink-secondary)] hover:text-[var(--eq-ink)] hover:border-[var(--eq-border)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <Eraser className="w-3.5 h-3.5" />
-                <span>بدء صفحة بيضاء</span>
-              </button>
-            )}
+          {effectiveStatus === 'disconnected' && localHabitCount > 0 && !confirmFresh && (
+            <button
+              type="button"
+              onClick={() => setConfirmFresh(true)}
+              className="h-11 px-4 rounded-full border border-[var(--eq-border)] text-xs font-medium text-[var(--eq-ink-secondary)] hover:text-[var(--eq-ink)] hover:border-[var(--eq-border)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Eraser className="w-3.5 h-3.5" />
+              <span>بدء صفحة بيضاء</span>
+            </button>
+          )}
 
-            {!isDemoSeedOnly && (
+          {effectiveStatus === 'disconnected' && !isDemoSeedOnly && (
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmFresh(false);
+                onResetDemo();
+              }}
+              className="h-11 px-4 rounded-full border border-[var(--eq-border)] text-xs font-medium text-[var(--eq-ink-secondary)] hover:text-[var(--eq-ink)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>استعادة الأمثلة التجريبية</span>
+            </button>
+          )}
+        </div>
+
+        {confirmFresh && (
+          <div className="rounded-xl bg-[var(--eq-danger-bg)] border border-[#E0432C]/20 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs text-[#9A2515] leading-relaxed">
+              سيتم مسح جميع العادات والسجلات المحلية للبدء بصفحة بيضاء. يمكنك تصدير نسخة احتياطية
+              أولاً إن أردت.
+            </p>
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => {
+                  onStartFresh();
                   setConfirmFresh(false);
-                  onResetDemo();
                 }}
-                className="h-11 px-4 rounded-full border border-[var(--eq-border)] text-xs font-medium text-[var(--eq-ink-secondary)] hover:text-[var(--eq-ink)] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="h-8 px-3.5 rounded-full bg-[#E0432C] text-white text-xs font-semibold hover:bg-[#C63621] transition-colors cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>استعادة الأمثلة التجريبية</span>
+                تأكيد المسح
               </button>
-            )}
-          </div>
-
-          {confirmFresh && (
-            <div className="rounded-xl bg-[var(--eq-danger-bg)] border border-[#E0432C]/20 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <p className="text-xs text-[#9A2515] leading-relaxed">
-                سيتم مسح جميع العادات والسجلات المحلية للبدء بصفحة بيضاء. يمكنك تصدير نسخة احتياطية
-                أولاً إن أردت.
-              </p>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onStartFresh();
-                    setConfirmFresh(false);
-                  }}
-                  className="h-8 px-3.5 rounded-full bg-[#E0432C] text-white text-xs font-semibold hover:bg-[#C63621] transition-colors cursor-pointer"
-                >
-                  تأكيد المسح
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmFresh(false)}
-                  className="h-8 px-3 rounded-full bg-[var(--eq-surface)] text-xs font-medium text-[var(--eq-ink-secondary)] hover:text-[var(--eq-ink)] border border-[var(--eq-border)] transition-colors cursor-pointer"
-                >
-                  إلغاء
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmFresh(false)}
+                className="h-8 px-3 rounded-full bg-[var(--eq-surface)] text-xs font-medium text-[var(--eq-ink-secondary)] hover:text-[var(--eq-ink)] border border-[var(--eq-border)] transition-colors cursor-pointer"
+              >
+                إلغاء
+              </button>
             </div>
-          )}
-        </div>
-      )}
+          </div>
+        )}
+      </section>
 
       {renderAfterCloudCard}
 

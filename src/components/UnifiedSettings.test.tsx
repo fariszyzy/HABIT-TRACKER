@@ -248,7 +248,9 @@ describe('Phase 3 Unified Settings Window', () => {
     );
 
     assert.match(html, /data-testid="settings-section-habits"/);
-    assert.match(html, /الوضع المحلي النشط/);
+    assert.match(html, /data-testid="unified-drive-sync-card"/);
+    assert.match(html, /مزامنة Google Drive الموحدة/);
+    assert.match(html, /ربط Google Drive/);
     assert.match(html, /تصدير نسخة احتياطية \(JSON\)/);
     assert.match(html, /data-testid="settings-habit-reminders-card"/);
     const reminderInput = html.match(/<input[^>]*data-testid="settings-reminder-time-hab_1"[^>]*>/);

@@ -33,6 +33,44 @@ export function pruneAmbossDefinitionCacheEntries(
 import { toLocalDateKey } from '../utils/habitEngine';
 import { mediaNames } from './ankiMedia';
 
+export interface DriveAuthSession {
+  accessToken: string;
+  expiresAt: number;
+  userDisplayName: string;
+  userEmail: string;
+  connectedAt: number;
+  source: 'gis' | 'native' | 'bridge';
+}
+
+export interface EqaaSyncMeta {
+  fileId?: string;
+  modifiedTime?: string;
+  headRevisionId?: string;
+  lastSyncedAt?: string;
+  lastPushAt?: string;
+  lastError?: string;
+  deviceId?: string;
+  /** Per-record ISO updatedAt timestamps keyed by domain:id */
+  updatedAt?: {
+    habits?: Record<string, string>;
+    logs?: Record<string, string>;
+    excuses?: Record<string, string>;
+    logNotes?: Record<string, string>;
+    dayNotes?: Record<string, string>;
+    smleLectures?: Record<string, string>;
+    smleSettings?: string;
+  };
+  /** Per-record ISO delete tombstones keyed by domain:id */
+  tombstones?: {
+    habits?: Record<string, string>;
+    logs?: Record<string, string>;
+    excuses?: Record<string, string>;
+    logNotes?: Record<string, string>;
+    dayNotes?: Record<string, string>;
+    smleLectures?: Record<string, string>;
+  };
+}
+
 export interface ProfileSettings {
   deck: string;
   horizon: ReviewHorizon;
@@ -805,6 +843,65 @@ export class AnkiDb {
 
   async saveRootHint(id: string) {
     await this.run(['settings'], 'readwrite', async tx => this.put(tx, 'settings', 'drive-root', id));
+  }
+
+  async getDriveAuthSession(): Promise<DriveAuthSession | undefined> {
+    return this.run(['settings'], 'readonly', async tx => {
+      const saved = await this.get<Partial<DriveAuthSession>>(tx, 'settings', 'drive-auth-session');
+      if (!saved || typeof saved !== 'object') return undefined;
+      if (typeof saved.accessToken !== 'string' || typeof saved.expiresAt !== 'number' || !Number.isFinite(saved.expiresAt)) {
+        return undefined;
+      }
+      const source: DriveAuthSession['source'] =
+        saved.source === 'native' || saved.source === 'bridge' ? saved.source : 'gis';
+      return {
+        accessToken: saved.accessToken,
+        expiresAt: saved.expiresAt,
+        userDisplayName: typeof saved.userDisplayName === 'string' ? saved.userDisplayName : '',
+        userEmail: typeof saved.userEmail === 'string' ? saved.userEmail : '',
+        connectedAt: typeof saved.connectedAt === 'number' && Number.isFinite(saved.connectedAt) ? saved.connectedAt : Date.now(),
+        source,
+      };
+    });
+  }
+
+  async saveDriveAuthSession(session: DriveAuthSession): Promise<void> {
+    await this.run(['settings'], 'readwrite', async tx => {
+      this.put(tx, 'settings', 'drive-auth-session', {
+        accessToken: session.accessToken,
+        expiresAt: session.expiresAt,
+        userDisplayName: session.userDisplayName,
+        userEmail: session.userEmail,
+        connectedAt: session.connectedAt,
+        source: session.source,
+      } satisfies DriveAuthSession);
+    }, 'strict');
+  }
+
+  async clearDriveAuthSession(): Promise<void> {
+    await this.run(['settings'], 'readwrite', async tx => {
+      tx.objectStore('settings').delete('drive-auth-session');
+    }, 'strict');
+  }
+
+  async getEqaaSyncMeta(): Promise<EqaaSyncMeta | undefined> {
+    return this.run(['settings'], 'readonly', async tx => {
+      const saved = await this.get<EqaaSyncMeta>(tx, 'settings', 'eqaa-sync-meta');
+      if (!saved || typeof saved !== 'object') return undefined;
+      return saved;
+    });
+  }
+
+  async saveEqaaSyncMeta(meta: EqaaSyncMeta): Promise<void> {
+    await this.run(['settings'], 'readwrite', async tx => {
+      this.put(tx, 'settings', 'eqaa-sync-meta', meta);
+    }, 'default');
+  }
+
+  async clearEqaaSyncMeta(): Promise<void> {
+    await this.run(['settings'], 'readwrite', async tx => {
+      tx.objectStore('settings').delete('eqaa-sync-meta');
+    }, 'strict');
   }
 
   async addMedia(profile: string, media: LocalMedia) {
