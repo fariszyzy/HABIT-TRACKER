@@ -3326,7 +3326,7 @@ html[data-theme='dark'] {
 
 .us-nav {
   position: sticky;
-  top: 84px;
+  top: calc(var(--eq-topbar-height, 53px) + 16px);
   display: grid;
   gap: 5px;
   padding: 7px;

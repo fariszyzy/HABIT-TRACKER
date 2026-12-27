@@ -16,6 +16,10 @@ export interface DueCardDeckRef {
   deckName: string;
 }
 
+export interface BuildDeckTreeOptions {
+  preAggregated?: boolean;
+}
+
 function splitDeckPath(deckName: string): string[] {
   return deckName
     .split('::')
@@ -31,11 +35,31 @@ function compareNodes(a: DeckTreeNode, b: DeckTreeNode): number {
   return 0;
 }
 
-function finalizeNode(node: DeckTreeNode): DeckTreeNode {
-  const sortedChildren = node.children.map(finalizeNode).sort(compareNodes);
+function finalizeNode(
+  node: DeckTreeNode,
+  listedTotals?: Map<string, number>,
+): DeckTreeNode {
+  const sortedChildren = node.children.map(child => finalizeNode(child, listedTotals)).sort(compareNodes);
   let childDueSum = 0;
   for (const child of sortedChildren) {
     childDueSum += child.totalDue;
+  }
+  if (listedTotals) {
+    const listedTotal = listedTotals.get(node.path);
+    if (listedTotal !== undefined) {
+      return {
+        ...node,
+        children: sortedChildren,
+        directDue: Math.max(0, listedTotal - childDueSum),
+        totalDue: listedTotal,
+      };
+    }
+    return {
+      ...node,
+      children: sortedChildren,
+      directDue: 0,
+      totalDue: childDueSum,
+    };
   }
   return {
     ...node,
@@ -51,12 +75,20 @@ function finalizeNode(node: DeckTreeNode): DeckTreeNode {
  * When `dueCards` is provided, `directDue` is derived from `dueCards` grouped
  * by exact `deckName` (preventing double-counting when parent decks already
  * report rolled-up counts). Otherwise, `deck.dueCount ?? 0` is used.
+ *
+ * When `options.preAggregated` is `true` and `dueCards` is omitted (e.g. Bridge
+ * `listing.decks[].activeCount`), listed node totals are kept verbatim instead
+ * of re-summing children into parents. Synthesized intermediate parents missing
+ * from `decks` sum only their direct children's totals.
  */
 export function buildDeckTree(
   decks: DeckTreeInput[],
   dueCards?: DueCardDeckRef[],
+  options?: BuildDeckTreeOptions,
 ): DeckTreeNode[] {
+  const usePreAggregated = Boolean(options?.preAggregated && dueCards === undefined);
   const directDueByPath = new Map<string, number>();
+  const listedTotals = usePreAggregated ? new Map<string, number>() : undefined;
   const allPaths = new Set<string>();
 
   for (const deck of decks) {
@@ -65,7 +97,13 @@ export function buildDeckTree(
     const normalizedPath = segments.join('::');
     allPaths.add(normalizedPath);
     if (dueCards === undefined) {
-      directDueByPath.set(normalizedPath, Math.max(0, deck.dueCount ?? 0));
+      const count = Math.max(0, deck.dueCount ?? 0);
+      if (listedTotals) {
+        const existing = listedTotals.get(normalizedPath) ?? 0;
+        listedTotals.set(normalizedPath, Math.max(existing, count));
+      } else {
+        directDueByPath.set(normalizedPath, count);
+      }
     }
   }
 
@@ -111,7 +149,7 @@ export function buildDeckTree(
     }
   }
 
-  return roots.map(finalizeNode).sort(compareNodes);
+  return roots.map(root => finalizeNode(root, listedTotals)).sort(compareNodes);
 }
 
 /**
