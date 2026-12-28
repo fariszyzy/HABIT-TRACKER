@@ -1,0 +1,14 @@
+name = "eqaa-cloud-worker"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[triggers]
+crons = ["* * * * *"]
+
+[[kv_namespaces]]
+binding = "EQAA_KV"
+id = "a5d6c628a8da450ab27e6016ef0ac7cb"
+preview_id = "3d473a2f74bd4ec48711ce1142b68f4f"
+
+[vars]
+ALLOWED_ORIGINS = "https://habit-tracker-967679824552.europe-west2.run.app,http://localhost:3000,http://127.0.0.1:3000,http://localhost:4173"

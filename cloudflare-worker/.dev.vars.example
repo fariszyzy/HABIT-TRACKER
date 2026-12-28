@@ -1,0 +1,31 @@
+# Copy this file to .dev.vars for local `wrangler dev` testing ONLY.
+# NEVER commit .dev.vars or real secrets to Git!
+#
+# Production Go-Live secrets (run from cloudflare-worker/):
+#   npx wrangler secret put VAPID_PUBLIC_KEY
+#   npx wrangler secret put VAPID_PRIVATE_KEY
+#   npx wrangler secret put VAPID_SUBJECT
+#   npx wrangler secret put GOOGLE_CLIENT_ID
+#   npx wrangler secret put GOOGLE_CLIENT_SECRET
+#   npx wrangler secret put SESSION_ENC_KEY
+
+# Comma-separated exact origins allowed for CORS and OAuth return_to redirects
+ALLOWED_ORIGINS="https://habit-tracker-967679824552.europe-west2.run.app,http://localhost:3000,http://127.0.0.1:3000,http://localhost:4173"
+
+# Optional explicit public origin of this Worker (defaults to request URL origin)
+# WORKER_PUBLIC_ORIGIN="https://eqaa-cloud-worker.<your-subdomain>.workers.dev"
+
+# Web Push VAPID keys (uncompressed 65-byte P-256 public key + 32-byte private scalar d, base64url)
+# Generate with: npx web-push generate-vapid-keys
+VAPID_PUBLIC_KEY="REPLACE_WITH_VAPID_PUBLIC_KEY_BASE64URL"
+VAPID_PRIVATE_KEY="REPLACE_WITH_VAPID_PRIVATE_KEY_BASE64URL"
+VAPID_SUBJECT="mailto:REPLACE_WITH_YOUR_EMAIL@example.com"
+
+# Google OAuth 2.0 Web Application credentials (scope: drive.file only)
+# Add <worker_origin>/auth/google/callback to Authorized Redirect URIs in Google Cloud Console
+GOOGLE_CLIENT_ID="REPLACE_WITH_GOOGLE_OAUTH_CLIENT_ID.apps.googleusercontent.com"
+GOOGLE_CLIENT_SECRET="REPLACE_WITH_GOOGLE_OAUTH_CLIENT_SECRET"
+
+# 32-byte AES-256-GCM master key (base64, base64url, or 64-char hex)
+# Generate with: openssl rand -base64 32
+SESSION_ENC_KEY="REPLACE_WITH_32_BYTE_BASE64_ENCRYPTION_KEY"

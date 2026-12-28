@@ -39,7 +39,7 @@ export interface DriveAuthSession {
   userDisplayName: string;
   userEmail: string;
   connectedAt: number;
-  source: 'gis' | 'native' | 'bridge';
+  source: 'gis' | 'native' | 'bridge' | 'cloud';
 }
 
 export interface EqaaSyncMeta {
@@ -313,12 +313,20 @@ export class AnkiDb {
 
   async readAllTags(profileId: string): Promise<string[]> {
     if (!profileId) return [];
-    return this.run(['notes'], 'readonly', async tx => {
+    return this.run(['notes', 'noteEdits'], 'readonly', async tx => {
       const seen = new Set<string>();
       const out: string[] = [];
-      const rows = await this.entries<PcNote>(tx, 'notes', profileId);
+      const [rows, editRows] = await Promise.all([
+        this.entries<PcNote>(tx, 'notes', profileId),
+        this.entries<NoteEditEvent>(tx, 'noteEdits', profileId),
+      ]);
+      const editsByNote = new Map(editRows.map(row => [(row.key as [string, number])[1], row.value]));
       for (const { value: note } of rows) {
-        for (const raw of note.tags ?? []) {
+        const edit = editsByNote.get(note.noteId);
+        const activeTags = edit && edit.baseRevision.note === note.mod && edit.tags !== undefined
+          ? edit.tags
+          : (note.tags ?? []);
+        for (const raw of activeTags) {
           if (typeof raw !== 'string') continue;
           const tag = raw.trim();
           if (!tag) continue;
@@ -541,9 +549,6 @@ export class AnkiDb {
       }
       this.enqueue(tx, event);
       this.put(tx, 'noteEdits', key, event);
-      if (event.tags !== undefined) {
-        this.put(tx, 'notes', key, { ...note, tags: [...event.tags] });
-      }
     });
   }
 
@@ -675,12 +680,6 @@ export class AnkiDb {
       const key = [event.profileId, event.noteId];
       if ((await this.get<NoteEditEvent>(tx, 'noteEdits', key))?.id === event.id) {
         tx.objectStore('noteEdits').delete(key);
-        if (event.baseTags !== undefined) {
-          const note = await this.get<PcNote>(tx, 'notes', key);
-          if (note && note.mod === event.baseRevision.note) {
-            this.put(tx, 'notes', key, { ...note, tags: [...event.baseTags] });
-          }
-        }
       }
     } else if (event.kind === 'card-suspend' && event.suspended) {
       const key = [event.profileId, event.cardId];
@@ -892,7 +891,9 @@ export class AnkiDb {
         return undefined;
       }
       const source: DriveAuthSession['source'] =
-        saved.source === 'native' || saved.source === 'bridge' ? saved.source : 'gis';
+        saved.source === 'native' || saved.source === 'bridge' || saved.source === 'cloud'
+          ? saved.source
+          : 'gis';
       return {
         accessToken: saved.accessToken,
         expiresAt: saved.expiresAt,
@@ -920,6 +921,27 @@ export class AnkiDb {
   async clearDriveAuthSession(): Promise<void> {
     await this.run(['settings'], 'readwrite', async tx => {
       tx.objectStore('settings').delete('drive-auth-session');
+    }, 'strict');
+  }
+
+  async getDriveCloudSessionToken(): Promise<string> {
+    return this.run(['settings'], 'readonly', async tx => {
+      const token = await this.get<string>(tx, 'settings', 'drive-cloud-session');
+      return typeof token === 'string' ? token.trim() : '';
+    });
+  }
+
+  async saveDriveCloudSessionToken(token: string): Promise<void> {
+    const trimmed = token.trim();
+    await this.run(['settings'], 'readwrite', async tx => {
+      if (!trimmed) tx.objectStore('settings').delete('drive-cloud-session');
+      else this.put(tx, 'settings', 'drive-cloud-session', trimmed);
+    }, 'strict');
+  }
+
+  async clearDriveCloudSessionToken(): Promise<void> {
+    await this.run(['settings'], 'readwrite', async tx => {
+      tx.objectStore('settings').delete('drive-cloud-session');
     }, 'strict');
   }
 

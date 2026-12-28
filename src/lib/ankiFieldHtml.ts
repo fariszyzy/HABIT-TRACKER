@@ -27,26 +27,697 @@ const SRC_ATTR_RE = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
 export const STAGED_MEDIA_SRC_RE = /^ht_[0-9a-f]{64}\.(?:png|jpg|jpeg|webp|gif|svg)$/i;
 export const STAGED_AUDIO_SRC_RE = /^ht_[0-9a-f]{64}\.(?:mp3|ogg|opus|wav|m4a)$/i;
 const IMAGE_FIELD_NAME_RE = /^(?:picture|image|photo|diagram|illustration|img)$/i;
-const DANGEROUS_HTML_RE = /<(?:script|iframe|object|embed|template|noscript)\b|\bon(?:error|load|click|mouse\w+|focus|blur|key\w+)\s*=|javascript:|\b(?:href|src|xlink:href|action|formaction|poster|data|background|srcset)\s*=\s*(?:"\s*data\s*:\s*(?!image\/)|'\s*data\s*:\s*(?!image\/)|data\s*:\s*(?!image\/))|url\s*\(\s*(?:"\s*data\s*:\s*(?!image\/)|'\s*data\s*:\s*(?!image\/)|data\s*:\s*(?!image\/))|\{\{(?:c\d+::)?(?:image-occlusion|occlusion):/i;
 export const BLOB_SRC_RE = /\bsrc\s*=\s*(?:"\s*blob:|'\s*blob:|blob:)/i;
 const TRAILING_BR_RE = /(?:<br\s*\/?>\s*)$/i;
 const LEADING_BR_RE = /^(?:\s*<br\s*\/?>)+/i;
 const HTML_TAG_RE = /<[^>]+>/g;
-const DROP_SUBTREE_RE = /<(script|style|template|noscript|iframe|object|embed|form|textarea|select|button)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
-const DROP_VOID_TAG_RE = /<(?:script|style|template|noscript|iframe|object|embed|canvas|form|input|select|textarea|button|link|meta|base)\b[^>]*\/?>/gi;
-const EVENT_ATTR_RE = /\s+on[a-z0-9_-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
-const UNSAFE_URL_ATTR_RE = /\s+(?:href|src|xlink:href|action|formaction|poster|data|background|srcset)\s*=\s*(?:"\s*(?:javascript:|vbscript:|blob:|data\s*:\s*(?!image\/(?:png|jpeg|jpg|gif|webp);base64,))[^"]*"|'\s*(?:javascript:|vbscript:|blob:|data\s*:\s*(?!image\/(?:png|jpeg|jpg|gif|webp);base64,))[^']*'|(?:\s*(?:javascript:|vbscript:|blob:|data\s*:\s*(?!image\/(?:png|jpeg|jpg|gif|webp);base64,))[^\s>]*))/gi;
-const UNSAFE_CSS_URL_RE = /url\s*\(\s*(?:"\s*(?:javascript:|vbscript:|blob:|data\s*:\s*(?!image\/(?:png|jpeg|jpg|gif|webp);base64,))[^"]*"|'\s*(?:javascript:|vbscript:|blob:|data\s*:\s*(?!image\/(?:png|jpeg|jpg|gif|webp);base64,))[^']*'|(?:javascript:|vbscript:|blob:|data\s*:\s*(?!image\/(?:png|jpeg|jpg|gif|webp);base64,))[^)]*)\s*\)/gi;
+const MAYBE_HTML_RE = /<[a-zA-Z/!?]/;
 const HAS_HTML_TAG_RE = /<[a-z!/][^>]*>/i;
 const CLOZE_TOKEN_RE = /\{\{c([1-9]\d{0,3})::([^{}]*)\}\}/gi;
-const ANY_EVENT_ATTR_RE = /\bon[a-z][a-z0-9_-]*\s*=/i;
+const IO_DIRECTIVE_RE = /\{\{(?:c\d+::)?(?:image-occlusion|occlusion):/i;
+
+const ALLOWED_HTML_TAGS = new Set([
+  'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'del', 'ins', 'sub', 'sup',
+  'span', 'font', 'div', 'p', 'br', 'hr', 'ul', 'ol', 'li', 'blockquote',
+  'pre', 'code', 'kbd', 'mark', 'small', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td',
+  'a', 'img', 'audio', 'source', 'ruby', 'rt', 'rp', 'center',
+]);
+
+const VOID_HTML_TAGS = new Set(['br', 'hr', 'img', 'source']);
+
+const DROP_SUBTREE_TAGS = new Set([
+  'script', 'style', 'svg', 'math', 'iframe', 'frame', 'frameset',
+  'object', 'embed', 'applet', 'template', 'noscript',
+  'form', 'input', 'button', 'textarea', 'select',
+  'meta', 'link', 'base', 'canvas',
+]);
+
+const DROP_RAWTEXT_TAGS = new Set(['script', 'style', 'textarea']);
+
+const DROP_VOID_TAGS = new Set(['embed', 'frame', 'input', 'meta', 'link', 'base']);
+
+const GLOBAL_ALLOWED_ATTRS = new Set(['class', 'dir', 'lang', 'title', 'style']);
+
+const TAG_ALLOWED_ATTRS: Record<string, ReadonlySet<string>> = {
+  a: new Set(['href', 'target', 'rel']),
+  img: new Set(['src', 'alt', 'width', 'height', 'loading', 'decoding']),
+  audio: new Set(['src', 'controls', 'preload']),
+  source: new Set(['src', 'type']),
+  font: new Set(['color', 'face', 'size']),
+  div: new Set(['align', 'data-ht-amboss-saved']),
+  p: new Set(['align']),
+  h1: new Set(['align']),
+  h2: new Set(['align']),
+  h3: new Set(['align']),
+  h4: new Set(['align']),
+  h5: new Set(['align']),
+  h6: new Set(['align']),
+  ol: new Set(['start', 'type', 'reversed']),
+  table: new Set(['border', 'cellpadding', 'cellspacing', 'width', 'align']),
+  thead: new Set(['align', 'valign']),
+  tbody: new Set(['align', 'valign']),
+  tfoot: new Set(['align', 'valign']),
+  tr: new Set(['align', 'valign']),
+  th: new Set(['colspan', 'rowspan', 'align', 'valign', 'width']),
+  td: new Set(['colspan', 'rowspan', 'align', 'valign', 'width']),
+};
+
+const ALLOWED_STYLE_PROPS = new Set([
+  'color',
+  'background-color',
+  'background',
+  'font-weight',
+  'font-style',
+  'text-decoration',
+  'text-align',
+  'font-size',
+  'direction',
+]);
+
+const UNSAFE_STYLE_VALUE_RE = /(?:url\s*\(|expression\s*\(|behavior\s*:|@import|javascript:|vbscript:|data:|[<>"'\\]|\/\*|\*\/)/i;
+const RASTER_DATA_URI_RE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]*$/i;
+const URL_SCHEME_RE = /^([a-z][a-z0-9+.-]*):/i;
+const SAFE_ATTR_DATA_RE = /^[^\u0000-\u001f\u007f<>]*$/;
+
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: '\u00a0',
+  colon: ':',
+  tab: '\t',
+  newline: '\n',
+  semi: ';',
+  sol: '/',
+  lpar: '(',
+  rpar: ')',
+  equals: '=',
+  num: '#',
+  lbrace: '{',
+  rbrace: '}',
+  lcub: '{',
+  rcub: '}',
+};
+
+function decodeHtmlEntitiesOnce(input: string): string {
+  return input.replace(
+    /&#[xX]([0-9a-fA-F]+);?|&#([0-9]+);?|&([a-zA-Z]+);/g,
+    (full, hex: string | undefined, dec: string | undefined, name: string | undefined) => {
+      if (name === undefined) {
+        const cp = hex === undefined ? Number.parseInt(dec ?? '', 10) : Number.parseInt(hex, 16);
+        if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return '';
+        return String.fromCodePoint(cp);
+      }
+      const key = name.toLowerCase();
+      return Object.hasOwn(NAMED_HTML_ENTITIES, key) ? NAMED_HTML_ENTITIES[key] : full;
+    },
+  );
+}
+
+function decodeHtmlEntities(input: string): string {
+  let out = input;
+  for (let pass = 0; pass < 3; pass++) {
+    if (!out.includes('&')) break;
+    const next = decodeHtmlEntitiesOnce(out);
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+function stripAsciiControlsAndWhitespace(value: string): string {
+  return value.replace(/[\u0000-\u0020\u007f]+/g, '');
+}
+
+function escapeHtmlText(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function isAllowedAttrForTag(tagName: string, attrName: string): boolean {
+  if (attrName.startsWith('on')) return false;
+  if (GLOBAL_ALLOWED_ATTRS.has(attrName)) return true;
+  const tagSet = TAG_ALLOWED_ATTRS[tagName];
+  return Boolean(tagSet && tagSet.has(attrName));
+}
+
+function isSafeLinkHref(rawValue: string): boolean {
+  const decoded = decodeHtmlEntities(rawValue).trim();
+  const compact = stripAsciiControlsAndWhitespace(decoded);
+  if (!compact) return false;
+  if (compact.startsWith('#')) return !compact.includes(':');
+  if (compact.startsWith('//') || compact.startsWith('\\\\')) return false;
+  const schemeMatch = URL_SCHEME_RE.exec(compact);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase();
+    if (scheme !== 'https' && scheme !== 'http' && scheme !== 'mailto') return false;
+    try {
+      const parsed = new URL(decoded);
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:';
+    } catch {
+      return false;
+    }
+  }
+  // Safe relative path without scheme separator before /, ?, #
+  const beforeQuery = compact.split(/[/?#]/, 1)[0];
+  return !beforeQuery.includes(':');
+}
+
+function isSafeMediaSrc(rawValue: string, allowRasterDataUri: boolean): boolean {
+  const decoded = decodeHtmlEntities(rawValue).trim();
+  const compact = stripAsciiControlsAndWhitespace(decoded);
+  if (!compact) return false;
+  if (compact.startsWith('//') || compact.startsWith('\\\\')) return false;
+  if (allowRasterDataUri && RASTER_DATA_URI_RE.test(compact)) {
+    return true;
+  }
+  const schemeMatch = URL_SCHEME_RE.exec(compact);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase();
+    if (scheme !== 'https' && scheme !== 'http') return false;
+    try {
+      const parsed = new URL(decoded);
+      return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+    } catch {
+      return false;
+    }
+  }
+  return !compact.includes('\\') && !compact.includes(':');
+}
+
+function sanitizeStyleValue(rawStyle: string): { value: string; valid: boolean } {
+  const decoded = decodeHtmlEntities(rawStyle).trim();
+  if (!decoded) return { value: '', valid: true };
+  if (UNSAFE_STYLE_VALUE_RE.test(decoded)) {
+    // Attempt partial keep only for declarations that are individually safe
+    const parts = decoded.split(';');
+    const kept: string[] = [];
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const colonIdx = trimmed.indexOf(':');
+      if (colonIdx <= 0) continue;
+      const prop = trimmed.slice(0, colonIdx).trim().toLowerCase();
+      const val = trimmed.slice(colonIdx + 1).trim();
+      if (!ALLOWED_STYLE_PROPS.has(prop) || !val || UNSAFE_STYLE_VALUE_RE.test(val)) continue;
+      kept.push(`${prop}: ${val}`);
+    }
+    return { value: kept.join('; '), valid: false };
+  }
+
+  const parts = decoded.split(';');
+  const kept: string[] = [];
+  let valid = true;
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const colonIdx = trimmed.indexOf(':');
+    if (colonIdx <= 0) {
+      valid = false;
+      continue;
+    }
+    const prop = trimmed.slice(0, colonIdx).trim().toLowerCase();
+    const val = trimmed.slice(colonIdx + 1).trim();
+    if (!ALLOWED_STYLE_PROPS.has(prop) || !val || UNSAFE_STYLE_VALUE_RE.test(val)) {
+      valid = false;
+      continue;
+    }
+    kept.push(`${prop}: ${val}`);
+  }
+  return { value: kept.join('; '), valid };
+}
+
+interface ParsedAttr {
+  name: string;
+  value: string;
+}
+
+function sanitizeAttributesForTag(
+  tagName: string,
+  attrs: readonly ParsedAttr[],
+): { sanitized: ParsedAttr[]; allValid: boolean } {
+  const out: ParsedAttr[] = [];
+  let allValid = true;
+  let hasTargetBlank = false;
+  let relIndex = -1;
+
+  for (const attr of attrs) {
+    const name = attr.name.toLowerCase();
+    const rawVal = attr.value;
+    if (!isAllowedAttrForTag(tagName, name)) {
+      allValid = false;
+      continue;
+    }
+
+    if (name === 'style') {
+      const styleRes = sanitizeStyleValue(rawVal);
+      if (!styleRes.valid) allValid = false;
+      if (styleRes.value) out.push({ name: 'style', value: styleRes.value });
+      continue;
+    }
+
+    if (tagName === 'a' && name === 'href') {
+      const decoded = decodeHtmlEntities(rawVal).trim();
+      if (!isSafeLinkHref(decoded)) {
+        allValid = false;
+        continue;
+      }
+      out.push({ name: 'href', value: decoded });
+      continue;
+    }
+
+    if (tagName === 'a' && name === 'target') {
+      const targetVal = rawVal.trim().toLowerCase();
+      if (targetVal === '_blank') {
+        hasTargetBlank = true;
+        out.push({ name: 'target', value: '_blank' });
+      } else if (targetVal === '_self') {
+        out.push({ name: 'target', value: '_self' });
+      } else {
+        allValid = false;
+      }
+      continue;
+    }
+
+    if (tagName === 'a' && name === 'rel') {
+      relIndex = out.length;
+      out.push({ name: 'rel', value: 'noopener noreferrer' });
+      continue;
+    }
+
+    if (name === 'src' && (tagName === 'img' || tagName === 'audio' || tagName === 'source')) {
+      const decoded = decodeHtmlEntities(rawVal).trim();
+      if (!isSafeMediaSrc(decoded, tagName === 'img')) {
+        allValid = false;
+        continue;
+      }
+      out.push({ name: 'src', value: decoded });
+      continue;
+    }
+
+    if (tagName === 'source' && name === 'type') {
+      const typeVal = rawVal.trim().toLowerCase();
+      if (!/^audio\/[a-z0-9.+-]+(?:;\s*codecs=[a-z0-9.,\s-]+)?$/i.test(typeVal)) {
+        allValid = false;
+        continue;
+      }
+      out.push({ name: 'type', value: typeVal });
+      continue;
+    }
+
+    if (tagName === 'div' && name === 'data-ht-amboss-saved') {
+      const val = rawVal.trim();
+      if (!val || val.length > 200 || !SAFE_ATTR_DATA_RE.test(val)) {
+        allValid = false;
+        continue;
+      }
+      out.push({ name: 'data-ht-amboss-saved', value: val });
+      continue;
+    }
+
+    if (tagName === 'font' && name === 'color') {
+      const val = decodeHtmlEntities(rawVal).trim();
+      if (!val || UNSAFE_STYLE_VALUE_RE.test(val)) {
+        allValid = false;
+        continue;
+      }
+      out.push({ name: 'color', value: val });
+      continue;
+    }
+
+    out.push({ name, value: rawVal });
+  }
+
+  if (tagName === 'a' && hasTargetBlank) {
+    if (relIndex >= 0) {
+      out[relIndex] = { name: 'rel', value: 'noopener noreferrer' };
+    } else {
+      out.push({ name: 'rel', value: 'noopener noreferrer' });
+    }
+  }
+
+  return { sanitized: out, allValid };
+}
+
+function formatOpenTag(tagName: string, attrs: readonly ParsedAttr[]): string {
+  if (attrs.length === 0) return `<${tagName}>`;
+  const rendered = attrs.map(attr => `${attr.name}="${escapeHtmlAttr(attr.value)}"`).join(' ');
+  return `<${tagName} ${rendered}>`;
+}
+
+function isAsciiAlpha(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiAlnumOrDash(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    ch === '-' ||
+    ch === ':' ||
+    ch === '_'
+  );
+}
+
+function isHtmlWhitespace(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+}
+
+interface TokenScanResult {
+  html: string;
+  safe: boolean;
+}
+
+/**
+ * Fail-closed HTML5-style character tokenizer/parser used in Node/SSR environments
+ * where DOMParser is unavailable. Handles quoted attributes containing `>`,
+ * slash-separated attributes (`<img/onerror=...>`), nested dropped containers
+ * (`<svg>`, `<math>`, `<script>`, `<style>`, etc.), rawtext tags, comments,
+ * and malformed/unclosed tags.
+ */
+function runTokenizerPass(source: string): TokenScanResult {
+  const len = source.length;
+  let i = 0;
+  let out = '';
+  let safe = true;
+  const openAllowedStack: string[] = [];
+  const dropStack: string[] = [];
+
+  const emitText = (chunk: string) => {
+    if (dropStack.length === 0) {
+      out += escapeHtmlText(decodeHtmlEntitiesOnce(chunk));
+    }
+  };
+
+  while (i < len) {
+    const lt = source.indexOf('<', i);
+    if (lt === -1) {
+      emitText(source.slice(i));
+      break;
+    }
+
+    if (lt > i) {
+      emitText(source.slice(i, lt));
+    }
+
+    // If inside rawtext dropped element (<script>, <style>, <textarea>), scan until matching closing tag.
+    if (dropStack.length > 0 && DROP_RAWTEXT_TAGS.has(dropStack[dropStack.length - 1])) {
+      const target = dropStack[dropStack.length - 1];
+      if (source[lt + 1] === '/') {
+        let j = lt + 2;
+        while (j < len && isAsciiAlnumOrDash(source[j])) j++;
+        const closeName = source.slice(lt + 2, j).toLowerCase();
+        if (closeName === target) {
+          while (j < len && source[j] !== '>') j++;
+          dropStack.pop();
+          i = j < len ? j + 1 : len;
+          continue;
+        }
+      }
+      i = lt + 1;
+      continue;
+    }
+
+    // Standalone '<' at EOF or followed by non-tag character (e.g. "K+ < 3.5") is plain text.
+    const next = source[lt + 1];
+    if (!next || (!isAsciiAlpha(next) && next !== '/' && next !== '!' && next !== '?')) {
+      emitText('<');
+      i = lt + 1;
+      continue;
+    }
+
+    // Comments: <!-- ... -->
+    if (source.startsWith('<!--', lt)) {
+      safe = false;
+      const endComment = source.indexOf('-->', lt + 4);
+      i = endComment === -1 ? len : endComment + 3;
+      continue;
+    }
+
+    // Bogus comments / declarations: <!...> or <?...>
+    if (next === '!' || next === '?') {
+      safe = false;
+      const gt = source.indexOf('>', lt + 2);
+      i = gt === -1 ? len : gt + 1;
+      continue;
+    }
+
+    // Closing tag: </name ...>
+    if (next === '/') {
+      let j = lt + 2;
+      while (j < len && isHtmlWhitespace(source[j])) j++;
+      const nameStart = j;
+      while (j < len && isAsciiAlnumOrDash(source[j])) j++;
+      const closeName = source.slice(nameStart, j).toLowerCase();
+      const gt = source.indexOf('>', j);
+      if (!closeName || gt === -1) {
+        safe = false;
+        i = gt === -1 ? len : gt + 1;
+        continue;
+      }
+      i = gt + 1;
+
+      if (dropStack.length > 0) {
+        if (dropStack[dropStack.length - 1] === closeName) {
+          dropStack.pop();
+        }
+        continue;
+      }
+
+      if (DROP_SUBTREE_TAGS.has(closeName)) {
+        safe = false;
+        continue;
+      }
+
+      if (!ALLOWED_HTML_TAGS.has(closeName) || VOID_HTML_TAGS.has(closeName)) {
+        safe = false;
+        continue;
+      }
+
+      const matchIdx = openAllowedStack.lastIndexOf(closeName);
+      if (matchIdx !== -1) {
+        while (openAllowedStack.length > matchIdx) {
+          const popped = openAllowedStack.pop()!;
+          out += `</${popped}>`;
+        }
+      }
+      continue;
+    }
+
+    // Opening or self-closing tag: <tagName attrs...>
+    let j = lt + 1;
+    const nameStart = j;
+    while (j < len && isAsciiAlnumOrDash(source[j])) j++;
+    const tagName = source.slice(nameStart, j).toLowerCase();
+    if (!tagName) {
+      safe = false;
+      i = lt + 1;
+      continue;
+    }
+
+    // Parse attributes accurately: handle quotes containing '>', slash-separated attrs, unquoted attrs.
+    const attrs: ParsedAttr[] = [];
+    let closed = false;
+    let selfClosing = false;
+
+    while (j < len) {
+      while (j < len && (isHtmlWhitespace(source[j]) || source[j] === '/')) {
+        if (source[j] === '/' && source[j + 1] === '>') {
+          selfClosing = true;
+          j += 2;
+          closed = true;
+          break;
+        }
+        j++;
+      }
+      if (closed) break;
+      if (j >= len) break;
+      if (source[j] === '>') {
+        j++;
+        closed = true;
+        break;
+      }
+
+      const attrNameStart = j;
+      while (j < len && !isHtmlWhitespace(source[j]) && source[j] !== '=' && source[j] !== '>' && source[j] !== '/') {
+        j++;
+      }
+      const attrName = source.slice(attrNameStart, j).toLowerCase();
+      if (!attrName) {
+        j++;
+        continue;
+      }
+
+      while (j < len && isHtmlWhitespace(source[j])) j++;
+
+      let attrValue = '';
+      if (j < len && source[j] === '=') {
+        j++;
+        while (j < len && isHtmlWhitespace(source[j])) j++;
+        if (j < len && (source[j] === '"' || source[j] === "'")) {
+          const quote = source[j++];
+          const valStart = j;
+          const endQuote = source.indexOf(quote, j);
+          if (endQuote === -1) {
+            attrValue = source.slice(valStart);
+            j = len;
+          } else {
+            attrValue = source.slice(valStart, endQuote);
+            j = endQuote + 1;
+          }
+        } else {
+          const valStart = j;
+          while (j < len && !isHtmlWhitespace(source[j]) && source[j] !== '>') {
+            if (source[j] === '/' && source[j + 1] === '>') break;
+            j++;
+          }
+          attrValue = source.slice(valStart, j);
+        }
+      }
+
+      attrs.push({ name: attrName, value: decodeHtmlEntities(attrValue) });
+    }
+
+    if (!closed) {
+      safe = false;
+      i = len;
+      continue;
+    }
+
+    i = j;
+
+    if (dropStack.length > 0) {
+      if (DROP_SUBTREE_TAGS.has(tagName) && !DROP_VOID_TAGS.has(tagName) && !selfClosing) {
+        dropStack.push(tagName);
+      }
+      continue;
+    }
+
+    if (DROP_SUBTREE_TAGS.has(tagName)) {
+      safe = false;
+      if (!DROP_VOID_TAGS.has(tagName) && !selfClosing) {
+        dropStack.push(tagName);
+      }
+      continue;
+    }
+
+    if (!ALLOWED_HTML_TAGS.has(tagName)) {
+      safe = false;
+      // Unknown non-dangerous wrapper tag: unwrap (drop the tag, keep safe children).
+      continue;
+    }
+
+    const { sanitized, allValid } = sanitizeAttributesForTag(tagName, attrs);
+    if (!allValid) safe = false;
+
+    out += formatOpenTag(tagName, sanitized);
+    if (!VOID_HTML_TAGS.has(tagName) && !selfClosing) {
+      openAllowedStack.push(tagName);
+    }
+  }
+
+  while (openAllowedStack.length > 0) {
+    out += `</${openAllowedStack.pop()!}>`;
+  }
+
+  return { html: out, safe };
+}
+
+function walkDomNodes(
+  nodes: ArrayLike<Node>,
+  out: { html: string; safe: boolean },
+): void {
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    if (node.nodeType === 3) {
+      // Text node
+      out.html += escapeHtmlText(node.nodeValue ?? '');
+      continue;
+    }
+    if (node.nodeType === 8) {
+      // Comment node
+      out.safe = false;
+      continue;
+    }
+    if (node.nodeType !== 1) {
+      continue;
+    }
+    const el = node as Element;
+    const tagName = el.tagName.toLowerCase();
+    const ns = el.namespaceURI;
+    if (ns && ns !== 'http://www.w3.org/1999/xhtml') {
+      out.safe = false;
+      continue;
+    }
+    if (DROP_SUBTREE_TAGS.has(tagName)) {
+      out.safe = false;
+      continue;
+    }
+    if (!ALLOWED_HTML_TAGS.has(tagName)) {
+      out.safe = false;
+      // Unwrap unknown non-dangerous wrapper tags (e.g. <details>, <summary>) keeping safe child nodes.
+      walkDomNodes(el.childNodes, out);
+      continue;
+    }
+
+    const rawAttrs: ParsedAttr[] = [];
+    for (let a = 0; a < el.attributes.length; a++) {
+      const attr = el.attributes[a];
+      rawAttrs.push({ name: attr.name, value: attr.value });
+    }
+    const { sanitized, allValid } = sanitizeAttributesForTag(tagName, rawAttrs);
+    if (!allValid) out.safe = false;
+
+    out.html += formatOpenTag(tagName, sanitized);
+    if (!VOID_HTML_TAGS.has(tagName)) {
+      walkDomNodes(el.childNodes, out);
+      out.html += `</${tagName}>`;
+    }
+  }
+}
+
+function parseAndSanitizeHtml(source: string): TokenScanResult {
+  if (!source || !MAYBE_HTML_RE.test(source)) {
+    return { html: source, safe: true };
+  }
+
+  if (typeof DOMParser !== 'undefined') {
+    const doc = new DOMParser().parseFromString(source, 'text/html');
+    const out = { html: '', safe: true };
+    if (doc.head && doc.head.childNodes.length > 0) {
+      // Head-hoisted tags (<meta>, <link>, <base>, <script>, <style>) are forbidden in field edits.
+      out.safe = false;
+    }
+    walkDomNodes(doc.body.childNodes, out);
+    return out;
+  }
+
+  return runTokenizerPass(source);
+}
 
 export function isSafeUrlForAnkiLink(rawUrl: string): boolean {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return false;
-  if (trimmed.startsWith('#')) return !trimmed.includes(':');
+  const decoded = decodeHtmlEntities(rawUrl ?? '').trim();
+  const compact = stripAsciiControlsAndWhitespace(decoded);
+  if (!compact) return false;
+  if (compact.startsWith('#')) return !compact.includes(':');
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(decoded);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:';
   } catch {
     return false;
@@ -54,43 +725,14 @@ export function isSafeUrlForAnkiLink(rawUrl: string): boolean {
 }
 
 /**
- * Sanitizes Anki field HTML while preserving legitimate formatting tags
- * (`<b>`, `<i>`, `<u>`, `<s>`, `<sub>`, `<sup>`, `<span>`, `<font>`, `<div>`,
- * `<br>`, `<p>`, `<ul>`, `<ol>`, `<li>`, `<a>`, `<img>`, `<table>`, `<code>`, `<pre>`),
- * MathJax (`\(...\)`, `\[...\]`), Cloze (`{{cN::...}}`), and `[sound:...]`.
+ * Sanitizes Anki field HTML using a strict allowlist DOMParser tree walk in browsers
+ * and a matching fail-closed character tokenizer in Node/SSR environments.
+ * Preserves safe Anki formatting tags, MathJax, Cloze (`{{cN::...}}`), and `[sound:...]`.
  */
 export function sanitizeAnkiFieldHtml(raw: string): string {
   const source = raw ?? '';
-  if (!source || !HAS_HTML_TAG_RE.test(source)) return source;
-
-  return source
-    .replace(DROP_SUBTREE_RE, '')
-    .replace(DROP_VOID_TAG_RE, '')
-    .replace(/<[^>]+>/g, tag => {
-      if (tag.startsWith('<!--')) return '';
-      if (tag.startsWith('</')) {
-        const closeName = /^<\/\s*([a-z][a-z0-9]*)/i.exec(tag)?.[1]?.toLowerCase();
-        if (!closeName || /^(?:script|style|template|noscript|iframe|object|embed|canvas|form|input|select|textarea|button|link|meta|base)$/.test(closeName)) {
-          return '';
-        }
-        return tag;
-      }
-      const openName = /^<\s*([a-z][a-z0-9]*)/i.exec(tag)?.[1]?.toLowerCase();
-      if (!openName) return tag;
-      let cleaned = tag
-        .replace(EVENT_ATTR_RE, '')
-        .replace(UNSAFE_URL_ATTR_RE, '')
-        .replace(/\s+data-anki-(?:src|sound)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
-      // Neutralize unsafe CSS url(...) inside style attributes
-      cleaned = cleaned.replace(/(\bstyle\s*=\s*)("([^"]*)"|'([^']*)')/gi, (_m, prefix, _quoted, dq, sq) => {
-        const quote = dq !== undefined ? '"' : "'";
-        const styleVal = (dq ?? sq ?? '')
-          .replace(UNSAFE_CSS_URL_RE, 'none')
-          .replace(/(?:expression\s*\(|behavior\s*:|javascript:|vbscript:)/gi, '');
-        return `${prefix}${quote}${styleVal}${quote}`;
-      });
-      return cleaned;
-    });
+  if (!source || !MAYBE_HTML_RE.test(source)) return source;
+  return parseAndSanitizeHtml(source).html;
 }
 
 /**
@@ -99,7 +741,7 @@ export function sanitizeAnkiFieldHtml(raw: string): string {
  */
 export function formatEditedClozeFragment(value: string): string {
   const raw = value ?? '';
-  if (!HAS_HTML_TAG_RE.test(raw)) {
+  if (!MAYBE_HTML_RE.test(raw)) {
     return raw
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
@@ -401,16 +1043,12 @@ export function composeFieldHtml(
  */
 export function isSafeComposedFieldEdit(_originalText: string, editedText: string): boolean {
   if (editedText.length > 100_000) return false;
-  if (DANGEROUS_HTML_RE.test(editedText)) return false;
+  if (IO_DIRECTIVE_RE.test(editedText)) return false;
   if (BLOB_SRC_RE.test(editedText)) return false;
 
-  // Reject any inline event handler attribute (e.g. onclick=, onmouseover=) inside HTML tags.
-  HTML_TAG_RE.lastIndex = 0;
-  let tagMatch: RegExpExecArray | null;
-  while ((tagMatch = HTML_TAG_RE.exec(editedText)) !== null) {
-    const tag = tagMatch[0];
-    if (!tag.startsWith('</') && ANY_EVENT_ATTR_RE.test(tag)) return false;
-    if (/\bvbscript:/i.test(tag)) return false;
+  // Validate against the exact same allowlist parser and decoded-attribute checks as sanitizeAnkiFieldHtml.
+  if (MAYBE_HTML_RE.test(editedText)) {
+    if (!parseAndSanitizeHtml(editedText).safe) return false;
   }
 
   // Reject invalid c0 Cloze syntax or clearly unclosed {{cN:: directives.

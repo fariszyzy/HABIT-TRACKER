@@ -201,6 +201,7 @@ export function cardContent(
   const template = Object.values(model.templates).map(side => side.Front).join('\n');
   const values = Object.fromEntries(Object.entries(note.fields).map(([name, field]) => [name, field.value]));
   const fields = { ...values, ...edit?.fields };
+  const activeTags = edit?.tags !== undefined ? edit.tags : note.tags;
   const owns = (...fieldNames: string[]) => fieldNames.every(field => Object.hasOwn(values, field));
   const unavailable = (kind: 'image-occlusion' | 'unsupported' = 'unsupported') => ({ kind, prompt: '', answer: '' });
   const text = textCardContent(card, note, model, edit?.fields);
@@ -233,7 +234,7 @@ export function cardContent(
       questionMaskName: legacyMasks.questionMaskName,
       answerMaskName: legacyMasks.answerMaskName,
       originalMaskName: legacyMasks.originalMaskName,
-      tags: note.tags,
+      tags: activeTags,
     };
   } else if (/^Image Occlusion(?:\s+Enhanced|\+)/i.test(modelName)) {
     return unavailable('image-occlusion');
@@ -248,7 +249,7 @@ export function cardContent(
       fields,
       modelFields: model.fields,
       maskFieldName: 'I0',
-      tags: note.tags,
+      tags: activeTags,
     };
   } else if (owns('Occlusion', 'Image') && /\{\{cloze:Occlusion\}\}/i.test(template) &&
       parseNativeIo(fields.Occlusion, card.question) && extractIoImageName(fields.Image)) {
@@ -261,7 +262,7 @@ export function cardContent(
       fields,
       modelFields: model.fields,
       maskFieldName: 'Occlusion',
-      tags: note.tags,
+      tags: activeTags,
     };
   } else if (textField && owns(textField) && /^(?:Cloze(?:\s|\+|$)|AnKingOverhaul(?:\s|\+|$)|Getting Started Cloze\b)/i.test(modelName)) {
     mode = /^AnKingOverhaul/i.test(modelName) ? 'anking' : 'cloze';

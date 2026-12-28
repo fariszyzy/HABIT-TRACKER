@@ -103,6 +103,25 @@ const operationId = (): string => {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 };
 
+export function resolveChainedEditTags(
+  noteTags: readonly string[] | undefined,
+  activeOld: Pick<NoteEditEvent, 'tags'> | undefined,
+  requestedTags: readonly string[] | undefined,
+): {
+  tagsChanged: boolean;
+  finalTags: string[] | undefined;
+  finalBaseTags: string[] | undefined;
+} {
+  const currentTags = activeOld?.tags ?? noteTags ?? [];
+  const effectiveBaseTags = currentTags;
+  const normalizedNextTags = requestedTags !== undefined ? normalizeAnkiTags(requestedTags) : undefined;
+  const tagsChanged = normalizedNextTags !== undefined && !areTagSetsEqual(normalizedNextTags, currentTags);
+  const keepOldTags = normalizedNextTags === undefined && activeOld?.tags !== undefined;
+  const finalTags = normalizedNextTags ?? (keepOldTags ? [...activeOld!.tags!] : undefined);
+  const finalBaseTags = finalTags !== undefined ? normalizeAnkiTags(effectiveBaseTags) : undefined;
+  return { tagsChanged, finalTags, finalBaseTags };
+}
+
 export function buildNoteConflictReplacement(
   row: QueuedEvent,
   collectionId: string | undefined,
@@ -1202,11 +1221,7 @@ export function useAnkiStore() {
       }
     }
 
-    const effectiveBaseTags = activeOld?.baseTags ?? note.tags ?? [];
-    const currentTags = activeOld?.tags ?? note.tags ?? [];
-    const normalizedNextTags = tags !== undefined ? normalizeAnkiTags(tags) : undefined;
-    const tagsChanged = normalizedNextTags !== undefined && !areTagSetsEqual(normalizedNextTags, currentTags);
-    const keepOldTags = normalizedNextTags === undefined && activeOld?.tags !== undefined;
+    const { tagsChanged, finalTags, finalBaseTags } = resolveChainedEditTags(note.tags, activeOld, tags);
 
     if (Object.keys(changedFields).length === 0 && !tagsChanged) {
       return Promise.resolve();
@@ -1230,8 +1245,6 @@ export function useAnkiStore() {
     const referencedIds = new Set(referencedRefs.map(ref => ref.id));
     const attachments = [...newFilesById.values()].filter(file => referencedIds.has(file.id));
     const fieldKeys = Object.keys(fields);
-    const finalTags = normalizedNextTags ?? (keepOldTags ? activeOld?.tags : undefined);
-    const finalBaseTags = finalTags !== undefined ? normalizeAnkiTags(effectiveBaseTags) : undefined;
 
     const event: NoteEditEvent = {
       id: operationId(), kind: 'note-edit', profileId: selected(), createdAt: new Date().toISOString(),
@@ -1248,16 +1261,11 @@ export function useAnkiStore() {
       return updatePreviewProfile(state => {
         const edits = new Map(state.profile.edits);
         edits.set(card.noteId, event);
-        const notes = new Map(state.profile.notes);
-        if (finalTags !== undefined) {
-          const existingNote = notes.get(card.noteId);
-          if (existingNote) notes.set(card.noteId, { ...existingNote, tags: [...finalTags] });
-        }
         const media = new Map(state.media);
         for (const file of attachments) media.set(file.name, file.blob);
         return {
           ...state,
-          profile: { ...state.profile, edits, notes },
+          profile: { ...state.profile, edits },
           queue: [...state.queue, { event, status: 'pending' }],
           media,
         };
@@ -1272,7 +1280,11 @@ export function useAnkiStore() {
     const out: string[] = [];
     if (activeProfile?.notes) {
       for (const note of activeProfile.notes.values()) {
-        for (const raw of note.tags ?? []) {
+        const edit = activeProfile.edits?.get(note.noteId);
+        const activeTags = edit && edit.baseRevision.note === note.mod && edit.tags !== undefined
+          ? edit.tags
+          : (note.tags ?? []);
+        for (const raw of activeTags) {
           if (typeof raw !== 'string') continue;
           const tag = raw.trim();
           if (!tag) continue;
@@ -1285,7 +1297,7 @@ export function useAnkiStore() {
       }
     }
     return out.sort((a, b) => a.localeCompare(b));
-  }, [activeProfile?.notes]);
+  }, [activeProfile?.notes, activeProfile?.edits]);
 
   const newNoteModels = [...(activeProfile?.models.values() ?? [])].filter(model =>
     (model.name === 'Basic' && model.fields.join('\0') === 'Front\0Back') ||
@@ -1462,11 +1474,7 @@ export function useAnkiStore() {
       }
     }
 
-    const effectiveBaseTags = activeOld?.baseTags ?? note.tags ?? [];
-    const currentTags = activeOld?.tags ?? note.tags ?? [];
-    const normalizedNextTags = options.tags !== undefined ? normalizeAnkiTags(options.tags) : undefined;
-    const tagsChanged = normalizedNextTags !== undefined && !areTagSetsEqual(normalizedNextTags, currentTags);
-    const keepOldTags = normalizedNextTags === undefined && activeOld?.tags !== undefined;
+    const { tagsChanged, finalTags, finalBaseTags } = resolveChainedEditTags(note.tags, activeOld, options.tags);
 
     if (Object.keys(fields).length === 0 && !tagsChanged) {
       return;
@@ -1493,8 +1501,6 @@ export function useAnkiStore() {
     );
     const referencedIds = new Set(preservedRefs.map(ref => ref.id));
     const attachments = [...newFilesById.values()].filter(file => referencedIds.has(file.id));
-    const finalTags = normalizedNextTags ?? (keepOldTags ? activeOld?.tags : undefined);
-    const finalBaseTags = finalTags !== undefined ? normalizeAnkiTags(effectiveBaseTags) : undefined;
 
     const event: NoteEditEvent = {
       id: operationId(), kind: 'note-edit', profileId: selected(), createdAt: new Date().toISOString(),
@@ -1506,16 +1512,11 @@ export function useAnkiStore() {
       return updatePreviewProfile(state => {
         const edits = new Map(state.profile.edits);
         edits.set(card.noteId, event);
-        const notes = new Map(state.profile.notes);
-        if (finalTags !== undefined) {
-          const existingNote = notes.get(card.noteId);
-          if (existingNote) notes.set(card.noteId, { ...existingNote, tags: [...finalTags] });
-        }
         const media = new Map(state.media);
         for (const file of attachments) media.set(file.name, file.blob);
         return {
           ...state,
-          profile: { ...state.profile, edits, notes },
+          profile: { ...state.profile, edits },
           queue: [...state.queue, { event, status: 'pending' }],
           media,
         };

@@ -6,7 +6,9 @@ import {
 } from '../types/habit';
 import { addDays, isHabitDueOnDate, makeLogKey } from '../utils/habitEngine';
 
+export const CLOUD_WORKER_URL_STORAGE_KEY = 'iqa_cloud_worker_url_v1';
 export const PUSH_SERVICE_URL_STORAGE_KEY = 'iqa_push_service_url_v1';
+export const PUSH_AUTH_TOKEN_STORAGE_KEY = 'iqa_push_auth_token_v1';
 export const PUSH_DEVICE_ID_STORAGE_KEY = 'iqa_push_device_id_v1';
 export const FIRED_REMINDERS_STORAGE_KEY = 'iqa_fired_reminders_v1';
 export const PUSH_SYNC_META_STORAGE_KEY = 'iqa_push_sync_meta_v1';
@@ -305,26 +307,73 @@ export function validatePushServiceUrl(raw: string): string | null {
   return `${parsed.origin}${normalizedPath}`;
 }
 
-function readEnvPushUrl(): string {
+function readEnvCloudWorkerUrl(): string {
   try {
     const metaEnv = (import.meta as { env?: Record<string, string | undefined> }).env;
-    return typeof metaEnv?.VITE_EQAA_PUSH_URL === 'string' ? metaEnv.VITE_EQAA_PUSH_URL : '';
+    if (typeof metaEnv?.VITE_EQAA_CLOUD_URL === 'string' && metaEnv.VITE_EQAA_CLOUD_URL.trim()) {
+      return metaEnv.VITE_EQAA_CLOUD_URL;
+    }
+    if (typeof metaEnv?.VITE_EQAA_PUSH_URL === 'string' && metaEnv.VITE_EQAA_PUSH_URL.trim()) {
+      return metaEnv.VITE_EQAA_PUSH_URL;
+    }
+    return '';
   } catch {
     return '';
   }
 }
 
-export function resolvePushServiceBaseUrl(storageOverride?: StorageLike | null): string | null {
+export function hasBakedCloudWorkerUrl(): boolean {
+  return Boolean(validatePushServiceUrl(readEnvCloudWorkerUrl()));
+}
+
+export function resolveCloudWorkerBaseUrl(storageOverride?: StorageLike | null): string | null {
   const storage = getSafeStorage(storageOverride);
   try {
-    const stored = storage?.getItem(PUSH_SERVICE_URL_STORAGE_KEY) ?? '';
-    const validStored = validatePushServiceUrl(stored);
-    if (validStored) return validStored;
+    const cloudStored = storage?.getItem(CLOUD_WORKER_URL_STORAGE_KEY) ?? '';
+    const validCloud = validatePushServiceUrl(cloudStored);
+    if (validCloud) return validCloud;
+    const pushStored = storage?.getItem(PUSH_SERVICE_URL_STORAGE_KEY) ?? '';
+    const validPush = validatePushServiceUrl(pushStored);
+    if (validPush) return validPush;
   } catch {
     // Ignore storage read errors and fall back to build-time env
   }
 
-  return validatePushServiceUrl(readEnvPushUrl());
+  return validatePushServiceUrl(readEnvCloudWorkerUrl());
+}
+
+export function resolvePushServiceBaseUrl(storageOverride?: StorageLike | null): string | null {
+  return resolveCloudWorkerBaseUrl(storageOverride);
+}
+
+export function readStoredPushAuthToken(storageOverride?: StorageLike | null): string | null {
+  const storage = getSafeStorage(storageOverride);
+  try {
+    const raw = storage?.getItem(PUSH_AUTH_TOKEN_STORAGE_KEY)?.trim() ?? '';
+    return raw || null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeStoredPushAuthToken(token: string, storageOverride?: StorageLike | null): void {
+  const storage = getSafeStorage(storageOverride);
+  const trimmed = token.trim();
+  try {
+    if (!trimmed) storage?.removeItem(PUSH_AUTH_TOKEN_STORAGE_KEY);
+    else storage?.setItem(PUSH_AUTH_TOKEN_STORAGE_KEY, trimmed);
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+export function clearStoredPushAuthToken(storageOverride?: StorageLike | null): void {
+  const storage = getSafeStorage(storageOverride);
+  try {
+    storage?.removeItem(PUSH_AUTH_TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
 }
 
 function generateRandomDeviceId(): string {
@@ -356,6 +405,20 @@ export function getOrCreatePushDeviceId(storageOverride?: StorageLike | null): s
     // Ignore write error in restricted storage modes
   }
   return generated;
+}
+
+export function clearStoredPushDeviceId(storageOverride?: StorageLike | null): void {
+  const storage = getSafeStorage(storageOverride);
+  try {
+    storage?.removeItem(PUSH_DEVICE_ID_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
+export function rotatePushDeviceId(storageOverride?: StorageLike | null): string {
+  clearStoredPushDeviceId(storageOverride);
+  return getOrCreatePushDeviceId(storageOverride);
 }
 
 export function urlBase64ToUint8Array(base64Url: string): Uint8Array<ArrayBuffer> {
@@ -625,6 +688,13 @@ export async function subscribeToWebPush(params: {
   storage?: StorageLike | null;
   fetchImpl?: typeof fetch;
 }): Promise<SubscribeWebPushResult> {
+  const fallBackToLocal = (reason: SubscribeWebPushResult['reason'], error: string): SubscribeWebPushResult => {
+    // Missing active metadata is the persisted local-sw state read by getPushDeliveryMode.
+    clearStoredPushSyncMeta(params.storage);
+    dispatchPushStateChanged();
+    return { ok: false, mode: 'local-sw', reason, error };
+  };
+
   const baseUrl =
     params.baseUrl !== undefined
       ? params.baseUrl
@@ -633,40 +703,20 @@ export async function subscribeToWebPush(params: {
       : resolvePushServiceBaseUrl(params.storage);
 
   if (!baseUrl) {
-    return {
-      ok: false,
-      mode: 'local-sw',
-      reason: 'no_push_url',
-      error: 'لم يُضبط رابط خادم إشعارات الخلفية بعد.',
-    };
+    return fallBackToLocal('no_push_url', 'لم يُضبط رابط خادم إشعارات الخلفية بعد.');
   }
 
   const platform = getNotificationPlatformInfo();
   if (platform.requiresHomeScreenInstall) {
-    return {
-      ok: false,
-      mode: 'local-sw',
-      reason: 'ios_requires_install',
-      error: 'افتح التطبيق من الشاشة الرئيسية للآيباد لتفعيل إشعارات الخلفية.',
-    };
+    return fallBackToLocal('ios_requires_install', 'افتح التطبيق من الشاشة الرئيسية للآيباد لتفعيل إشعارات الخلفية.');
   }
 
   if (readNotificationPermissionState() !== 'granted') {
-    return {
-      ok: false,
-      mode: 'local-sw',
-      reason: 'permission_not_granted',
-      error: 'يرجى منح إذن الإشعارات أولاً.',
-    };
+    return fallBackToLocal('permission_not_granted', 'يرجى منح إذن الإشعارات أولاً.');
   }
 
   if (!platform.supportsPushManager || typeof navigator === 'undefined' || !navigator.serviceWorker) {
-    return {
-      ok: false,
-      mode: 'local-sw',
-      reason: 'unsupported',
-      error: 'هذا المتصفح لا يدعم Web Push.',
-    };
+    return fallBackToLocal('unsupported', 'هذا المتصفح لا يدعم Web Push.');
   }
 
   try {
@@ -685,7 +735,7 @@ export async function subscribeToWebPush(params: {
         applicationServerKey,
       }));
 
-    const deviceId = getOrCreatePushDeviceId(params.storage);
+    let deviceId = getOrCreatePushDeviceId(params.storage);
     const timezone = getBrowserTimezone();
     const reminders = buildReminderSchedulePayload(
       params.habits,
@@ -694,19 +744,38 @@ export async function subscribeToWebPush(params: {
       params.todayKey
     );
 
-    const response = await getFetch(params.fetchImpl)(`${baseUrl}/push/subscribe`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({
-        deviceId,
-        subscription: typeof subscription.toJSON === 'function' ? subscription.toJSON() : subscription,
-        timezone,
-        reminders,
-      }),
-    });
+    const serializedSub = typeof subscription.toJSON === 'function' ? subscription.toJSON() : subscription;
+    const postSubscribe = (targetDeviceId: string, bearerToken: string | null) =>
+      getFetch(params.fetchImpl)(`${baseUrl}/push/subscribe`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...(bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {}),
+        },
+        body: JSON.stringify({
+          deviceId: targetDeviceId,
+          subscription: serializedSub,
+          timezone,
+          reminders,
+        }),
+      });
+
+    const existingAuthToken = readStoredPushAuthToken(params.storage);
+    let response = await postSubscribe(deviceId, existingAuthToken);
+    if (response.status === 401) {
+      clearStoredPushAuthToken(params.storage);
+      deviceId = rotatePushDeviceId(params.storage);
+      response = await postSubscribe(deviceId, null);
+    }
 
     if (!response.ok) {
       throw new Error(`فشل تسجيل الاشتراك على خادم الإشعارات (رمز ${response.status}).`);
+    }
+
+    const subscribeReply = (await response.json().catch(() => null)) as { pushToken?: unknown } | null;
+    if (typeof subscribeReply?.pushToken === 'string' && subscribeReply.pushToken.trim()) {
+      writeStoredPushAuthToken(subscribeReply.pushToken, params.storage);
     }
 
     writeStoredPushSyncMeta(
@@ -727,12 +796,7 @@ export async function subscribeToWebPush(params: {
       deviceId,
     };
   } catch (err) {
-    return {
-      ok: false,
-      mode: 'local-sw',
-      reason: 'subscribe_failed',
-      error: getErrorMessage(err),
-    };
+    return fallBackToLocal('subscribe_failed', getErrorMessage(err));
   }
 }
 
@@ -776,9 +840,15 @@ export async function syncPushReminders(params: {
   );
 
   try {
+    const pushToken = readStoredPushAuthToken(params.storage);
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...(pushToken ? { Authorization: `Bearer ${pushToken}` } : {}),
+    };
     const response = await getFetch(params.fetchImpl)(`${baseUrl}/push/reminders`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers,
       body: JSON.stringify({
         deviceId,
         timezone,
@@ -786,8 +856,12 @@ export async function syncPushReminders(params: {
       }),
     });
 
-    if (response.status === 404 || response.status === 410) {
+    if (response.status === 401 || response.status === 404 || response.status === 410) {
       clearStoredPushSyncMeta(params.storage);
+      clearStoredPushAuthToken(params.storage);
+      if (response.status === 401) {
+        clearStoredPushDeviceId(params.storage);
+      }
       dispatchPushStateChanged();
       return {
         ok: false,
@@ -849,9 +923,15 @@ export async function unsubscribeFromWebPush(params?: {
 
   if (baseUrl) {
     try {
+      const pushToken = readStoredPushAuthToken(params?.storage);
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...(pushToken ? { Authorization: `Bearer ${pushToken}` } : {}),
+      };
       const response = await getFetch(params?.fetchImpl)(`${baseUrl}/push/subscribe`, {
         method: 'DELETE',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        headers,
         body: JSON.stringify({ deviceId }),
       });
       if (!response.ok && response.status !== 404) {
@@ -863,6 +943,8 @@ export async function unsubscribeFromWebPush(params?: {
   }
 
   clearStoredPushSyncMeta(params?.storage);
+  clearStoredPushAuthToken(params?.storage);
+  clearStoredPushDeviceId(params?.storage);
   dispatchPushStateChanged();
 
   return lastError ? { ok: false, error: lastError } : { ok: true };
@@ -886,11 +968,25 @@ export async function sendCloudPushTest(params?: {
   const deviceId = params?.deviceId ?? getOrCreatePushDeviceId(params?.storage);
 
   try {
+    const pushToken = readStoredPushAuthToken(params?.storage);
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...(pushToken ? { Authorization: `Bearer ${pushToken}` } : {}),
+    };
     const response = await getFetch(params?.fetchImpl)(`${baseUrl}/push/test`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers,
       body: JSON.stringify({ deviceId }),
     });
+    if (response.status === 401 || response.status === 404 || response.status === 410) {
+      clearStoredPushSyncMeta(params?.storage);
+      clearStoredPushAuthToken(params?.storage);
+      if (response.status === 401) {
+        clearStoredPushDeviceId(params?.storage);
+      }
+      dispatchPushStateChanged();
+    }
     if (!response.ok) {
       return {
         ok: false,

@@ -404,7 +404,9 @@ function HabitRemindersCard({
           <div className="min-w-0">
             <h2 className="anki-s-card-title">تذكيرات العادات</h2>
             <p className="anki-s-card-subtitle">
-              تنبيه لطيف عبر Service Worker إذا كانت العادة مجدولة اليوم ولم تكتمل أو تُعذر بعد.
+              {pushConfigured
+                ? 'تنبيهات خلفية عبر خادم إيقاع السحابي (تعمل حتى عند إغلاق التطبيق أو نوم الحاسوب).'
+                : 'تنبيه لطيف عبر Service Worker إذا كانت العادة مجدولة اليوم ولم تكتمل أو تُعذر بعد.'}
             </p>
           </div>
         </div>

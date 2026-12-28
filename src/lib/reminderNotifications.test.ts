@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import {
   PUSH_DEVICE_ID_STORAGE_KEY,
   PUSH_SERVICE_URL_STORAGE_KEY,
+  PUSH_STATE_CHANGED_EVENT,
   buildReminderSchedulePayload,
   fetchVapidPublicKey,
   getNotificationPlatformInfo,
@@ -22,6 +23,7 @@ import {
   unsubscribeFromWebPush,
   urlBase64ToUint8Array,
   validatePushServiceUrl,
+  writeStoredPushSyncMeta,
 } from './reminderNotifications.ts';
 import type { Habit } from '../types/habit.ts';
 
@@ -415,6 +417,159 @@ describe('reminderNotifications — SW display, VAPID conversion, URL validation
         );
         assert.equal(unsubscribed, false, 'getSubscription returned null so unsubscribe skipped');
       }
+    );
+  });
+
+  for (const retryFailure of [401, 503, 'network'] as const) {
+    it(`Astra delta: 401 -> ${retryFailure} persists the foreground reminder fallback`, async () => {
+      const storage = new MemoryStorage();
+      const pushUrl = 'https://push.eqaa.test';
+      const oldDeviceId = getOrCreatePushDeviceId(storage);
+      storage.setItem(PUSH_SERVICE_URL_STORAGE_KEY, pushUrl);
+      writeStoredPushSyncMeta({
+        deviceId: oldDeviceId,
+        pushUrl,
+        active: true,
+        subscribedAt: new Date().toISOString(),
+        endpoint: 'https://web.push.apple.com/endpoint-v1',
+      }, storage);
+      // The previous subscription metadata survived token loss and endpoint rotation.
+      const endpoint = 'https://web.push.apple.com/endpoint-v2';
+      const requests: { deviceId: string; subscription: { endpoint: string } }[] = [];
+      const deliveryModesOnChange: string[] = [];
+      const fetchImpl: typeof fetch = async (input, init) => {
+        if (String(input) === `${pushUrl}/push/vapid-public-key`) {
+          return Response.json({ publicKey: Buffer.alloc(65, 9).toString('base64url') });
+        }
+        assert.equal(String(input), `${pushUrl}/push/subscribe`);
+        assert.equal(new Headers(init?.headers).get('Authorization'), null);
+        requests.push(JSON.parse(String(init?.body)));
+        if (requests.length === 1) return new Response(null, { status: 401 });
+        if (retryFailure === 'network') throw new TypeError('Network request failed');
+        return new Response(null, { status: retryFailure });
+      };
+
+      await withGlobals({
+        PushManager: class {},
+        window: {
+          localStorage: storage,
+          dispatchEvent: (event: Event) => {
+            if (event.type === PUSH_STATE_CHANGED_EVENT) deliveryModesOnChange.push(getPushDeliveryMode());
+          },
+        },
+        navigator: {
+          onLine: true,
+          serviceWorker: {
+            ready: Promise.resolve({ pushManager: { getSubscription: async () => ({ endpoint }) } }),
+          },
+        },
+        Notification: { permission: 'granted' },
+      }, async () => {
+        assert.equal(getPushDeliveryMode(), 'web-push-active');
+        const result = await subscribeToWebPush({ habits: [], logs: {}, excuses: {}, todayKey: TODAY, fetchImpl });
+        assert.equal(result.ok, false);
+        assert.equal(result.mode, 'local-sw');
+        assert.equal(requests.length, 2);
+        assert.equal(requests[0].deviceId, oldDeviceId);
+        assert.notEqual(requests[1].deviceId, oldDeviceId);
+        assert.ok(requests.every(request => request.subscription.endpoint === endpoint));
+        // This is the mode read by the hook's foreground suppression guard.
+        assert.equal(getPushDeliveryMode(), 'local-sw');
+        assert.equal(readStoredPushSyncMeta(storage), null);
+        assert.deepEqual(deliveryModesOnChange, ['local-sw']);
+      });
+    });
+  }
+
+  it('Astra repro 4b: re-subscribing after pushToken is cleared and endpoint rotates rotates deviceId and succeeds without 401 lockout', async () => {
+    const storage = new MemoryStorage();
+    storage.setItem(PUSH_SERVICE_URL_STORAGE_KEY, 'https://push.eqaa.test');
+    let endpoint = 'https://web.push.apple.com/endpoint-v1';
+    const devices = new Map<string, { endpoint: string; token: string }>();
+    let tokenSeq = 0;
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/push/vapid-public-key')) {
+        return new Response(
+          JSON.stringify({ publicKey: Buffer.from(new Uint8Array(65).fill(9)).toString('base64url') }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/push/subscribe') && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { deviceId: string; subscription: { endpoint: string } };
+        const auth = new Headers(init?.headers).get('Authorization');
+        const existing = devices.get(body.deviceId);
+        if (existing) {
+          if (auth) {
+            if (auth !== `Bearer ${existing.token}`) {
+              return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
+            }
+          } else if (existing.endpoint !== body.subscription.endpoint) {
+            return new Response(JSON.stringify({ error: 'device_token_required' }), { status: 401 });
+          }
+        }
+        const pushToken = `tok-${++tokenSeq}`;
+        devices.set(body.deviceId, { endpoint: body.subscription.endpoint, token: pushToken });
+        return new Response(JSON.stringify({ ok: true, pushToken }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    await withGlobals(
+      {
+        PushManager: class {},
+        window: { matchMedia: () => ({ matches: true }) },
+        navigator: {
+          userAgent: 'iPad',
+          platform: 'MacIntel',
+          maxTouchPoints: 5,
+          standalone: true,
+          serviceWorker: {
+            ready: Promise.resolve({
+              pushManager: {
+                getSubscription: async () => ({
+                  endpoint,
+                  toJSON: () => ({ endpoint, keys: { p256dh: 'p', auth: 'a' } }),
+                  unsubscribe: async () => true,
+                }),
+              },
+            }),
+          },
+        },
+        Notification: { permission: 'granted' },
+      },
+      async () => {
+        // Initial subscribe succeeds
+        const first = await subscribeToWebPush({
+          habits: [],
+          logs: {},
+          excuses: {},
+          todayKey: TODAY,
+          storage,
+          fetchImpl: mockFetch,
+        });
+        assert.equal(first.ok, true);
+        const firstDeviceId = first.deviceId!;
+
+        // Simulate pushToken cleared (e.g., partial storage loss) and browser rotated push endpoint
+        storage.removeItem('iqa_push_auth_token_v1');
+        endpoint = 'https://web.push.apple.com/endpoint-v2';
+
+        // Re-subscribing must recover cleanly (rotate deviceId and obtain a new pushToken)
+        const second = await subscribeToWebPush({
+          habits: [],
+          logs: {},
+          excuses: {},
+          todayKey: TODAY,
+          storage,
+          fetchImpl: mockFetch,
+        });
+        assert.equal(second.ok, true, `Expected re-subscribe recovery, got: ${second.error}`);
+        assert.notEqual(second.deviceId, firstDeviceId);
+        assert.equal(storage.getItem('iqa_push_auth_token_v1'), 'tok-2');
+      },
     );
   });
 });

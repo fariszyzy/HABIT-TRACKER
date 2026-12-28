@@ -46,6 +46,7 @@ import {
   validateSvgMarkup,
 } from './ankiMedia.ts';
 import { cardContent } from './ankiRender.ts';
+import { buildReviewCards } from './ankiStoreHelpers.ts';
 import { synchronize } from './ankiSync.ts';
 import type { AnkiReviewCard, CollectionSnapshot, LocalMedia, NoteCreateEvent, NoteEditEvent, PcCard, PcModel, PcNote } from '../types/anki.ts';
 
@@ -427,7 +428,11 @@ describe('Wave 2 Track 2C Reproduce-First & Regression Suite', () => {
       fields: {}, baseFields: {}, tags: ['Alpha', 'Gamma'], baseTags: ['Alpha', 'Beta'], media_refs: [],
     };
     await db.recordEdit(tagEdit, null, []);
-    assert.deepEqual((await db.readProfile(profileId)).notes.get(1)?.tags, ['Alpha', 'Gamma']);
+    const pendingProfile = await db.readProfile(profileId);
+    // PC baseline notes.tags stays uncorrupted while noteEdits overlays the active tags
+    assert.deepEqual(pendingProfile.notes.get(1)?.tags, ['Alpha', 'Beta']);
+    assert.deepEqual(pendingProfile.edits.get(1)?.tags, ['Alpha', 'Gamma']);
+    assert.deepEqual(buildReviewCards(pendingProfile, '2026-12-28T00:01:00.000Z').reviewCards[0]?.tags, ['Alpha', 'Gamma']);
     assert.deepEqual(await db.readAllTags(profileId), ['Alpha', 'Gamma']);
 
     t.mock.method(globalThis, 'fetch', async (url: URL, init?: RequestInit) => {
@@ -456,8 +461,12 @@ describe('Wave 2 Track 2C Reproduce-First & Regression Suite', () => {
     const summary = await synchronize(db, { url: 'https://bridge.test', token: 'tok', profileId, collectionId });
     assert.equal(summary.conflicts, 1);
     assert.equal(summary.tagConflicts, 1);
-    // Conflict rolls back optimistic note tags to baseTags when no newer PC delta overwrote them
-    assert.deepEqual((await db.readProfile(profileId)).notes.get(1)?.tags, ['Alpha', 'Beta']);
+    // Conflict clears noteEdits overlay, restoring untouched PC baseline notes.tags automatically
+    const afterConflict = await db.readProfile(profileId);
+    assert.equal(afterConflict.edits.get(1), undefined);
+    assert.deepEqual(afterConflict.notes.get(1)?.tags, ['Alpha', 'Beta']);
+    assert.deepEqual(buildReviewCards(afterConflict, '2026-12-28T00:02:00.000Z').reviewCards[0]?.tags, ['Alpha', 'Beta']);
+    assert.deepEqual(await db.readAllTags(profileId), ['Alpha', 'Beta']);
     db.close();
   });
 
@@ -513,5 +522,159 @@ describe('Wave 2 Track 2C Reproduce-First & Regression Suite', () => {
     assert.match(ioHtml, /data-testid="anki-io-tags-container"/);
     assert.doesNotMatch(ioHtml, /data-testid="anki-io-field-ankihub_id"/);
     assert.doesNotMatch(ioHtml, /data-testid="anki-io-field-I0"/);
+  });
+
+  for (const [input, expected] of [
+    ['<b>pH < 7.35</b>', '<b>pH &lt; 7.35</b>'],
+    ['<b>{{c1::PaO2 < 60 mmHg}}</b>', '<b>{{c1::PaO2 &lt; 60 mmHg}}</b>'],
+    ['<i>K+ > 5.5 &amp; ECG</i>', '<i>K+ &gt; 5.5 &amp; ECG</i>'],
+    ['<span>EF &lt; 40% :: HFrEF</span>', '<span>EF &lt; 40% :: HFrEF</span>'],
+    ['<span>EF < 40% :: HFrEF</span>', '<span>EF &lt; 40% :: HFrEF</span>'],
+    ['<div>Na+ < 135 &amp; Osm < 280</div>', '<div>Na+ &lt; 135 &amp; Osm &lt; 280</div>'],
+    ['<b>&quot;pH&#39; &#x3c; 7.35 &amp;lt; &#38;#60;</b>', '<b>"pH\' &lt; 7.35 &amp;lt; &amp;#60;</b>'],
+  ]) {
+    it(`Astra delta: Node sanitizer preserves text on both passes for ${input}`, () => {
+      assert.equal(typeof DOMParser, 'undefined');
+      const first = sanitizeAnkiFieldHtml(input);
+      assert.equal(sanitizeAnkiFieldHtml(first), expected, 'second sanitization');
+      assert.equal(first, expected, 'first sanitization');
+    });
+  }
+
+  it('Astra delta: sanitizer neutralizes 22 XSS probes on both passes', () => {
+    const payloads = [
+      '<img src="x" alt=">" onerror="alert(1)">',
+      '<img/onerror=alert(1) src=x>',
+      '<details open title=">" ontoggle="alert(1)">x</details>',
+      '<a href="&#106;avascript:alert(1)">click</a>',
+      '<svg><a xlink:href="&#106;avascript:alert(1)"><text>x</text></a></svg>',
+      '<noscript><img src=x onerror=alert(1)></noscript>',
+      '<a href="java&#x09;script:alert(1)">click</a>',
+      '<div style="background:url(javascript:alert(1))">x</div>',
+      '<div style="color:red;behavior:url(x)">x</div>',
+      '<div style="color:#111;background:url(https://evil.test/x)">x</div>',
+      '<script>alert(1)</script>',
+      '<style>@import "https://evil.test/x";</style>',
+      '<iframe src="https://evil.test/x"></iframe>',
+      '<object data="https://evil.test/x"></object>',
+      '<embed src="https://evil.test/x">',
+      '<template><img src=x onerror=alert(1)></template>',
+      '<math><mtext><img src=x onerror=alert(1)></mtext></math>',
+      '<a href="vbscript:alert(1)">click</a>',
+      '<a href="data:text/html,test">click</a>',
+      '<img src="data:image/svg+xml,test">',
+      '<span onclick="alert(1)">x</span>',
+      '<div style="width:expression(alert(1))">x</div>',
+    ];
+
+    for (const payload of payloads) {
+      assert.equal(isSafeComposedFieldEdit('', payload), false, `isSafeComposedFieldEdit must reject: ${payload}`);
+      const cleaned = sanitizeAnkiFieldHtml(payload);
+      const cleanedAgain = sanitizeAnkiFieldHtml(cleaned);
+      for (const output of [cleaned, cleanedAgain]) {
+        assert.equal(isSafeComposedFieldEdit('', output), true, `Unsafe output for ${payload}: ${output}`);
+        assert.doesNotMatch(
+          output,
+          /\bon\w+\s*=|(?:javascript|vbscript|data):|&#106;avascript:|<(?:svg|details|noscript|script|style|iframe|object|embed|template|math)\b|xlink:href=|(?:url|expression)\s*\(|@import/i,
+          `sanitizeAnkiFieldHtml must neutralize: ${payload} -> got: ${output}`,
+        );
+      }
+      assert.equal(cleanedAgain, cleaned, payload);
+    }
+
+    // Also preserve legitimate Anki HTML, Cloze, MathJax, [sound:...], safe style, and safe links
+    const benign = '<b>Bold</b> <span style="color: #C62828; font-weight: bold;">red</span> <a href="https://example.com" target="_blank">ok</a> \\(x^2\\) {{c1::ans}} [sound:a.mp3] <img src="fig.png" alt="fig">';
+    assert.equal(isSafeComposedFieldEdit('', benign), true);
+    const cleanedBenign = sanitizeAnkiFieldHtml(benign);
+    assert.match(cleanedBenign, /<b>Bold<\/b>/);
+    assert.match(cleanedBenign, /color:\s*#C62828/i);
+    assert.match(cleanedBenign, /rel="noopener noreferrer"/);
+    assert.match(cleanedBenign, /\{\{c1::ans\}\}/);
+    assert.match(cleanedBenign, /\[sound:a\.mp3\]/);
+    assert.match(cleanedBenign, /<img src="fig\.png" alt="fig">/);
+
+    // Block unsafe style values
+    assert.equal(isSafeComposedFieldEdit('', '<div style="background:url(javascript:alert(1))">x</div>'), false);
+    assert.equal(isSafeComposedFieldEdit('', '<div style="color:red;behavior:url(x)">x</div>'), false);
+    assert.doesNotMatch(sanitizeAnkiFieldHtml('<div style="color:#111;background:url(https://evil.test/x)">x</div>'), /url\(/i);
+  });
+
+  it('Astra repro 3: AnkiDb.saveEdit keeps baseline notes.tags intact and chained offline tag edits emit chained baseTags', async () => {
+    const profileId = 'd'.repeat(64);
+    const collectionId = crypto.randomUUID();
+    const db = await openAnkiDb(crypto.randomUUID());
+    await db.installSnapshot({
+      profileId, collectionId, profileName: 'Chained Tags Test', snapshotId: 's1', deltaCursor: 0,
+      capturedAt: '2026-12-28T00:00:00.000Z', reviewedToday: 0,
+      selection: { deck: '', subdecks: true, horizon: 'whole' },
+      decks: [{ id: 1, name: 'Deck', config: {}, stats: {} }],
+      models: [],
+      cards: [{ cardId: 20, note: 2, deckName: 'Deck', modelName: 'Basic', ord: 0, mod: 5, queue: 0, due: 0, lapses: 0, interval: 0, question: 'Q', answer: 'A', dueOffset: 0 }],
+      notes: [{ noteId: 2, modelName: 'Basic', tags: ['Alpha'], mod: 5, fields: { Front: { value: 'Q', order: 0 }, Back: { value: 'A', order: 1 } } }],
+    });
+
+    const edit1: NoteEditEvent = {
+      id: crypto.randomUUID(), kind: 'note-edit', profileId, collectionId,
+      createdAt: '2026-12-28T00:01:00.000Z', noteId: 2, baseRevision: { note: 5 },
+      fields: {}, baseFields: {}, tags: ['Alpha', 'Beta'], baseTags: ['Alpha'], media_refs: [],
+    };
+    await db.recordEdit(edit1, null, []);
+
+    const afterEdit1 = await db.readProfile(profileId);
+    // Original PC baseline MUST remain untouched in notes store
+    assert.deepEqual(afterEdit1.notes.get(2)?.tags, ['Alpha'], 'saveEdit must NOT overwrite baseline notes.tags in place');
+    assert.deepEqual(afterEdit1.edits.get(2)?.tags, ['Alpha', 'Beta']);
+    assert.deepEqual(buildReviewCards(afterEdit1, '2026-12-28T00:01:00.000Z').reviewCards[0]?.tags, ['Alpha', 'Beta']);
+    assert.deepEqual(await db.readAllTags(profileId), ['Alpha', 'Beta']);
+
+    // Verify chained tag edit semantics via exported helper used by both editCard & editIoNote
+    const { resolveChainedEditTags } = await import('../hooks/useAnkiStore.ts');
+    const scenarioA = resolveChainedEditTags(afterEdit1.notes.get(2)?.tags, afterEdit1.edits.get(2), ['Alpha', 'Gamma']);
+    assert.equal(scenarioA.tagsChanged, true);
+    assert.deepEqual(scenarioA.finalTags, ['Alpha', 'Gamma']);
+    assert.deepEqual(scenarioA.finalBaseTags, ['Alpha', 'Beta']);
+
+    const scenarioB = resolveChainedEditTags(afterEdit1.notes.get(2)?.tags, afterEdit1.edits.get(2), ['Alpha']);
+    assert.equal(scenarioB.tagsChanged, true);
+    assert.deepEqual(scenarioB.finalTags, ['Alpha']);
+    assert.deepEqual(scenarioB.finalBaseTags, ['Alpha', 'Beta']);
+
+    // Verify queuing Scenario A & B in AnkiDb keeps baseline notes.tags intact and overlays active tags
+    const edit2A: NoteEditEvent = {
+      id: crypto.randomUUID(), kind: 'note-edit', profileId, collectionId,
+      createdAt: '2026-12-28T00:02:00.000Z', noteId: 2, baseRevision: { note: 5 },
+      fields: {}, baseFields: {}, tags: scenarioA.finalTags, baseTags: scenarioA.finalBaseTags, media_refs: [],
+    };
+    await db.recordEdit(edit2A, edit1.id, []);
+    const afterEdit2A = await db.readProfile(profileId);
+    assert.deepEqual(afterEdit2A.notes.get(2)?.tags, ['Alpha']);
+    assert.deepEqual(buildReviewCards(afterEdit2A, '2026-12-28T00:02:00.000Z').reviewCards[0]?.tags, ['Alpha', 'Gamma']);
+    assert.deepEqual(await db.readAllTags(profileId), ['Alpha', 'Gamma']);
+
+    // Verify cardContent overlays edit.tags onto ioEdit.tags too
+    const ioModel: PcModel = {
+      name: 'Image Occlusion', id: 99,
+      fields: ['Occlusion', 'Image', 'Header'],
+      templates: { Card: { Front: '{{cloze:Occlusion}}', Back: '{{Header}}' } },
+      css: '',
+    };
+    const ioNote: PcNote = {
+      noteId: 3, modelName: 'Image Occlusion', tags: ['Alpha'], mod: 1,
+      fields: {
+        Occlusion: { value: '{{c1::image-occlusion:rect:left=0.1:top=0.1:width=0.2:height=0.2:oi=1}}', order: 0 },
+        Image: { value: '<img src="a.png">', order: 1 },
+        Header: { value: 'H', order: 2 },
+      },
+    };
+    const ioCard: PcCard = {
+      cardId: 30, note: 3, deckName: 'Deck', modelName: 'Image Occlusion', ord: 0, mod: 1,
+      queue: 0, due: 0, lapses: 0, interval: 0, question: '', answer: '', dueOffset: 0,
+    };
+    const ioContent = cardContent(ioCard, ioNote, ioModel, {
+      ...edit1, noteId: 3, baseRevision: { note: 1 }, tags: ['Alpha', 'OverlayIO'], baseTags: ['Alpha'],
+    });
+    assert.deepEqual(ioContent.ioEdit?.tags, ['Alpha', 'OverlayIO']);
+
+    db.close();
   });
 });

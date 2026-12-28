@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Cloud,
@@ -19,6 +19,14 @@ import {
 } from '../lib/googleDriveAuth';
 import { syncEqaaStateWithDrive, useEqaaSyncStatus } from '../lib/eqaaDriveSync';
 import { formatLastSyncedArabic } from '../lib/ankiCloze';
+import {
+  CLOUD_WORKER_URL_STORAGE_KEY,
+  PUSH_STATE_CHANGED_EVENT,
+  dispatchPushStateChanged,
+  hasBakedCloudWorkerUrl,
+  resolveCloudWorkerBaseUrl,
+  validatePushServiceUrl,
+} from '../lib/reminderNotifications';
 import { formatLocalHabitsCount } from '../utils/arabicGrammar';
 import { PWAInstallButton } from './PWAInstallButton';
 import { checkForPwaUpdate, forceRefreshPwaShell } from '../lib/pwaUpdate';
@@ -77,6 +85,65 @@ export function SyncView({
   const [isImporting, setIsImporting] = useState(false);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [updateNotice, setUpdateNotice] = useState<string | null>(null);
+  const bakedCloudUrl = hasBakedCloudWorkerUrl();
+  const [activeCloudUrl, setActiveCloudUrl] = useState<string | null>(() => resolveCloudWorkerBaseUrl());
+  const [cloudUrlDraft, setCloudUrlDraft] = useState<string>(() => resolveCloudWorkerBaseUrl() ?? '');
+  const [cloudUrlMessage, setCloudUrlMessage] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null);
+
+  useEffect(() => {
+    const syncCloudUrl = () => {
+      const resolved = resolveCloudWorkerBaseUrl();
+      setActiveCloudUrl(resolved);
+    };
+    syncCloudUrl();
+    if (typeof window === 'undefined') return;
+    window.addEventListener(PUSH_STATE_CHANGED_EVENT, syncCloudUrl);
+    return () => window.removeEventListener(PUSH_STATE_CHANGED_EVENT, syncCloudUrl);
+  }, []);
+
+  const handleSaveCloudUrl = () => {
+    const trimmed = cloudUrlDraft.trim();
+    if (!trimmed) {
+      try {
+        window.localStorage.removeItem(CLOUD_WORKER_URL_STORAGE_KEY);
+      } catch {
+        // Ignore restricted storage
+      }
+      setActiveCloudUrl(resolveCloudWorkerBaseUrl());
+      setCloudUrlMessage({ text: 'تم مسح رابط الخادم المخصّص.', tone: 'ok' });
+      dispatchPushStateChanged();
+      return;
+    }
+    const validated = validatePushServiceUrl(trimmed);
+    if (!validated) {
+      setCloudUrlMessage({
+        text: 'رابط غير صالح — استخدم HTTPS أو localhost فقط بدون بيانات دخول.',
+        tone: 'error',
+      });
+      return;
+    }
+    try {
+      window.localStorage.setItem(CLOUD_WORKER_URL_STORAGE_KEY, validated);
+      setActiveCloudUrl(validated);
+      setCloudUrlDraft(validated);
+      setCloudUrlMessage({ text: 'تم حفظ رابط خادم إيقاع السحابي.', tone: 'ok' });
+      dispatchPushStateChanged();
+    } catch {
+      setCloudUrlMessage({ text: 'تعذّر حفظ الرابط على هذا الجهاز.', tone: 'error' });
+    }
+  };
+
+  const handleClearCloudUrl = () => {
+    try {
+      window.localStorage.removeItem(CLOUD_WORKER_URL_STORAGE_KEY);
+    } catch {
+      // Ignore restricted storage
+    }
+    setCloudUrlDraft('');
+    setActiveCloudUrl(resolveCloudWorkerBaseUrl());
+    setCloudUrlMessage({ text: 'تمت العودة للوضع المحلي (دون رابط مخصّص).', tone: 'ok' });
+    dispatchPushStateChanged();
+  };
 
   const effectiveStatus =
     driveAuth.status !== 'disconnected'
@@ -284,6 +351,26 @@ export function SyncView({
                 </span>
               </div>
             )}
+
+            {(effectiveStatus === 'connected' || driveAuth.cloudSessionActive) && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>تجديد الجلسة</span>
+                <span
+                  data-testid="unified-drive-session-mode"
+                  className={
+                    driveAuth.cloudSessionActive
+                      ? 'font-medium text-[#0F8A5F]'
+                      : 'text-[var(--eq-ink-secondary)]'
+                  }
+                >
+                  {driveAuth.cloudSessionActive
+                    ? 'جلسة دائمة مفعّلة · لا حاجة لإعادة الربط'
+                    : activeCloudUrl
+                      ? 'جلسة مؤقتة — أعد الربط لتفعيل التجديد الدائم'
+                      : 'جلسة متصفح مؤقتة'}
+                </span>
+              </div>
+            )}
           </div>
         )}
 
@@ -378,6 +465,61 @@ export function SyncView({
             </button>
           )}
         </div>
+
+        {!bakedCloudUrl && (
+          <details className="border-t border-[var(--eq-border)] pt-3 text-xs text-[var(--eq-ink-secondary)]">
+            <summary className="cursor-pointer select-none font-medium text-[var(--eq-ink-secondary)] hover:text-[var(--eq-ink)]">
+              إعدادات متقدمة: رابط خادم السحابة (للتجديد الدائم وإشعارات الخلفية)
+            </summary>
+            <div className="mt-3 space-y-2.5">
+              <p className="leading-relaxed">
+                {activeCloudUrl
+                  ? `الخادم المفعّل حالياً: ${activeCloudUrl}`
+                  : 'غير مضبوط بعد — يعمل التطبيق حالياً بوضع المتصفح المحلي.'}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="url"
+                  dir="ltr"
+                  inputMode="url"
+                  value={cloudUrlDraft}
+                  onChange={(e) => setCloudUrlDraft(e.target.value)}
+                  placeholder="https://eqaa-cloud-worker.example.workers.dev"
+                  aria-label="رابط خادم إيقاع السحابي"
+                  data-testid="unified-cloud-url-input"
+                  className="anki-v3-input flex-1 min-w-[200px] !h-9 !text-xs"
+                />
+                <button
+                  type="button"
+                  data-testid="unified-cloud-url-save-btn"
+                  onClick={handleSaveCloudUrl}
+                  className="h-9 px-3.5 rounded-full bg-[var(--eq-ink)] text-[var(--eq-surface)] text-xs font-semibold hover:bg-[var(--eq-ink-secondary)] transition-colors cursor-pointer"
+                >
+                  حفظ الرابط
+                </button>
+                {activeCloudUrl && (
+                  <button
+                    type="button"
+                    data-testid="unified-cloud-url-clear-btn"
+                    onClick={handleClearCloudUrl}
+                    className="h-9 px-3 rounded-full border border-[var(--eq-border)] text-xs font-medium text-[var(--eq-ink-secondary)] hover:text-[var(--eq-ink)] transition-colors cursor-pointer"
+                  >
+                    مسح
+                  </button>
+                )}
+              </div>
+              {cloudUrlMessage && (
+                <p
+                  role={cloudUrlMessage.tone === 'error' ? 'alert' : 'status'}
+                  data-testid="unified-cloud-url-notice"
+                  className={cloudUrlMessage.tone === 'error' ? 'text-[#C63621]' : 'text-[#0F8A5F]'}
+                >
+                  {cloudUrlMessage.text}
+                </p>
+              )}
+            </div>
+          </details>
+        )}
 
         {confirmFresh && (
           <div className="rounded-xl bg-[var(--eq-danger-bg)] border border-[#E0432C]/20 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

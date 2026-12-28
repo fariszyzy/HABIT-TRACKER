@@ -36,7 +36,12 @@ export const FORBIDDEN_CLOUD_SECRET_KEYS = [
   'amboss-credential',
   'amboss-def-cache',
   'drive-auth-session',
+  'drive-cloud-session',
+  'cloudSessionToken',
+  'sessionToken',
   'accessToken',
+  'pushToken',
+  'iqa_push_auth_token_v1',
 ] as const;
 
 export type EqaaCollectionDomain =

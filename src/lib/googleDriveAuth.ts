@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { openAnkiDb, type AnkiDb, type DriveAuthSession } from './ankiDb';
 import { validateAnkiBridgeUrl } from './ankiCloze';
+import { resolveCloudWorkerBaseUrl } from './reminderNotifications';
 import {
   AnkiDrive,
   fetchDriveAccountProfile,
@@ -28,6 +29,7 @@ export interface GoogleDriveAuthState {
   userEmail: string;
   connectedAt: number | null;
   source: DriveAuthSession['source'] | null;
+  cloudSessionActive: boolean;
   hydrated: boolean;
   gisReady: boolean;
   gisLoading: boolean;
@@ -53,6 +55,14 @@ declare global {
   }
 }
 
+export interface DriveAuthLocationLike {
+  href: string;
+  origin: string;
+  pathname: string;
+  search: string;
+  hash: string;
+}
+
 export interface DriveAuthDeps {
   openDb?: () => Promise<AnkiDb>;
   loadGis?: () => Promise<void>;
@@ -62,6 +72,10 @@ export interface DriveAuthDeps {
   now?: () => number;
   getNativeBridge?: () => Window['eqaaNative'] | undefined;
   isOnline?: () => boolean;
+  getCloudWorkerUrl?: () => string | null;
+  getLocation?: () => DriveAuthLocationLike | undefined;
+  replaceHash?: (cleanUrl: string) => void;
+  navigateTo?: (url: string) => void;
 }
 
 const defaultDeps = (): Required<DriveAuthDeps> => ({
@@ -73,6 +87,18 @@ const defaultDeps = (): Required<DriveAuthDeps> => ({
   now: () => Date.now(),
   getNativeBridge: () => (typeof window !== 'undefined' ? window.eqaaNative : undefined),
   isOnline: () => (typeof navigator !== 'undefined' && typeof navigator.onLine === 'boolean' ? navigator.onLine : true),
+  getCloudWorkerUrl: () => resolveCloudWorkerBaseUrl(),
+  getLocation: () => (typeof window !== 'undefined' && window.location ? window.location : undefined),
+  replaceHash: (cleanUrl: string) => {
+    if (typeof window !== 'undefined' && window.history?.replaceState) {
+      window.history.replaceState(null, '', cleanUrl);
+    }
+  },
+  navigateTo: (url: string) => {
+    if (typeof window !== 'undefined' && window.location) {
+      window.location.assign(url);
+    }
+  },
 });
 
 function deriveUser(state: {
@@ -102,6 +128,7 @@ function makeInitialState(): GoogleDriveAuthState {
     userEmail: '',
     connectedAt: null,
     source: null,
+    cloudSessionActive: false,
     hydrated: false,
     gisReady: false,
     gisLoading: false,
@@ -334,6 +361,197 @@ async function tryGisSilentToken(): Promise<{ token: DriveToken; source: 'gis' }
   }
 }
 
+type CloudBrokerOutcome =
+  | { outcome: 'none' }
+  | { outcome: 'offline' }
+  | { outcome: 'unreachable' }
+  | { outcome: 'revoked' }
+  | { outcome: 'ok'; token: DriveToken; source: 'cloud'; userDisplayName?: string; userEmail?: string };
+
+async function tryCloudBrokerToken(nowMs: number, db: AnkiDb | null): Promise<CloudBrokerOutcome> {
+  const cloudUrl = deps.getCloudWorkerUrl();
+  if (!cloudUrl || !db) return { outcome: 'none' };
+  let sessionToken = '';
+  try {
+    sessionToken = await db.getDriveCloudSessionToken();
+  } catch {
+    return { outcome: 'none' };
+  }
+  if (!sessionToken) return { outcome: 'none' };
+  if (!deps.isOnline()) return { outcome: 'offline' };
+
+  try {
+    const response = await deps.fetchFn(`${cloudUrl.replace(/\/+$/, '')}/auth/google/token`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${sessionToken}`,
+        Accept: 'application/json',
+      },
+      cache: 'no-store',
+      credentials: 'omit',
+      signal: AbortSignal.timeout(10_000),
+    });
+
+    if (response.status === 401) {
+      await db.clearDriveCloudSessionToken().catch(() => {});
+      return { outcome: 'revoked' };
+    }
+    if (!response.ok) return { outcome: 'unreachable' };
+
+    const json = await response.json().catch(() => null);
+    const parsed = parseTokenReply(json, nowMs);
+    if (!parsed) return { outcome: 'unreachable' };
+    return { ...parsed, outcome: 'ok', source: 'cloud' };
+  } catch {
+    return { outcome: 'unreachable' };
+  }
+}
+
+function mapOAuthCallbackError(code: string): string {
+  switch (code) {
+    case 'access_denied':
+      return 'تم إلغاء ربط حساب Google Drive.';
+    case 'missing_refresh_token':
+      return 'لم يمنح Google تصريح تجديد دائم — أعد الضغط على «ربط Google Drive» للمحاولة مجدداً.';
+    case 'invalid_or_expired_otp':
+      return 'انتهت صلاحية رمز إتمام الربط. اضغط «ربط Google Drive» مرة أخرى.';
+    default:
+      return 'تعذّر إتمام ربط Google Drive عبر الخادم السحابي. حاول مرة أخرى.';
+  }
+}
+
+async function consumeOAuthHashCallback(db: AnkiDb | null, expectedGen: number): Promise<boolean> {
+  const loc = deps.getLocation();
+  if (!loc || !loc.hash || loc.hash.length <= 1) return false;
+  const params = new URLSearchParams(loc.hash.slice(1));
+  const otp = params.get('eqaa_drive_otp')?.trim() ?? '';
+  const oauthError = params.get('eqaa_drive_error')?.trim() ?? '';
+  if (!otp && !oauthError) return false;
+
+  // Scrub OTP/error from URL hash immediately before any network call
+  deps.replaceHash(`${loc.pathname}${loc.search}`);
+
+  if (oauthError) {
+    const [cached, cloudSessionToken] = await Promise.all([
+      db ? db.getDriveAuthSession().catch(() => undefined) : Promise.resolve(undefined),
+      db ? db.getDriveCloudSessionToken().catch(() => '') : Promise.resolve(''),
+    ]);
+    if (expectedGen === generation) {
+      const hasCloudSession = Boolean(cloudSessionToken);
+      const nowMs = deps.now();
+      const errorMessage = mapOAuthCallbackError(oauthError);
+      if (cached && isTokenUsable(cached.expiresAt, nowMs)) {
+        abortController?.abort();
+        abortController = new AbortController();
+        setState({
+          status: 'connected',
+          accessToken: cached.accessToken,
+          expiresAt: cached.expiresAt,
+          userDisplayName: cached.userDisplayName,
+          userEmail: cached.userEmail,
+          connectedAt: cached.connectedAt,
+          source: cached.source,
+          cloudSessionActive: hasCloudSession,
+          hydrated: true,
+          error: errorMessage,
+        });
+        scheduleExpiryCheck(cached.expiresAt);
+      } else if (cached || hasCloudSession) {
+        setState({
+          status: 'needs_reconnect',
+          accessToken: null,
+          expiresAt: cached?.expiresAt ?? null,
+          userDisplayName: cached?.userDisplayName ?? '',
+          userEmail: cached?.userEmail ?? '',
+          connectedAt: cached?.connectedAt ?? null,
+          source: cached?.source ?? (hasCloudSession ? 'cloud' : null),
+          cloudSessionActive: hasCloudSession,
+          hydrated: true,
+          error: errorMessage,
+        });
+      } else {
+        setState({
+          hydrated: true,
+          error: errorMessage,
+        });
+      }
+    }
+    return true;
+  }
+
+  const cloudUrl = deps.getCloudWorkerUrl();
+  if (!cloudUrl) {
+    if (expectedGen === generation) {
+      setState({
+        hydrated: true,
+        error: 'لم يُضبط رابط خادم المزامنة الدائمة لإتمام الربط.',
+      });
+    }
+    return true;
+  }
+
+  try {
+    const response = await deps.fetchFn(`${cloudUrl.replace(/\/+$/, '')}/auth/google/exchange`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ otp }),
+      cache: 'no-store',
+      credentials: 'omit',
+      signal: AbortSignal.timeout(12_000),
+    });
+
+    if (!response.ok) {
+      if (expectedGen === generation) {
+        setState({
+          hydrated: true,
+          error: mapOAuthCallbackError(response.status === 401 ? 'invalid_or_expired_otp' : 'exchange_failed'),
+        });
+      }
+      return true;
+    }
+
+    const data = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    const sessionToken = typeof data?.sessionToken === 'string' ? data.sessionToken.trim() : '';
+    const parsed = parseTokenReply(data, deps.now());
+    if (!sessionToken || !parsed) {
+      if (expectedGen === generation) {
+        setState({
+          hydrated: true,
+          error: mapOAuthCallbackError('exchange_failed'),
+        });
+      }
+      return true;
+    }
+
+    if (db) {
+      await db.saveDriveCloudSessionToken(sessionToken).catch(() => {});
+    }
+
+    if (expectedGen !== generation) return true;
+    await applyGrantedToken(parsed.token, 'cloud', {
+      userDisplayName: parsed.userDisplayName,
+      userEmail: parsed.userEmail,
+      resolveRoot: deps.isOnline(),
+      allowResolveRootFailure: true,
+      cloudSessionActive: true,
+      expectedGen,
+      db,
+    });
+    return true;
+  } catch {
+    if (expectedGen === generation) {
+      setState({
+        hydrated: true,
+        error: mapOAuthCallbackError('exchange_failed'),
+      });
+    }
+    return true;
+  }
+}
+
 async function applyGrantedToken(
   token: DriveToken,
   source: DriveAuthSession['source'],
@@ -341,6 +559,8 @@ async function applyGrantedToken(
     userDisplayName?: string;
     userEmail?: string;
     resolveRoot?: boolean;
+    allowResolveRootFailure?: boolean;
+    cloudSessionActive?: boolean;
     expectedGen: number;
     db?: AnkiDb | null;
   },
@@ -349,9 +569,16 @@ async function applyGrantedToken(
   const nextAbort = new AbortController();
 
   if (options.resolveRoot && db) {
-    const drive = new AnkiDrive(token, nextAbort.signal);
-    const root = await drive.resolveRoot(await db.rootHint());
-    await db.saveRootHint(root);
+    try {
+      const drive = new AnkiDrive(token, nextAbort.signal);
+      const root = await drive.resolveRoot(await db.rootHint());
+      await db.saveRootHint(root);
+    } catch (failure) {
+      if (!options.allowResolveRootFailure) {
+        nextAbort.abort();
+        throw failure;
+      }
+    }
   }
 
   let displayName = options.userDisplayName ?? currentState.userDisplayName;
@@ -395,6 +622,7 @@ async function applyGrantedToken(
     userEmail: session.userEmail,
     connectedAt: session.connectedAt,
     source: session.source,
+    ...(options.cloudSessionActive !== undefined ? { cloudSessionActive: options.cloudSessionActive } : {}),
     hydrated: true,
     error: null,
   });
@@ -410,9 +638,19 @@ export async function hydrateGoogleDriveAuth(dbOverride?: AnkiDb): Promise<Googl
   const expectedGen = generation;
   hydratePromise = (async () => {
     const db = await getDb();
-    const cached = db ? await db.getDriveAuthSession().catch(() => undefined) : undefined;
     if (expectedGen !== generation) return currentState;
 
+    // 1) Handle OAuth redirect callback (#eqaa_drive_otp or #eqaa_drive_error) first
+    const handledOAuthCallback = await consumeOAuthHashCallback(db, expectedGen);
+    if (handledOAuthCallback) return currentState;
+
+    const [cached, cloudSessionToken] = await Promise.all([
+      db ? db.getDriveAuthSession().catch(() => undefined) : Promise.resolve(undefined),
+      db ? db.getDriveCloudSessionToken().catch(() => '') : Promise.resolve(''),
+    ]);
+    if (expectedGen !== generation) return currentState;
+
+    const hasCloudSession = Boolean(cloudSessionToken);
     const nowMs = deps.now();
     if (cached && isTokenUsable(cached.expiresAt, nowMs)) {
       abortController?.abort();
@@ -425,6 +663,7 @@ export async function hydrateGoogleDriveAuth(dbOverride?: AnkiDb): Promise<Googl
         userEmail: cached.userEmail,
         connectedAt: cached.connectedAt,
         source: cached.source,
+        cloudSessionActive: hasCloudSession,
         hydrated: true,
         error: null,
       });
@@ -451,16 +690,17 @@ export async function hydrateGoogleDriveAuth(dbOverride?: AnkiDb): Promise<Googl
       return currentState;
     }
 
-    if (cached) {
+    if (cached || hasCloudSession) {
       // Preserve known account metadata while attempting silent renewal (never popup).
       setState({
         status: 'needs_reconnect',
         accessToken: null,
-        expiresAt: cached.expiresAt,
-        userDisplayName: cached.userDisplayName,
-        userEmail: cached.userEmail,
-        connectedAt: cached.connectedAt,
-        source: cached.source,
+        expiresAt: cached?.expiresAt ?? null,
+        userDisplayName: cached?.userDisplayName ?? '',
+        userEmail: cached?.userEmail ?? '',
+        connectedAt: cached?.connectedAt ?? null,
+        source: cached?.source ?? (hasCloudSession ? 'cloud' : null),
+        cloudSessionActive: hasCloudSession,
         hydrated: true,
         error: null,
       });
@@ -468,7 +708,7 @@ export async function hydrateGoogleDriveAuth(dbOverride?: AnkiDb): Promise<Googl
       return currentState;
     }
 
-    // Even without a cached session, allow a native iPadOS bridge (Wave 3) to supply a token silently.
+    // Even without a cached session, allow a native iPadOS bridge to supply a token silently.
     const native = await tryNativeToken(nowMs);
     if (native && expectedGen === generation) {
       await applyGrantedToken(native.token, native.source, {
@@ -481,7 +721,7 @@ export async function hydrateGoogleDriveAuth(dbOverride?: AnkiDb): Promise<Googl
     }
 
     if (expectedGen === generation) {
-      setState({ hydrated: true });
+      setState({ hydrated: true, cloudSessionActive: false });
     }
     return currentState;
   })().finally(() => {
@@ -494,9 +734,10 @@ export async function hydrateGoogleDriveAuth(dbOverride?: AnkiDb): Promise<Googl
 /**
  * Multi-tier silent token renewal (never triggers an interactive popup):
  * 1. Cached valid token in IndexedDB (2-min safety margin)
- * 2. Wave 3 Native iPadOS Bridge (`window.eqaaNative.getDriveAccessToken`)
- * 3. Optional PC Bridge Broker (`POST <bridgeUrl>/v1/drive/token`)
- * 4. GIS silent token refresh (`prompt: ''`)
+ * 2. Cloud Worker Permanent Broker (`POST <cloudUrl>/auth/google/token` with `cloudSessionToken`)
+ * 3. Optional Native iPadOS Bridge (`window.eqaaNative.getDriveAccessToken`)
+ * 4. Optional PC Bridge Broker (`POST <bridgeUrl>/v1/drive/token`)
+ * 5. GIS silent token refresh (`prompt: ''`) when Cloud Worker is not configured
  */
 export async function refreshDriveAccessTokenSilently(options?: {
   skipCache?: boolean;
@@ -513,7 +754,10 @@ export async function refreshDriveAccessTokenSilently(options?: {
     if (!options?.skipCache) {
       const memToken = getActiveDriveToken();
       if (memToken) return memToken;
-      const cached = db ? await db.getDriveAuthSession().catch(() => undefined) : undefined;
+      const [cached, cloudSessionToken] = await Promise.all([
+        db ? db.getDriveAuthSession().catch(() => undefined) : Promise.resolve(undefined),
+        db ? db.getDriveCloudSessionToken().catch(() => '') : Promise.resolve(''),
+      ]);
       if (cached && isTokenUsable(cached.expiresAt, nowMs) && expectedGen === generation) {
         abortController?.abort();
         abortController = new AbortController();
@@ -525,6 +769,7 @@ export async function refreshDriveAccessTokenSilently(options?: {
           userEmail: cached.userEmail,
           connectedAt: cached.connectedAt,
           source: cached.source,
+          cloudSessionActive: Boolean(cloudSessionToken),
           hydrated: true,
           error: null,
         });
@@ -533,7 +778,35 @@ export async function refreshDriveAccessTokenSilently(options?: {
       }
     }
 
-    // Tier 2: Wave 3 Native iPadOS Bridge
+    const hasExistingAccount = Boolean(currentState.connectedAt || currentState.userEmail || currentState.userDisplayName);
+
+    // Tier 2: Cloud Worker Permanent Broker (works 24/7 even when PC is asleep)
+    const cloudResult = await tryCloudBrokerToken(deps.now(), db);
+    if (expectedGen !== generation) return null;
+    if (cloudResult.outcome === 'ok') {
+      const applied = await applyGrantedToken(cloudResult.token, 'cloud', {
+        userDisplayName: cloudResult.userDisplayName,
+        userEmail: cloudResult.userEmail,
+        cloudSessionActive: true,
+        expectedGen,
+        db,
+      });
+      return applied ? cloudResult.token : null;
+    }
+    if (cloudResult.outcome === 'revoked') {
+      clearExpiryTimer();
+      abortController?.abort();
+      abortController = null;
+      setState({
+        status: hasExistingAccount ? 'needs_reconnect' : 'disconnected',
+        accessToken: null,
+        cloudSessionActive: false,
+        error: null,
+      });
+      return null;
+    }
+
+    // Tier 3: Optional Native iPadOS Bridge
     const native = await tryNativeToken(deps.now());
     if (native && expectedGen === generation) {
       const applied = await applyGrantedToken(native.token, native.source, {
@@ -545,7 +818,7 @@ export async function refreshDriveAccessTokenSilently(options?: {
       return applied ? native.token : null;
     }
 
-    // Tier 3: Optional PC Bridge Broker (fail-soft on 404/405/offline)
+    // Tier 4: Optional PC Bridge Broker (fail-soft on 404/405/offline)
     const broker = await tryBridgeBrokerToken(deps.now(), db);
     if (broker && expectedGen === generation) {
       const applied = await applyGrantedToken(broker.token, broker.source, {
@@ -557,9 +830,9 @@ export async function refreshDriveAccessTokenSilently(options?: {
       return applied ? broker.token : null;
     }
 
-    // Tier 4: GIS silent refresh (only if user previously connected so we never surprise new users)
-    const hasExistingAccount = Boolean(currentState.connectedAt || currentState.userEmail || currentState.userDisplayName);
-    if (!options?.skipGis && hasExistingAccount) {
+    // Tier 5: GIS silent refresh (only when Cloud Worker is NOT configured)
+    const cloudUrlConfigured = Boolean(deps.getCloudWorkerUrl());
+    if (!cloudUrlConfigured && !options?.skipGis && hasExistingAccount) {
       const silent = await tryGisSilentToken();
       if (silent && expectedGen === generation) {
         const applied = await applyGrantedToken(silent.token, silent.source, {
@@ -590,8 +863,8 @@ export async function refreshDriveAccessTokenSilently(options?: {
 
 /**
  * Interactive user-initiated Google Drive connect / reconnect.
- * Tries silent tiers first (native -> bridge -> GIS prompt:'') before falling back
- * to interactive GIS (`prompt: 'select_account'`).
+ * When a Cloud Worker URL is configured, performs top-level OAuth redirect flow
+ * (no popups or iPadOS storage partitioning). Falls back to GIS when unconfigured.
  */
 export async function connectGoogleDriveInteractive(options?: {
   forceAccountPicker?: boolean;
@@ -602,6 +875,42 @@ export async function connectGoogleDriveInteractive(options?: {
 
   try {
     const db = await getDb();
+    const cloudUrl = deps.getCloudWorkerUrl();
+
+    if (cloudUrl) {
+      if (!options?.forceAccountPicker) {
+        const cloudResult = await tryCloudBrokerToken(deps.now(), db);
+        if (expectedGen !== generation) return null;
+        if (cloudResult.outcome === 'ok') {
+          const ok = await applyGrantedToken(cloudResult.token, 'cloud', {
+            userDisplayName: cloudResult.userDisplayName,
+            userEmail: cloudResult.userEmail,
+            resolveRoot: true,
+            allowResolveRootFailure: true,
+            cloudSessionActive: true,
+            expectedGen,
+            db,
+          });
+          return ok ? cloudResult.token : null;
+        }
+        if (cloudResult.outcome === 'revoked') {
+          setState({ cloudSessionActive: false });
+        }
+      }
+
+      const loc = deps.getLocation();
+      if (!loc) {
+        setState({
+          status: currentState.connectedAt ? 'needs_reconnect' : 'disconnected',
+          error: 'تعذّر بدء ربط Google Drive في هذه البيئة.',
+        });
+        return null;
+      }
+      const returnTo = `${loc.origin}${loc.pathname}${loc.search}`;
+      const startUrl = `${cloudUrl.replace(/\/+$/, '')}/auth/google/start?return_to=${encodeURIComponent(returnTo)}`;
+      deps.navigateTo(startUrl);
+      return null;
+    }
 
     if (!options?.forceAccountPicker) {
       const native = await tryNativeToken(deps.now());
@@ -726,7 +1035,22 @@ export async function disconnectGoogleDrive(): Promise<void> {
   abortController?.abort();
   abortController = null;
   const db = await getDb();
+  const cloudUrl = deps.getCloudWorkerUrl();
   if (db) {
+    const cloudSessionToken = await db.getDriveCloudSessionToken().catch(() => '');
+    if (cloudUrl && cloudSessionToken && deps.isOnline()) {
+      await deps.fetchFn(`${cloudUrl.replace(/\/+$/, '')}/auth/google/disconnect`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cloudSessionToken}`,
+          Accept: 'application/json',
+        },
+        cache: 'no-store',
+        credentials: 'omit',
+        signal: AbortSignal.timeout(6_000),
+      }).catch(() => {});
+    }
+    await db.clearDriveCloudSessionToken().catch(() => {});
     await db.clearDriveAuthSession().catch(() => {});
   }
   setState({
@@ -737,6 +1061,7 @@ export async function disconnectGoogleDrive(): Promise<void> {
     userEmail: '',
     connectedAt: null,
     source: null,
+    cloudSessionActive: false,
     error: null,
   });
 }

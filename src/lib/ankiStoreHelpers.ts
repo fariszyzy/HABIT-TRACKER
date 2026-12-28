@@ -98,9 +98,10 @@ export function buildReviewCards(
     const pending = profile.edits.get(card.note);
     const prefs = profile.preferences.get(card.cardId);
     const edit = pending?.baseRevision.note === note.mod ? pending : undefined;
+    const activeTags = edit?.tags !== undefined ? edit.tags : note.tags;
     const model = profile.models.get(card.modelName);
     const content = cache ? cache.get(card, note, model, edit, parser) : parser(card, note, model, edit);
-    const specialty = profile.specialties.get(card.deckName) ?? inferSpecialtyFromDeck(card.deckName, note.tags);
+    const specialty = profile.specialties.get(card.deckName) ?? inferSpecialtyFromDeck(card.deckName, activeTags);
     const cardFlag = prefs && (prefs.flag !== undefined || prefs.flagged !== undefined)
       ? normalizeAnkiFlag(prefs.flag, prefs.flagged)
       : normalizeAnkiFlag(card.flags);
@@ -110,7 +111,7 @@ export function buildReviewCards(
       noteId: card.note,
       deckName: card.deckName,
       specialty,
-      tags: note.tags,
+      tags: activeTags,
       flag: cardFlag,
       flagged: cardFlag > 0,
       lapses: card.lapses,

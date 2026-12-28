@@ -57,6 +57,7 @@ function escapeAttr(val: string): string {
   return val
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
 }
@@ -336,23 +337,24 @@ export function AnkiRichTextEditor({
 
   const insertHtmlAtCursor = (canonicalSnippet: string) => {
     if (disabled) return;
+    const sanitizedSnippet = sanitizeAnkiFieldHtml(canonicalSnippet);
     if (sourceMode) {
       const ta = textareaRef.current;
       const start = ta?.selectionStart ?? value.length;
       const end = ta?.selectionEnd ?? value.length;
-      const next = value.slice(0, start) + canonicalSnippet + value.slice(end);
+      const next = value.slice(0, start) + sanitizedSnippet + value.slice(end);
       lastSyncedValueRef.current = next;
       onChange(next);
       requestAnimationFrame(() => {
         if (ta) {
           ta.focus();
-          ta.setSelectionRange(start + canonicalSnippet.length, start + canonicalSnippet.length);
+          ta.setSelectionRange(start + sanitizedSnippet.length, start + sanitizedSnippet.length);
         }
       });
       return;
     }
     restoreSelection();
-    const displaySnippet = htmlToWysiwygDisplay(canonicalSnippet, mediaUrlsRef.current);
+    const displaySnippet = htmlToWysiwygDisplay(sanitizedSnippet, mediaUrlsRef.current);
     try {
       document.execCommand('insertHTML', false, displaySnippet);
     } catch {
