@@ -4,7 +4,7 @@
   --eq-h-strip-grid: repeat(7, 30px);
   --eq-h-toggle-size: 36px;
   --eq-h-icon-size: 34px;
-  padding-block-start: 8px;
+  padding-block-start: 0;
   min-inline-size: 0;
 }
 html[data-theme="dark"] {

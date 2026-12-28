@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type ClipboardEvent, type KeyboardEvent, type MouseEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ClipboardEvent, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   Bold,
   Code2,
@@ -178,9 +178,147 @@ export interface AnkiRichTextEditorProps {
 }
 
 const tbBtn =
-  'inline-flex h-8 min-w-8 shrink-0 items-center justify-center gap-1 rounded-lg border border-transparent px-1.5 text-xs font-semibold text-[var(--anki-text)] hover:border-[var(--anki-border)] hover:bg-[var(--anki-surface-inset)] active:scale-[0.97] cursor-pointer disabled:opacity-40 disabled:cursor-default whitespace-nowrap';
+  'inline-flex h-8 min-w-8 shrink-0 items-center justify-center gap-1 rounded-lg border border-transparent px-1.5 text-xs font-semibold text-[var(--anki-text)] hover:border-[var(--anki-border)] hover:bg-[var(--anki-surface-inset)] active:scale-[0.97] cursor-pointer disabled:opacity-40 disabled:cursor-default whitespace-nowrap transition-colors';
 const tbBtnActive =
-  'inline-flex h-8 min-w-8 shrink-0 items-center justify-center gap-1 rounded-lg border border-[var(--anki-amber-border)] bg-[var(--anki-amber-bg)] px-1.5 text-xs font-bold text-[var(--anki-amber)] cursor-pointer disabled:opacity-40 whitespace-nowrap';
+  'inline-flex h-8 min-w-8 shrink-0 items-center justify-center gap-1 rounded-lg border border-[var(--anki-amber)] bg-[var(--anki-amber-bg)] px-1.5 text-xs font-bold text-[var(--anki-amber)] shadow-[inset_0_0_0_1px_var(--anki-amber-border)] cursor-pointer disabled:opacity-40 whitespace-nowrap transition-colors';
+
+interface ActiveFormatState {
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  strikeThrough: boolean;
+  subscript: boolean;
+  superscript: boolean;
+  insertUnorderedList: boolean;
+  insertOrderedList: boolean;
+  foreColor: string | null;
+  hiliteColor: string | null;
+}
+
+const EMPTY_ACTIVE_FORMATS: ActiveFormatState = {
+  bold: false,
+  italic: false,
+  underline: false,
+  strikeThrough: false,
+  subscript: false,
+  superscript: false,
+  insertUnorderedList: false,
+  insertOrderedList: false,
+  foreColor: null,
+  hiliteColor: null,
+};
+
+function isRangeInsideEditor(el: HTMLElement | null, range: Range | null): range is Range {
+  if (!el || !range) return false;
+  const { startContainer, endContainer, commonAncestorContainer } = range;
+  if (!startContainer.isConnected || !endContainer.isConnected) return false;
+  return el.contains(commonAncestorContainer);
+}
+
+function queryCmdStateSafe(cmd: string): boolean {
+  try {
+    return typeof document !== 'undefined' && typeof document.queryCommandState === 'function'
+      ? Boolean(document.queryCommandState(cmd))
+      : false;
+  } catch {
+    return false;
+  }
+}
+
+function queryCmdValueSafe(cmd: string): string {
+  try {
+    return typeof document !== 'undefined' && typeof document.queryCommandValue === 'function'
+      ? String(document.queryCommandValue(cmd) ?? '').trim()
+      : '';
+  } catch {
+    return '';
+  }
+}
+
+function normalizeActiveColor(raw: string | null | undefined, kind: 'fg' | 'bg'): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed || trimmed === 'transparent' || trimmed === 'inherit' || trimmed === 'initial' || trimmed === 'none') {
+    return null;
+  }
+  if (kind === 'bg' && (trimmed === 'rgba(0, 0, 0, 0)' || trimmed === 'rgb(255, 255, 255)' || trimmed === '#ffffff')) {
+    return null;
+  }
+  if (kind === 'fg' && (trimmed === 'rgb(0, 0, 0)' || trimmed === 'rgb(26, 25, 23)' || trimmed === 'rgb(28, 25, 23)' || trimmed === 'rgb(244, 242, 235)')) {
+    return null;
+  }
+  return raw.trim();
+}
+
+function readActiveFormats(el: HTMLElement | null, range: Range | null): ActiveFormatState {
+  if (!el) return EMPTY_ACTIVE_FORMATS;
+  const state: ActiveFormatState = {
+    bold: queryCmdStateSafe('bold'),
+    italic: queryCmdStateSafe('italic'),
+    underline: queryCmdStateSafe('underline'),
+    strikeThrough: queryCmdStateSafe('strikeThrough'),
+    subscript: queryCmdStateSafe('subscript'),
+    superscript: queryCmdStateSafe('superscript'),
+    insertUnorderedList: queryCmdStateSafe('insertUnorderedList'),
+    insertOrderedList: queryCmdStateSafe('insertOrderedList'),
+    foreColor: normalizeActiveColor(queryCmdValueSafe('foreColor'), 'fg'),
+    hiliteColor: normalizeActiveColor(queryCmdValueSafe('hiliteColor') || queryCmdValueSafe('backColor'), 'bg'),
+  };
+
+  // DOM ancestor fallback for WebKit quirks when selection state lags or is restored programmatically.
+  const activeNode = range?.startContainer ?? window.getSelection()?.anchorNode ?? null;
+  let cur: Node | null = activeNode && el.contains(activeNode) ? activeNode : null;
+  const win = el.ownerDocument.defaultView;
+  while (cur && cur !== el) {
+    if (cur.nodeType === 1) {
+      const elem = cur as HTMLElement;
+      const tag = elem.tagName.toUpperCase();
+      if (tag === 'B' || tag === 'STRONG') state.bold = true;
+      else if (tag === 'I' || tag === 'EM') state.italic = true;
+      else if (tag === 'U') state.underline = true;
+      else if (tag === 'S' || tag === 'STRIKE' || tag === 'DEL') state.strikeThrough = true;
+      else if (tag === 'SUB') state.subscript = true;
+      else if (tag === 'SUP') state.superscript = true;
+      else if (tag === 'UL') state.insertUnorderedList = true;
+      else if (tag === 'OL') state.insertOrderedList = true;
+
+      if (tag === 'FONT' && !state.foreColor) {
+        state.foreColor = normalizeActiveColor(elem.getAttribute('color'), 'fg');
+      }
+      if (elem.style.color && !state.foreColor) {
+        state.foreColor = normalizeActiveColor(elem.style.color, 'fg');
+      }
+      if ((elem.style.backgroundColor || elem.style.background) && !state.hiliteColor) {
+        state.hiliteColor = normalizeActiveColor(elem.style.backgroundColor || elem.style.background, 'bg');
+      }
+      if (win && typeof win.getComputedStyle === 'function') {
+        const cs = win.getComputedStyle(elem);
+        const weight = Number.parseInt(cs.fontWeight, 10);
+        if (cs.fontWeight === 'bold' || (Number.isFinite(weight) && weight >= 600)) state.bold = true;
+        if (cs.fontStyle === 'italic' || cs.fontStyle === 'oblique') state.italic = true;
+        if (cs.textDecorationLine.includes('underline')) state.underline = true;
+        if (cs.textDecorationLine.includes('line-through')) state.strikeThrough = true;
+      }
+    }
+    cur = cur.parentNode;
+  }
+  return state;
+}
+
+function areActiveFormatsEqual(a: ActiveFormatState, b: ActiveFormatState): boolean {
+  return (
+    a.bold === b.bold &&
+    a.italic === b.italic &&
+    a.underline === b.underline &&
+    a.strikeThrough === b.strikeThrough &&
+    a.subscript === b.subscript &&
+    a.superscript === b.superscript &&
+    a.insertUnorderedList === b.insertUnorderedList &&
+    a.insertOrderedList === b.insertOrderedList &&
+    a.foreColor === b.foreColor &&
+    a.hiliteColor === b.hiliteColor
+  );
+}
 
 export function AnkiRichTextEditor({
   id,
@@ -209,12 +347,15 @@ export function AnkiRichTextEditor({
   const [localError, setLocalError] = useState('');
   const [busyMedia, setBusyMedia] = useState(false);
   const [mediaUrlVersion, setMediaUrlVersion] = useState(0);
+  const [activeFormats, setActiveFormats] = useState<ActiveFormatState>(EMPTY_ACTIVE_FORMATS);
 
   const editorRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imgInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
   const savedRangeRef = useRef<Range | null>(null);
+  const toolbarPointerDownRef = useRef(false);
+  const lastBlurAtRef = useRef<number>(0);
   const mediaUrlsRef = useRef<Map<string, string>>(new Map());
   const localMediaBlobsRef = useRef<Map<string, Blob>>(new Map());
   const lastSyncedValueRef = useRef<string>(value);
@@ -274,46 +415,117 @@ export function AnkiRichTextEditor({
   }, [value]);
 
   // Keep contentEditable innerHTML synced when value changes externally or media URLs finish loading.
+  // Never rewrite innerHTML when value already matches lastSyncedValueRef (e.g. during a brief blur
+  // on toolbar button tap), because replacing innerHTML detaches savedRangeRef DOM nodes.
   useEffect(() => {
     if (sourceMode) return;
     const el = editorRef.current;
     if (!el) return;
-    const isFocused = document.activeElement === el;
-    const nextDisplay = htmlToWysiwygDisplay(value, mediaUrlsRef.current);
-    if (value !== lastSyncedValueRef.current || (!isFocused && el.innerHTML !== nextDisplay) || mediaUrlVersion >= 0) {
-      if (!isFocused || value !== lastSyncedValueRef.current) {
-        el.innerHTML = nextDisplay;
-        lastSyncedValueRef.current = value;
-      } else if (mediaUrlsRef.current.size > 0) {
-        // Hydrate preview src on inline <img> elements without disturbing caret!
-        for (const img of Array.from(el.querySelectorAll('img[data-anki-src]'))) {
-          const origName = img.getAttribute('data-anki-src') ?? '';
-          const preview = mediaUrlsRef.current.get(origName);
-          if (preview && img.getAttribute('src') !== preview) {
-            img.setAttribute('src', preview);
-          }
+    if (value !== lastSyncedValueRef.current || !el.hasChildNodes() && value) {
+      el.innerHTML = htmlToWysiwygDisplay(value, mediaUrlsRef.current);
+      lastSyncedValueRef.current = value;
+      savedRangeRef.current = null;
+    } else if (mediaUrlsRef.current.size > 0) {
+      // Hydrate preview src on inline <img> elements without disturbing caret or saved selection.
+      for (const img of Array.from(el.querySelectorAll('img[data-anki-src]'))) {
+        const origName = img.getAttribute('data-anki-src') ?? '';
+        const preview = mediaUrlsRef.current.get(origName);
+        if (preview && img.getAttribute('src') !== preview) {
+          img.setAttribute('src', preview);
         }
       }
     }
   }, [value, sourceMode, mediaUrlVersion]);
 
-  const saveSelection = () => {
-    const sel = window.getSelection();
-    if (sel && sel.rangeCount > 0 && editorRef.current?.contains(sel.anchorNode)) {
-      savedRangeRef.current = sel.getRangeAt(0).cloneRange();
+  const refreshActiveFormats = useCallback((rangeOverride?: Range | null) => {
+    if (sourceMode) {
+      setActiveFormats(prev => (areActiveFormatsEqual(prev, EMPTY_ACTIVE_FORMATS) ? prev : EMPTY_ACTIVE_FORMATS));
+      return;
     }
-  };
-
-  const restoreSelection = () => {
     const el = editorRef.current;
-    if (!el) return;
-    el.focus();
+    const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+    const liveRange = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+    const effectiveRange = rangeOverride !== undefined
+      ? rangeOverride
+      : (isRangeInsideEditor(el, liveRange) ? liveRange : (isRangeInsideEditor(el, savedRangeRef.current) ? savedRangeRef.current : null));
+    const next = readActiveFormats(el, effectiveRange);
+    setActiveFormats(prev => (areActiveFormatsEqual(prev, next) ? prev : next));
+  }, [sourceMode]);
+
+  const saveSelection = useCallback((allowOverwriteWithCollapsed = true) => {
+    const el = editorRef.current;
+    if (!el || typeof window === 'undefined') return;
     const sel = window.getSelection();
-    if (sel && savedRangeRef.current && el.contains(savedRangeRef.current.startContainer)) {
-      sel.removeAllRanges();
-      sel.addRange(savedRangeRef.current);
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (!isRangeInsideEditor(el, range)) return;
+    const hadNonCollapsed = isRangeInsideEditor(el, savedRangeRef.current) && !savedRangeRef.current.collapsed;
+    // On iPadOS, tapping a toolbar button can collapse selection or trigger blur (and WebKit/Chromium
+    // may briefly re-focus on synthetic addRange) before click fires. Never clobber a valid
+    // non-collapsed saved selection with a collapsed caret during blur, toolbar tap, or the
+    // immediate post-blur window without an explicit interaction inside the editor.
+    const withinPostBlurGrace = lastBlurAtRef.current > 0 && performance.now() - lastBlurAtRef.current < 500;
+    if (
+      range.collapsed &&
+      hadNonCollapsed &&
+      (!allowOverwriteWithCollapsed || toolbarPointerDownRef.current || document.activeElement !== el || withinPostBlurGrace)
+    ) {
+      return;
     }
-  };
+    savedRangeRef.current = range.cloneRange();
+    refreshActiveFormats(range);
+  }, [refreshActiveFormats]);
+
+  useEffect(() => {
+    if (sourceMode || disabled || typeof document === 'undefined') return;
+    const onSelectionChange = () => {
+      const el = editorRef.current;
+      if (!el) return;
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) return;
+      const range = sel.getRangeAt(0);
+      if (!isRangeInsideEditor(el, range)) return;
+      saveSelection(document.activeElement === el && !toolbarPointerDownRef.current);
+    };
+    const clearToolbarPointerFlag = () => {
+      if (toolbarPointerDownRef.current) {
+        window.setTimeout(() => { toolbarPointerDownRef.current = false; }, 0);
+      }
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    document.addEventListener('pointerup', clearToolbarPointerFlag, true);
+    document.addEventListener('pointercancel', clearToolbarPointerFlag, true);
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange);
+      document.removeEventListener('pointerup', clearToolbarPointerFlag, true);
+      document.removeEventListener('pointercancel', clearToolbarPointerFlag, true);
+    };
+  }, [sourceMode, disabled, saveSelection]);
+
+  const restoreSelection = useCallback((): Range | null => {
+    const el = editorRef.current;
+    if (!el || typeof window === 'undefined') return null;
+    const saved = isRangeInsideEditor(el, savedRangeRef.current) ? savedRangeRef.current : null;
+    el.focus({ preventScroll: true });
+    const sel = window.getSelection();
+    if (!sel) return null;
+    const live = sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+    const liveInside = isRangeInsideEditor(el, live);
+    if (saved && (!liveInside || (live.collapsed && !saved.collapsed))) {
+      const restored = saved.cloneRange();
+      sel.removeAllRanges();
+      sel.addRange(restored);
+      return restored;
+    }
+    if (liveInside) return live;
+    if (saved) {
+      const restored = saved.cloneRange();
+      sel.removeAllRanges();
+      sel.addRange(restored);
+      return restored;
+    }
+    return null;
+  }, []);
 
   const emitFromWysiwyg = useCallback(() => {
     const el = editorRef.current;
@@ -331,8 +543,9 @@ export function AnkiRichTextEditor({
     } catch {
       // ignore unsupported command
     }
-    saveSelection();
+    saveSelection(true);
     emitFromWysiwyg();
+    refreshActiveFormats();
   };
 
   const insertHtmlAtCursor = (canonicalSnippet: string) => {
@@ -364,6 +577,35 @@ export function AnkiRichTextEditor({
     emitFromWysiwyg();
   };
 
+  const replaceRangeWithToken = (range: Range | null, token: string, emptyCaretOffset?: number) => {
+    const el = editorRef.current;
+    if (!el) return false;
+    if (!isRangeInsideEditor(el, range)) {
+      // Safe fallback: append at end of editor (never jump to start of line 1/2!)
+      const endRange = el.ownerDocument.createRange();
+      endRange.selectNodeContents(el);
+      endRange.collapse(false);
+      range = endRange;
+    }
+    range.deleteContents();
+    const textNode = el.ownerDocument.createTextNode(token);
+    range.insertNode(textNode);
+    const nextRange = el.ownerDocument.createRange();
+    if (emptyCaretOffset !== undefined) {
+      nextRange.setStart(textNode, Math.min(emptyCaretOffset, token.length));
+      nextRange.collapse(true);
+    } else {
+      nextRange.setStartAfter(textNode);
+      nextRange.collapse(true);
+    }
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(nextRange);
+    savedRangeRef.current = nextRange.cloneRange();
+    refreshActiveFormats(nextRange);
+    return true;
+  };
+
   const handleCloze = (mode: 'new' | 'same', hint?: string) => {
     if (disabled) return;
     setLocalError('');
@@ -376,26 +618,20 @@ export function AnkiRichTextEditor({
       onChange(wrapped.text);
       requestAnimationFrame(() => {
         if (ta) {
-          ta.focus();
+          ta.focus({ preventScroll: true });
           ta.setSelectionRange(wrapped.caretStart, wrapped.caretEnd);
         }
       });
       return;
     }
-    restoreSelection();
-    const sel = window.getSelection();
-    const selectedText = sel && !sel.isCollapsed ? sel.toString() : '';
+    const range = restoreSelection();
+    const selectedText = range && !range.collapsed ? range.toString() : '';
     const ord = mode === 'new' ? getNextClozeOrdinal(value) : getMaxClozeOrdinal(value);
     const cleanHint = hint?.replace(/[{}]/g, '').trim();
     const hintSuffix = cleanHint ? `::${cleanHint}` : '';
     const token = `{{c${ord}::${selectedText}${hintSuffix}}}`;
-    try {
-      document.execCommand('insertText', false, token);
-    } catch {
-      insertHtmlAtCursor(token);
-      return;
-    }
-    saveSelection();
+    const emptyCaretOffset = selectedText ? undefined : `{{c${ord}::`.length;
+    replaceRangeWithToken(range, token, emptyCaretOffset);
     emitFromWysiwyg();
   };
 
@@ -420,14 +656,12 @@ export function AnkiRichTextEditor({
       handleCloze('same', cleanHint);
       return;
     }
-    restoreSelection();
-    const sel = window.getSelection();
-    const selected = sel?.toString() ?? '';
+    const range = restoreSelection();
+    const selected = range && !range.collapsed ? range.toString() : '';
     const clozeMatch = /^\{\{c([1-9]\d{0,3})::([^{}:]+)(?:::([^{}]*))?\}\}$/.exec(selected.trim());
     if (clozeMatch) {
       const updated = `{{c${clozeMatch[1]}::${clozeMatch[2]}::${cleanHint}}}`;
-      document.execCommand('insertText', false, updated);
-      saveSelection();
+      replaceRangeWithToken(range, updated);
       emitFromWysiwyg();
     } else {
       handleCloze('same', cleanHint);
@@ -566,7 +800,17 @@ export function AnkiRichTextEditor({
   };
 
   const preventBlur = (e: MouseEvent<HTMLButtonElement>) => {
+    saveSelection(false);
     e.preventDefault();
+  };
+
+  const handleToolbarPointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    saveSelection(false);
+    toolbarPointerDownRef.current = true;
+    // Prevent stealing focus on mouse without breaking horizontal touch scroll inside toolbar.
+    if (e.pointerType === 'mouse') {
+      e.preventDefault();
+    }
   };
 
   return (
@@ -615,22 +859,22 @@ export function AnkiRichTextEditor({
         dir="ltr"
         className="flex items-center gap-0.5 overflow-x-auto border-b border-[var(--anki-border)] bg-[var(--anki-surface-subtle)] px-1.5 py-1 scrollbar-thin"
       >
-        <button type="button" className={tbBtn} disabled={disabled || sourceMode} title="عريض (Bold)" aria-label="عريض" onMouseDown={preventBlur} onClick={() => execCommand('bold')}>
+        <button type="button" className={activeFormats.bold ? tbBtnActive : tbBtn} aria-pressed={activeFormats.bold} disabled={disabled || sourceMode} title="عريض (Bold)" aria-label="عريض" onPointerDown={handleToolbarPointerDown} onMouseDown={preventBlur} onClick={() => execCommand('bold')}>
           <Bold className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
-        <button type="button" className={tbBtn} disabled={disabled || sourceMode} title="مائل (Italic)" aria-label="مائل" onMouseDown={preventBlur} onClick={() => execCommand('italic')}>
+        <button type="button" className={activeFormats.italic ? tbBtnActive : tbBtn} aria-pressed={activeFormats.italic} disabled={disabled || sourceMode} title="مائل (Italic)" aria-label="مائل" onPointerDown={handleToolbarPointerDown} onMouseDown={preventBlur} onClick={() => execCommand('italic')}>
           <Italic className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
-        <button type="button" className={tbBtn} disabled={disabled || sourceMode} title="تسطير (Underline)" aria-label="تسطير" onMouseDown={preventBlur} onClick={() => execCommand('underline')}>
+        <button type="button" className={activeFormats.underline ? tbBtnActive : tbBtn} aria-pressed={activeFormats.underline} disabled={disabled || sourceMode} title="تسطير (Underline)" aria-label="تسطير" onPointerDown={handleToolbarPointerDown} onMouseDown={preventBlur} onClick={() => execCommand('underline')}>
           <Underline className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
-        <button type="button" className={tbBtn} disabled={disabled || sourceMode} title="يتوسطه خط" aria-label="يتوسطه خط" onMouseDown={preventBlur} onClick={() => execCommand('strikeThrough')}>
+        <button type="button" className={activeFormats.strikeThrough ? tbBtnActive : tbBtn} aria-pressed={activeFormats.strikeThrough} disabled={disabled || sourceMode} title="يتوسطه خط" aria-label="يتوسطه خط" onPointerDown={handleToolbarPointerDown} onMouseDown={preventBlur} onClick={() => execCommand('strikeThrough')}>
           <Strikethrough className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
-        <button type="button" className={tbBtn} disabled={disabled || sourceMode} title="منخفض (x₂)" aria-label="منخفض" onMouseDown={preventBlur} onClick={() => execCommand('subscript')}>
+        <button type="button" className={activeFormats.subscript ? tbBtnActive : tbBtn} aria-pressed={activeFormats.subscript} disabled={disabled || sourceMode} title="منخفض (x₂)" aria-label="منخفض" onPointerDown={handleToolbarPointerDown} onMouseDown={preventBlur} onClick={() => execCommand('subscript')}>
           <Subscript className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
-        <button type="button" className={tbBtn} disabled={disabled || sourceMode} title="مرتفع (x²)" aria-label="مرتفع" onMouseDown={preventBlur} onClick={() => execCommand('superscript')}>
+        <button type="button" className={activeFormats.superscript ? tbBtnActive : tbBtn} aria-pressed={activeFormats.superscript} disabled={disabled || sourceMode} title="مرتفع (x²)" aria-label="مرتفع" onPointerDown={handleToolbarPointerDown} onMouseDown={preventBlur} onClick={() => execCommand('superscript')}>
           <Superscript className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
 
@@ -638,52 +882,77 @@ export function AnkiRichTextEditor({
 
         <button
           type="button"
-          className={activePopover === 'fg' ? tbBtnActive : tbBtn}
+          className={activePopover === 'fg' || Boolean(activeFormats.foreColor) ? tbBtnActive : tbBtn}
+          aria-pressed={activePopover === 'fg' || Boolean(activeFormats.foreColor)}
           disabled={disabled || sourceMode}
           title="لون النص"
           aria-label="لون النص"
+          onPointerDown={handleToolbarPointerDown}
           onMouseDown={preventBlur}
-          onClick={() => { saveSelection(); setActivePopover(p => (p === 'fg' ? 'none' : 'fg')); }}
+          onClick={() => { saveSelection(false); setActivePopover(p => (p === 'fg' ? 'none' : 'fg')); }}
         >
-          <Palette className="h-3.5 w-3.5" aria-hidden="true" />
+          <span className="relative inline-flex flex-col items-center leading-none">
+            <Palette className="h-3.5 w-3.5" aria-hidden="true" />
+            {activeFormats.foreColor && (
+              <span
+                aria-hidden="true"
+                className="mt-0.5 h-0.5 w-3.5 rounded-full"
+                style={{ backgroundColor: activeFormats.foreColor }}
+              />
+            )}
+          </span>
         </button>
         <button
           type="button"
-          className={activePopover === 'bg' ? tbBtnActive : tbBtn}
+          className={activePopover === 'bg' || Boolean(activeFormats.hiliteColor) ? tbBtnActive : tbBtn}
+          aria-pressed={activePopover === 'bg' || Boolean(activeFormats.hiliteColor)}
           disabled={disabled || sourceMode}
           title="تظليل الخلفية"
           aria-label="تظليل الخلفية"
+          onPointerDown={handleToolbarPointerDown}
           onMouseDown={preventBlur}
-          onClick={() => { saveSelection(); setActivePopover(p => (p === 'bg' ? 'none' : 'bg')); }}
+          onClick={() => { saveSelection(false); setActivePopover(p => (p === 'bg' ? 'none' : 'bg')); }}
         >
-          <Highlighter className="h-3.5 w-3.5" aria-hidden="true" />
+          <span className="relative inline-flex flex-col items-center leading-none">
+            <Highlighter className="h-3.5 w-3.5" aria-hidden="true" />
+            {activeFormats.hiliteColor && (
+              <span
+                aria-hidden="true"
+                className="mt-0.5 h-0.5 w-3.5 rounded-full border border-black/15"
+                style={{ backgroundColor: activeFormats.hiliteColor }}
+              />
+            )}
+          </span>
         </button>
 
         <span className="mx-0.5 h-4 w-px shrink-0 bg-[var(--anki-border)]" aria-hidden="true" />
 
-        <button type="button" className={tbBtn} disabled={disabled || sourceMode} title="قائمة نقطية" aria-label="قائمة نقطية" onMouseDown={preventBlur} onClick={() => execCommand('insertUnorderedList')}>
+        <button type="button" className={activeFormats.insertUnorderedList ? tbBtnActive : tbBtn} aria-pressed={activeFormats.insertUnorderedList} disabled={disabled || sourceMode} title="قائمة نقطية" aria-label="قائمة نقطية" onPointerDown={handleToolbarPointerDown} onMouseDown={preventBlur} onClick={() => execCommand('insertUnorderedList')}>
           <List className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
-        <button type="button" className={tbBtn} disabled={disabled || sourceMode} title="قائمة مرقمة" aria-label="قائمة مرقمة" onMouseDown={preventBlur} onClick={() => execCommand('insertOrderedList')}>
+        <button type="button" className={activeFormats.insertOrderedList ? tbBtnActive : tbBtn} aria-pressed={activeFormats.insertOrderedList} disabled={disabled || sourceMode} title="قائمة مرقمة" aria-label="قائمة مرقمة" onPointerDown={handleToolbarPointerDown} onMouseDown={preventBlur} onClick={() => execCommand('insertOrderedList')}>
           <ListOrdered className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
         <button
           type="button"
           className={activePopover === 'link' ? tbBtnActive : tbBtn}
+          aria-pressed={activePopover === 'link'}
           disabled={disabled}
           title="إدراج رابط"
           aria-label="إدراج رابط"
+          onPointerDown={handleToolbarPointerDown}
           onMouseDown={preventBlur}
           onClick={() => {
-            saveSelection();
-            const selText = typeof window !== 'undefined' ? (window.getSelection()?.toString() ?? '') : '';
+            saveSelection(false);
+            const range = isRangeInsideEditor(editorRef.current, savedRangeRef.current) ? savedRangeRef.current : null;
+            const selText = range && !range.collapsed ? range.toString() : (typeof window !== 'undefined' ? (window.getSelection()?.toString() ?? '') : '');
             setLinkText(selText);
             setActivePopover(p => (p === 'link' ? 'none' : 'link'));
           }}
         >
           <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
-        <button type="button" className={tbBtn} disabled={disabled || sourceMode} title="إزالة التنسيق" aria-label="إزالة التنسيق" onMouseDown={preventBlur} onClick={() => execCommand('removeFormat')}>
+        <button type="button" className={tbBtn} disabled={disabled || sourceMode} title="إزالة التنسيق" aria-label="إزالة التنسيق" onPointerDown={handleToolbarPointerDown} onMouseDown={preventBlur} onClick={() => execCommand('removeFormat')}>
           <RemoveFormatting className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
 
@@ -697,6 +966,7 @@ export function AnkiRichTextEditor({
               title="Cloze جديد (رقم تالٍ)"
               aria-label="Cloze جديد"
               data-testid={testId ? `${testId}-cloze-new` : undefined}
+              onPointerDown={handleToolbarPointerDown}
               onMouseDown={preventBlur}
               onClick={() => handleCloze('new')}
             >
@@ -709,6 +979,7 @@ export function AnkiRichTextEditor({
               title="Cloze بنفس الرقم"
               aria-label="Cloze بنفس الرقم"
               data-testid={testId ? `${testId}-cloze-same` : undefined}
+              onPointerDown={handleToolbarPointerDown}
               onMouseDown={preventBlur}
               onClick={() => handleCloze('same')}
             >
@@ -717,12 +988,14 @@ export function AnkiRichTextEditor({
             <button
               type="button"
               className={activePopover === 'hint' ? tbBtnActive : tbBtn}
+              aria-pressed={activePopover === 'hint'}
               disabled={disabled}
               title="إضافة تلميح Cloze"
               aria-label="تلميح Cloze"
               data-testid={testId ? `${testId}-cloze-hint` : undefined}
+              onPointerDown={handleToolbarPointerDown}
               onMouseDown={preventBlur}
-              onClick={() => { saveSelection(); setActivePopover(p => (p === 'hint' ? 'none' : 'hint')); }}
+              onClick={() => { saveSelection(false); setActivePopover(p => (p === 'hint' ? 'none' : 'hint')); }}
             >
               <span className="font-mono text-[10px] font-bold">::hint</span>
             </button>
@@ -739,8 +1012,9 @@ export function AnkiRichTextEditor({
               title="إدراج صورة داخل النص"
               aria-label="إدراج صورة"
               data-testid={testId ? `${testId}-insert-img` : undefined}
+              onPointerDown={handleToolbarPointerDown}
               onMouseDown={preventBlur}
-              onClick={() => { saveSelection(); imgInputRef.current?.click(); }}
+              onClick={() => { saveSelection(false); imgInputRef.current?.click(); }}
             >
               <ImagePlus className="h-3.5 w-3.5 text-[var(--anki-amber)]" aria-hidden="true" />
             </button>
@@ -751,8 +1025,9 @@ export function AnkiRichTextEditor({
               title="إدراج ملف صوتي (.mp3/.m4a/.ogg/.wav)"
               aria-label="إدراج صوت"
               data-testid={testId ? `${testId}-insert-audio` : undefined}
+              onPointerDown={handleToolbarPointerDown}
               onMouseDown={preventBlur}
-              onClick={() => { saveSelection(); audioInputRef.current?.click(); }}
+              onClick={() => { saveSelection(false); audioInputRef.current?.click(); }}
             >
               <Volume2 className="h-3.5 w-3.5 text-[var(--anki-amber)]" aria-hidden="true" />
             </button>
@@ -900,12 +1175,18 @@ export function AnkiRichTextEditor({
           dir="auto"
           data-placeholder={placeholder}
           data-testid={testId ? `${testId}-wysiwyg` : undefined}
-          onInput={emitFromWysiwyg}
-          onBlur={saveSelection}
-          onMouseUp={saveSelection}
-          onKeyUp={saveSelection}
+          onInput={() => { lastBlurAtRef.current = 0; emitFromWysiwyg(); saveSelection(true); }}
+          onFocus={() => refreshActiveFormats()}
+          onBlur={() => { lastBlurAtRef.current = performance.now(); saveSelection(false); }}
+          onPointerDown={() => { lastBlurAtRef.current = 0; }}
+          onTouchStart={() => { lastBlurAtRef.current = 0; }}
+          onMouseDown={() => { lastBlurAtRef.current = 0; }}
+          onMouseUp={() => saveSelection(true)}
+          onTouchEnd={() => saveSelection(true)}
+          onPointerUp={() => saveSelection(true)}
+          onKeyUp={() => saveSelection(true)}
           onClick={handleEditorClick}
-          onKeyDown={handleEditorKeyDown}
+          onKeyDown={e => { lastBlurAtRef.current = 0; handleEditorKeyDown(e); }}
           onPaste={handleWysiwygPaste}
           style={{ minHeight }}
           className="w-full px-3 py-2.5 text-sm leading-relaxed text-[var(--anki-text)] outline-none break-words [&_img]:max-h-48 [&_img]:max-w-full [&_img]:rounded-lg [&_ul]:list-disc [&_ul]:ps-5 [&_ol]:list-decimal [&_ol]:ps-5 [&_a]:underline [&_a]:text-[var(--anki-easy)] empty:before:content-[attr(data-placeholder)] empty:before:text-[var(--anki-text-muted)]"

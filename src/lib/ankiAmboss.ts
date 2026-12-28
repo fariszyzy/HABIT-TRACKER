@@ -499,7 +499,7 @@ function isElementHiddenForAmboss(el: Element, doc: Document): boolean {
     hasClass(el, 'ht-covered') ||
     hasClass(el, 'ht-amboss-saved') ||
     hasAttr(el, 'data-ht-amboss-saved') ||
-    hasClass(el, 'amboss-marker') ||
+    (hasClass(el, 'amboss-marker') && hasAttr(el, 'data-phrase-id')) ||
     hasClass(el, 'ht-amboss-marker') ||
     hasAttr(el, 'data-ht-amboss-term') ||
     hasAttr(el, 'data-phrase-id')
@@ -637,6 +637,7 @@ function findNonOverlappingMatches(
 
 export interface AmbossHighlightOptions {
   highlightColor?: string;
+  attachListeners?: boolean;
   onSelect: (phrase: AmbossRecognizedPhrase, el: HTMLElement, mode: 'hover' | 'click' | 'keyboard') => void;
   onHoverLeave?: (phrase: AmbossRecognizedPhrase, el: HTMLElement) => void;
 }
@@ -651,7 +652,7 @@ export function updateAmbossMarkerStyle(doc: Document | null | undefined, highli
 export const AMBOSS_TAP_MOVE_THRESHOLD_PX = 18;
 export const AMBOSS_DISMISS_GRACE_MS = 450;
 const AMBOSS_TAP_DEDUP_MS = 450;
-const AMBOSS_TOUCH_HOVER_SUPPRESS_MS = 1000;
+export const AMBOSS_TOUCH_HOVER_SUPPRESS_MS = 1000;
 
 export function getAmbossMonotonicNow(): number {
   return typeof performance !== 'undefined' && typeof performance.now === 'function'
@@ -700,7 +701,7 @@ function buildMarkerCss(highlightColor: string): string {
     '.ht-amboss-marker{',
     'background:inherit;',
     'color:inherit;',
-    `border-bottom:2px solid ${color};`,
+    `border-bottom:2px solid ${color}!important;`,
     'padding-block:1px;',
     'padding-inline:1px;',
     'box-decoration-break:clone;',
@@ -771,6 +772,7 @@ export function applyAmbossHighlights(
 
   ensureMarkerStyle(doc, options.highlightColor ?? '#0fcad4');
 
+  const attachListeners = options.attachListeners !== false;
   const { nodes } = extractVisibleCardText(doc);
   const detachFns: Array<() => void> = [];
 
@@ -794,7 +796,7 @@ export function applyAmbossHighlights(
   const onDocTouchStart = () => {
     markTouchInteraction('touch');
   };
-  if (typeof doc.addEventListener === 'function' && typeof doc.removeEventListener === 'function') {
+  if (attachListeners && typeof doc.addEventListener === 'function' && typeof doc.removeEventListener === 'function') {
     doc.addEventListener('pointerdown', onDocPointerDown, true);
     doc.addEventListener('touchstart', onDocTouchStart, { capture: true, passive: true });
     detachFns.push(() => {
@@ -821,9 +823,20 @@ export function applyAmbossHighlights(
       span.className = 'ht-amboss-marker';
       span.setAttribute('data-ht-amboss-term', match.phrase.term);
       span.setAttribute('data-ht-amboss-guid', match.phrase.phraseGroupId);
-      span.setAttribute('role', 'button');
-      span.setAttribute('tabindex', '0');
+      if (attachListeners) {
+        span.setAttribute('role', 'button');
+        span.setAttribute('tabindex', '0');
+      } else {
+        // Parent-DOM overlay buttons handle click/tap/hover/focus/Tab order on iPadOS & Desktop.
+        span.setAttribute('tabindex', '-1');
+      }
       span.textContent = raw.slice(match.start, match.end);
+
+      if (!attachListeners) {
+        fragment.appendChild(span);
+        cursor = match.end;
+        continue;
+      }
 
       const phrase = match.phrase;
       let lastPointerType = '';

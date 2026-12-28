@@ -10,6 +10,7 @@ import type {
 } from '../types/anki';
 import {
   AMBOSS_DISMISS_GRACE_MS,
+  AMBOSS_TOUCH_HOVER_SUPPRESS_MS,
   type AmbossClearReason,
   applyAmbossHighlights,
   clearAmbossHighlights,
@@ -23,6 +24,7 @@ import {
   updateAmbossMarkerStyle,
 } from '../lib/ankiAmboss';
 import {
+  AMBOSS_AUTH_EXPIRED_MESSAGE,
   fetchAmbossDefinition,
   getCachedAmbossDefinition,
   prefetchAmbossDefinitions,
@@ -36,6 +38,7 @@ import {
   createAnkiFrame,
   escapeAnkiMarkup,
   neutralizeNearBlackWrappers,
+  normalizeLowContrastText,
   parseCssRgba,
   sanitizeAnkiSurfaceBg,
 } from '../lib/ankiFrame';
@@ -67,6 +70,7 @@ export interface AmbossSelectionPayload {
   phrase: AmbossRecognizedPhrase;
   anchorRect: AmbossAnchorRect;
   markerEl?: HTMLElement;
+  triggerEl?: HTMLElement;
   mode: 'hover' | 'click' | 'keyboard';
   restoreFocus: () => void;
 }
@@ -570,6 +574,57 @@ interface ClozeHitbox {
   hidden: boolean;
 }
 
+interface AmbossHitbox {
+  key: string;
+  phrase: AmbossRecognizedPhrase;
+  markerEl: HTMLElement;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+function areAmbossHitboxesEqual(a: readonly AmbossHitbox[], b: readonly AmbossHitbox[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.key !== y.key ||
+      x.markerEl !== y.markerEl ||
+      x.phrase.phraseGroupId !== y.phrase.phraseGroupId ||
+      Math.abs(x.left - y.left) >= 0.5 ||
+      Math.abs(x.top - y.top) >= 0.5 ||
+      Math.abs(x.width - y.width) >= 0.5 ||
+      Math.abs(x.height - y.height) >= 0.5
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function shouldAllowAmbossDesktopHover(
+  hoverCapable: boolean,
+  lastTouchAt: number,
+  now = getAmbossMonotonicNow(),
+  suppressMs = AMBOSS_TOUCH_HOVER_SUPPRESS_MS,
+): boolean {
+  if (!hoverCapable) return false;
+  return !Number.isFinite(lastTouchAt) || now - lastTouchAt >= suppressMs;
+}
+
+function canAmbossDesktopHover(lastTouchAt: number): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  let hoverCapable = false;
+  try {
+    hoverCapable = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+  } catch {
+    hoverCapable = false;
+  }
+  return shouldAllowAmbossDesktopHover(hoverCapable, lastTouchAt);
+}
+
 export function resolveSafeAmbossLightboxImage(image: LightboxImage): LightboxImage | null {
   const safeSrc = isSafeAmbossMediaUrl(image.src);
   if (!safeSrc) return null;
@@ -602,7 +657,7 @@ function resolveOpaqueParentBg(host: HTMLElement | null, fallback: string, dark:
 function CardFrame({
   markup, css, dark, media, covered, revealedIndices, hideMasks, requireImage, onReady, onMeasured, onToggleCloze,
   frameId = 'main', isQuestionSide = false, isActive = true, surfaceBg, amboss, onAmbossSelect, onAmbossHoverLeave, onAmbossDismiss,
-  onAmbossOutsideClick, onAmbossEscape, onAmbossCycle, registerFrame,
+  onAmbossOutsideClick, onAmbossEscape, onAmbossCycle, registerFrame, lastTouchAtRef,
 }: {
   markup: string; css: string; dark: boolean; media: ReadMedia;
   covered: number; revealedIndices?: ReadonlySet<number>; hideMasks: boolean; requireImage: boolean;
@@ -621,6 +676,7 @@ function CardFrame({
   onAmbossEscape?: () => boolean;
   onAmbossCycle?: (direction: 'next' | 'prev') => boolean;
   registerFrame?: (frameId: string, iframe: HTMLIFrameElement | null, phraseLookup?: Map<string, AmbossRecognizedPhrase>) => void;
+  lastTouchAtRef?: React.MutableRefObject<number>;
 }) {
   const iframe = useRef<HTMLIFrameElement>(null);
   const resolvedFallbackBg = sanitizeAnkiSurfaceBg(surfaceBg ?? (dark ? '#252623' : '#FAF8F3'), dark);
@@ -661,6 +717,10 @@ function CardFrame({
   const [missing, setMissing] = useState(0);
   const [failed, setFailed] = useState(false);
   const [hitboxes, setHitboxes] = useState<ClozeHitbox[]>([]);
+  const [ambossHitboxes, setAmbossHitboxes] = useState<AmbossHitbox[]>([]);
+  const ambossMeasureRafRef = useRef<number | undefined>(undefined);
+  const lastTouchAtRefFallback = useRef(-Infinity);
+  const effectiveLastTouchAtRef = lastTouchAtRef ?? lastTouchAtRefFallback;
 
   const isFrameVisible = useCallback(() => {
     if (!isActiveRef.current) return false;
@@ -709,6 +769,79 @@ function CardFrame({
     setHitboxes(next);
   }, []);
 
+  const measureAmbossHitboxes = useCallback(() => {
+    const cfg = ambossRef.current;
+    if (!cfg || !cfg.settings.enabled || cfg.previewMode || !isFrameVisible()) {
+      setAmbossHitboxes(prev => (prev.length ? [] : prev));
+      return;
+    }
+    const frameEl = iframe.current;
+    const doc = frameEl?.contentDocument;
+    if (!frameEl || !doc?.body) {
+      setAmbossHitboxes(prev => (prev.length ? [] : prev));
+      return;
+    }
+    const frameRect = frameEl.getBoundingClientRect();
+    const frameWidth = frameEl.clientWidth || frameRect.width;
+    const frameHeight = frameEl.clientHeight || frameRect.height;
+    if (frameWidth <= 0 || frameHeight <= 0) {
+      setAmbossHitboxes(prev => (prev.length ? [] : prev));
+      return;
+    }
+    const phraseMap = ambossPhrasesByIdRef.current;
+    const next: AmbossHitbox[] = [];
+    let markerIdx = 0;
+    for (const marker of doc.querySelectorAll<HTMLElement>('.ht-amboss-marker')) {
+      if (!marker.isConnected || marker.closest('.ht-covered, [aria-hidden="true"]')) continue;
+      const collapsedDetails = marker.closest('details:not([open])');
+      if (collapsedDetails && !marker.closest('summary')) continue;
+      const pgId = marker.getAttribute('data-ht-amboss-guid') ?? '';
+      const term = marker.getAttribute('data-ht-amboss-term') ?? marker.textContent ?? '';
+      const phrase = phraseMap.get(pgId) ?? {
+        term,
+        phraseGroupId: pgId,
+        articleId: '',
+        articleTitle: term,
+        anchorId: null,
+        sectionTitle: null,
+        hasPhraseGroup: Boolean(pgId),
+      };
+      const rects = marker.getClientRects();
+      let rectIdx = 0;
+      for (const rect of rects) {
+        if (rect.width < 2 || rect.height < 2) continue;
+        // Clip to the visible iframe viewport (tall cards capped at 1800px scroll internally).
+        const left = Math.max(0, rect.left);
+        const top = Math.max(0, rect.top);
+        const right = Math.min(frameWidth, rect.right);
+        const bottom = Math.min(frameHeight, rect.bottom);
+        const width = right - left;
+        const height = bottom - top;
+        if (width < 2 || height < 2) continue;
+        next.push({
+          key: `${frameId}-${markerIdx}-${pgId}-${rectIdx}`,
+          phrase,
+          markerEl: marker,
+          left,
+          top,
+          width,
+          height,
+        });
+        rectIdx += 1;
+      }
+      markerIdx += 1;
+    }
+    setAmbossHitboxes(prev => (areAmbossHitboxesEqual(prev, next) ? prev : next));
+  }, [frameId, isFrameVisible]);
+
+  const scheduleAmbossHitboxMeasure = useCallback(() => {
+    if (ambossMeasureRafRef.current !== undefined) return;
+    ambossMeasureRafRef.current = requestAnimationFrame(() => {
+      ambossMeasureRafRef.current = undefined;
+      measureAmbossHitboxes();
+    });
+  }, [measureAmbossHitboxes]);
+
   const clearFrameAmboss = useCallback((doc?: Document | null, reason: AmbossClearReason = 'rescan') => {
     ambossScanSeqRef.current += 1;
     ambossAbortRef.current?.abort();
@@ -718,6 +851,11 @@ function CardFrame({
     ambossDetachRef.current?.();
     ambossDetachRef.current = undefined;
     ambossPhrasesByIdRef.current.clear();
+    if (ambossMeasureRafRef.current !== undefined) {
+      cancelAnimationFrame(ambossMeasureRafRef.current);
+      ambossMeasureRafRef.current = undefined;
+    }
+    setAmbossHitboxes(prev => (prev.length ? [] : prev));
     const targetDoc = doc ?? iframe.current?.contentDocument;
     clearAmbossHighlights(targetDoc);
     if (reason === 'recover' && targetDoc) {
@@ -789,25 +927,21 @@ function CardFrame({
 
       ambossDetachRef.current = applyAmbossHighlights(doc, result.phrases, {
         highlightColor: ambossRef.current?.settings.highlightColor ?? '#0fcad4',
-        onSelect: (phrase, el, mode) => {
-          const frameEl = iframe.current;
-          if (!frameEl) return;
-          onAmbossSelectRef.current?.({
-            phrase,
-            mode,
-            markerEl: el,
-            anchorRect: measureAmbossAnchorRect(frameEl, el),
-            restoreFocus: () => {
-              if (el?.isConnected) el.focus();
-            },
-          });
-        },
+        // Real iPadOS Safari suppresses JS event listeners inside sandbox="allow-same-origin"
+        // iframes without script execution. Parent-DOM overlay <button> hitboxes handle all taps,
+        // clicks, keyboard focus, and desktop hover so events never rely on iframe JS or double-fire.
+        attachListeners: false,
+        onSelect: () => {},
         onHoverLeave: () => {
           onAmbossHoverLeaveRef.current?.();
         },
       });
       registerFrameRef.current?.(frameId, iframe.current, phraseMap);
-      requestAnimationFrame(measureHitboxes);
+      measureAmbossHitboxes();
+      requestAnimationFrame(() => {
+        measureHitboxes();
+        measureAmbossHitboxes();
+      });
 
       // Silently prefetch unique phrase definitions for the active visible card/side.
       const liveCfg = ambossRef.current;
@@ -836,7 +970,7 @@ function CardFrame({
         ambossRef.current?.onStatusChange?.('error');
       }
     });
-  }, [clearFrameAmboss, frameId, isQuestionSide, measureHitboxes]);
+  }, [clearFrameAmboss, frameId, isQuestionSide, measureHitboxes, measureAmbossHitboxes]);
 
   useEffect(() => {
     let canceled = false;
@@ -846,6 +980,7 @@ function CardFrame({
     registerFrameRef.current?.(frameId, null);
     setFailed(false);
     setHitboxes([]);
+    setAmbossHitboxes([]);
     const framedCss = css ? css + '\n' + CARD_RESOURCE_CSS : CARD_RESOURCE_CSS;
     void createAnkiFrame(markup, framedCss, dark, media, resolvedFallbackBg).then(result => {
       if (canceled) { result.dispose(); return; }
@@ -901,9 +1036,12 @@ function CardFrame({
       }
     }
     if (isFrameVisible()) {
-      requestAnimationFrame(measureHitboxes);
+      requestAnimationFrame(() => {
+        measureHitboxes();
+        measureAmbossHitboxes();
+      });
     }
-  }, [covered, revealedIndices, hideMasks, measureHitboxes, clearFrameAmboss, runAmbossScan, isFrameVisible]);
+  }, [covered, revealedIndices, hideMasks, measureHitboxes, measureAmbossHitboxes, clearFrameAmboss, runAmbossScan, isFrameVisible]);
 
   useEffect(() => {
     updateControls();
@@ -919,6 +1057,32 @@ function CardFrame({
     amboss?.online,
   ]);
 
+  const syncCardSurfaceAndContrast = useCallback((doc: Document) => {
+    const frameEl = iframe.current;
+    const effectiveBg = resolveOpaqueParentBg(frameEl, resolvedFallbackBg, dark);
+    if (frameEl) {
+      frameEl.style.backgroundColor = effectiveBg;
+      frameEl.style.colorScheme = dark ? 'dark' : 'light';
+    }
+    doc.documentElement.style.setProperty('background-color', effectiveBg, 'important');
+    doc.documentElement.style.setProperty('background-image', 'none', 'important');
+    doc.body.style.setProperty('background-color', effectiveBg, 'important');
+    doc.body.style.setProperty('background-image', 'none', 'important');
+    const mainCard = doc.querySelector<HTMLElement>('main.ht-card');
+    if (mainCard) {
+      mainCard.style.setProperty('background-color', effectiveBg, 'important');
+      mainCard.style.setProperty('background-image', 'none', 'important');
+    }
+    const postBodyStyle = doc.getElementById('ht-post-body-override');
+    if (postBodyStyle) {
+      postBodyStyle.textContent = buildPostBodySurfaceOverrideCss(effectiveBg);
+    }
+    if (dark) {
+      neutralizeNearBlackWrappers(doc);
+    }
+    normalizeLowContrastText(doc, dark, effectiveBg);
+  }, [dark, resolvedFallbackBg]);
+
   useEffect(() => {
     const wasActive = prevIsActiveRef.current;
     prevIsActiveRef.current = isActive;
@@ -926,8 +1090,10 @@ function CardFrame({
       const rafId = requestAnimationFrame(() => {
         const doc = iframe.current?.contentDocument;
         if (!doc?.body) return;
+        syncCardSurfaceAndContrast(doc);
         sizeFrameRef.current?.();
         measureHitboxes();
+        measureAmbossHitboxes();
         if (ambossRef.current?.settings.highlightColor) {
           updateAmbossMarkerStyle(doc, ambossRef.current.settings.highlightColor);
         }
@@ -939,7 +1105,7 @@ function CardFrame({
       return () => cancelAnimationFrame(rafId);
     }
     return undefined;
-  }, [isActive, measureHitboxes, runAmbossScan]);
+  }, [isActive, measureHitboxes, measureAmbossHitboxes, runAmbossScan, syncCardSurfaceAndContrast]);
 
   // Update active iframe marker underline color immediately without re-fetching.
   useEffect(() => {
@@ -957,26 +1123,7 @@ function CardFrame({
             onLoad={() => {
               const doc = iframe.current?.contentDocument;
               if (!doc?.body) return;
-              const effectiveBg = resolveOpaqueParentBg(iframe.current, resolvedFallbackBg, dark);
-              if (iframe.current) {
-                iframe.current.style.backgroundColor = effectiveBg;
-              }
-              doc.documentElement.style.setProperty('background-color', effectiveBg, 'important');
-              doc.documentElement.style.setProperty('background-image', 'none', 'important');
-              doc.body.style.setProperty('background-color', effectiveBg, 'important');
-              doc.body.style.setProperty('background-image', 'none', 'important');
-              const mainCard = doc.querySelector<HTMLElement>('main.ht-card');
-              if (mainCard) {
-                mainCard.style.setProperty('background-color', effectiveBg, 'important');
-                mainCard.style.setProperty('background-image', 'none', 'important');
-              }
-              const postBodyStyle = doc.getElementById('ht-post-body-override');
-              if (postBodyStyle) {
-                postBodyStyle.textContent = buildPostBodySurfaceOverrideCss(effectiveBg);
-              }
-              if (dark) {
-                neutralizeNearBlackWrappers(doc);
-              }
+              syncCardSurfaceAndContrast(doc);
               ambossDocLoadedRef.current = true;
               registerFrameRef.current?.(frameId, iframe.current, ambossPhrasesByIdRef.current);
               cleanupDocListeners.current?.();
@@ -1070,21 +1217,31 @@ function CardFrame({
               doc.addEventListener('pointerdown', onDocPointerDown);
               doc.addEventListener('click', onDocClickDirect);
               doc.addEventListener('keydown', onDocKeyDownCapture, true);
+              const frameWin = iframe.current?.contentWindow;
+              const onFrameScroll = () => {
+                scheduleAmbossHitboxMeasure();
+              };
+              frameWin?.addEventListener('scroll', onFrameScroll, { passive: true });
               cleanupDocListeners.current = () => {
                 doc.removeEventListener('pointerdown', onDocPointerDown);
                 doc.removeEventListener('click', onDocClickDirect);
                 doc.removeEventListener('keydown', onDocKeyDownCapture, true);
+                frameWin?.removeEventListener('scroll', onFrameScroll);
               };
               syncSize.current?.disconnect();
               const size = () => {
                 if (!iframe.current || !isFrameVisible()) return;
                 const height = Math.ceil(Math.max(doc.body.scrollHeight, doc.body.getBoundingClientRect().height));
                 iframe.current.style.height = Math.min(1800, Math.max(48, height + 2)) + 'px';
-                requestAnimationFrame(measureHitboxes);
+                requestAnimationFrame(() => {
+                  measureHitboxes();
+                  measureAmbossHitboxes();
+                });
               };
               sizeFrameRef.current = size;
               syncSize.current = new ResizeObserver(size);
               syncSize.current.observe(doc.body);
+              if (iframe.current) syncSize.current.observe(iframe.current);
               size();
               onMeasured?.();
               if (requireImage) {
@@ -1093,6 +1250,78 @@ function CardFrame({
               }
             }}
           />
+          {ambossHitboxes.length > 0 && (
+            <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-lg">
+              {ambossHitboxes.map(hit => (
+                <button
+                  key={hit.key}
+                  type="button"
+                  data-testid="anki-amboss-hit"
+                  data-ht-amboss-guid={hit.phrase.phraseGroupId}
+                  data-ht-amboss-term={hit.phrase.term}
+                  aria-label={`AMBOSS: ${hit.phrase.term}`}
+                  onClick={event => {
+                    event.stopPropagation();
+                    const btn = event.currentTarget;
+                    const rect = btn.getBoundingClientRect();
+                    onAmbossSelectRef.current?.({
+                      phrase: hit.phrase,
+                      mode: 'click',
+                      markerEl: hit.markerEl,
+                      triggerEl: btn,
+                      anchorRect: {
+                        left: rect.left,
+                        top: rect.top,
+                        right: rect.right,
+                        bottom: rect.bottom,
+                        width: rect.width,
+                        height: rect.height,
+                      },
+                      restoreFocus: () => {
+                        if (btn.isConnected) btn.focus();
+                      },
+                    });
+                  }}
+                  onMouseEnter={event => {
+                    if (!canAmbossDesktopHover(effectiveLastTouchAtRef.current)) return;
+                    const btn = event.currentTarget;
+                    const rect = btn.getBoundingClientRect();
+                    onAmbossSelectRef.current?.({
+                      phrase: hit.phrase,
+                      mode: 'hover',
+                      markerEl: hit.markerEl,
+                      triggerEl: btn,
+                      anchorRect: {
+                        left: rect.left,
+                        top: rect.top,
+                        right: rect.right,
+                        bottom: rect.bottom,
+                        width: rect.width,
+                        height: rect.height,
+                      },
+                      restoreFocus: () => {
+                        if (btn.isConnected) btn.focus();
+                      },
+                    });
+                  }}
+                  onMouseLeave={() => {
+                    if (!canAmbossDesktopHover(effectiveLastTouchAtRef.current)) return;
+                    onAmbossHoverLeaveRef.current?.();
+                  }}
+                  className="pointer-events-auto absolute bg-transparent cursor-pointer select-none touch-manipulation rounded-[3px] transition-colors active:bg-[#0fcad4]/20 focus-visible:outline-2 focus-visible:outline-[#0fcad4]"
+                  style={{
+                    left: hit.left,
+                    top: hit.top,
+                    width: hit.width,
+                    height: hit.height,
+                    WebkitUserSelect: 'none',
+                    WebkitTouchCallout: 'none',
+                    WebkitTapHighlightColor: 'transparent',
+                  }}
+                />
+              ))}
+            </div>
+          )}
           {onToggleCloze && hitboxes.length > 0 && (
             <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-lg">
               {hitboxes.map((hit, rectIdx) => (
@@ -1770,6 +1999,7 @@ interface ActiveAmbossPopover {
   phrase: AmbossRecognizedPhrase;
   anchorRect: AmbossAnchorRect;
   markerEl?: HTMLElement;
+  triggerEl?: HTMLElement;
   pinned: boolean;
   status: AmbossConnectionStatus;
   definition?: AmbossDefinition;
@@ -1807,6 +2037,7 @@ export function AnkiRichCard({
   const hoverCloseTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const frameElementsRef = useRef<Map<string, HTMLIFrameElement>>(new Map());
   const framePhrasesRef = useRef<Map<string, Map<string, AmbossRecognizedPhrase>>>(new Map());
+  const lastTouchAtRef = useRef<number>(-Infinity);
   const ambossConfigRef = useRef(amboss);
   ambossConfigRef.current = amboss;
   const lightboxOpenRef = useRef(false);
@@ -1844,8 +2075,46 @@ export function AnkiRichCard({
     }
   }, [dismissAmbossPopover]);
 
-  const restoreFocusToMarker = useCallback((markerEl: HTMLElement | undefined, phraseGroupId: string) => {
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const onTouchStart = () => {
+      lastTouchAtRef.current = getAmbossMonotonicNow();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType === 'touch' || event.pointerType === 'pen') {
+        lastTouchAtRef.current = getAmbossMonotonicNow();
+      }
+    };
+    document.addEventListener('touchstart', onTouchStart, { capture: true, passive: true });
+    document.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      document.removeEventListener('touchstart', onTouchStart, true);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, []);
+
+  const restoreFocusToMarker = useCallback((
+    markerEl: HTMLElement | undefined,
+    phraseGroupId: string,
+    triggerEl?: HTMLElement,
+  ) => {
     try {
+      if (triggerEl?.isConnected) {
+        triggerEl.focus();
+        return;
+      }
+      if (phraseGroupId) {
+        for (const id of getOrderedAmbossFrameIds(frameElementsRef.current)) {
+          const container = frameElementsRef.current.get(id)?.parentElement;
+          if (!container) continue;
+          for (const btn of container.querySelectorAll<HTMLButtonElement>('[data-testid="anki-amboss-hit"]')) {
+            if (btn.isConnected && btn.getAttribute('data-ht-amboss-guid') === phraseGroupId) {
+              btn.focus();
+              return;
+            }
+          }
+        }
+      }
       if (markerEl?.isConnected) {
         markerEl.focus();
         return;
@@ -1891,14 +2160,32 @@ export function AnkiRichCard({
     pinned: boolean,
     restoreFocus?: () => void,
     markerEl?: HTMLElement,
+    triggerEl?: HTMLElement,
   ) => {
     const cfg = ambossConfigRef.current;
     // Dry-Run allows read-only AMBOSS lookups in memory; UI Preview strictly blocks everything.
-    if (!cfg || !cfg.settings.enabled || cfg.previewMode || !cfg.credential) return;
+    if (!cfg || !cfg.settings.enabled || cfg.previewMode) return;
     ambossOpenedAtRef.current = getAmbossMonotonicNow();
     defSeqRef.current += 1;
     const seq = defSeqRef.current;
     defAbortRef.current?.abort();
+
+    // Never silently no-op when a user taps a visible AMBOSS marker without a valid credential.
+    if (!cfg.credential) {
+      defAbortRef.current = undefined;
+      setAmbossPopover({
+        phrase,
+        anchorRect,
+        markerEl,
+        triggerEl,
+        pinned,
+        status: 'auth_expired',
+        error: AMBOSS_AUTH_EXPIRED_MESSAGE,
+        restoreFocus,
+      });
+      return;
+    }
+
     const controller = new AbortController();
     defAbortRef.current = controller;
 
@@ -1909,6 +2196,7 @@ export function AnkiRichCard({
         phrase,
         anchorRect,
         markerEl,
+        triggerEl,
         pinned,
         status: 'ready',
         definition: cachedDef,
@@ -1921,6 +2209,7 @@ export function AnkiRichCard({
       phrase,
       anchorRect,
       markerEl,
+      triggerEl,
       pinned,
       status: 'loading',
       restoreFocus,
@@ -1989,7 +2278,7 @@ export function AnkiRichCard({
 
   const handleAmbossSelect = useCallback((payload: AmbossSelectionPayload) => {
     const pinned = payload.mode === 'click' || payload.mode === 'keyboard';
-    const restoreFocus = () => restoreFocusToMarker(payload.markerEl, payload.phrase.phraseGroupId);
+    const restoreFocus = () => restoreFocusToMarker(payload.markerEl, payload.phrase.phraseGroupId, payload.triggerEl);
     if (pinned) {
       const current = ambossPopoverRef.current;
       const isSameMarker = Boolean(
@@ -2007,7 +2296,7 @@ export function AnkiRichCard({
         return;
       }
       clearAmbossTimers();
-      loadAmbossDefinition(payload.phrase, payload.anchorRect, true, restoreFocus, payload.markerEl);
+      loadAmbossDefinition(payload.phrase, payload.anchorRect, true, restoreFocus, payload.markerEl, payload.triggerEl);
       return;
     }
     // Hover mode: cancel pending close grace timer.
@@ -2023,7 +2312,7 @@ export function AnkiRichCard({
     hoverOpenTimerRef.current = setTimeout(() => {
       hoverOpenTimerRef.current = undefined;
       if (ambossPopoverRef.current?.pinned) return;
-      loadAmbossDefinition(payload.phrase, payload.anchorRect, false, restoreFocus, payload.markerEl);
+      loadAmbossDefinition(payload.phrase, payload.anchorRect, false, restoreFocus, payload.markerEl, payload.triggerEl);
     }, AMBOSS_HOVER_OPEN_DELAY_MS);
   }, [clearAmbossTimers, cancelHoverClose, loadAmbossDefinition, restoreFocusToMarker, dismissAmbossPopover]);
 
@@ -2080,14 +2369,35 @@ export function AnkiRichCard({
     const target = items[nextIndex];
     if (!target) return false;
     target.el.scrollIntoView?.({ block: 'nearest' });
-    target.el.focus?.();
+    let triggerEl: HTMLButtonElement | undefined;
+    const container = target.frame.parentElement;
+    if (container && target.phrase.phraseGroupId) {
+      for (const btn of container.querySelectorAll<HTMLButtonElement>('[data-testid="anki-amboss-hit"]')) {
+        if (btn.isConnected && btn.getAttribute('data-ht-amboss-guid') === target.phrase.phraseGroupId) {
+          triggerEl = btn;
+          break;
+        }
+      }
+    }
+    if (triggerEl) {
+      triggerEl.focus?.();
+    } else {
+      target.el.focus?.();
+    }
+    const anchorRect = triggerEl
+      ? (() => {
+        const r = triggerEl.getBoundingClientRect();
+        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+      })()
+      : measureAmbossAnchorRect(target.frame, target.el);
     clearAmbossTimers();
     loadAmbossDefinition(
       target.phrase,
-      measureAmbossAnchorRect(target.frame, target.el),
+      anchorRect,
       true,
-      () => restoreFocusToMarker(target.el, target.phrase.phraseGroupId),
+      () => restoreFocusToMarker(target.el, target.phrase.phraseGroupId, triggerEl),
       target.el,
+      triggerEl,
     );
     return true;
   }, [clearAmbossTimers, loadAmbossDefinition, restoreFocusToMarker]);
@@ -2306,6 +2616,7 @@ export function AnkiRichCard({
     onAmbossEscape: handleAmbossEscapeFromFrame,
     onAmbossCycle: cycleAmbossMarker,
     registerFrame: registerAmbossFrame,
+    lastTouchAtRef,
   }), [
     amboss,
     handleAmbossSelect,
@@ -2335,7 +2646,7 @@ export function AnkiRichCard({
       onOpenImage={openAmbossImageLightbox}
       onHoverEnter={cancelHoverClose}
       onHoverLeave={scheduleHoverClose}
-      onRetry={() => loadAmbossDefinition(ambossPopover.phrase, ambossPopover.anchorRect, true, ambossPopover.restoreFocus, ambossPopover.markerEl)}
+      onRetry={() => loadAmbossDefinition(ambossPopover.phrase, ambossPopover.anchorRect, true, ambossPopover.restoreFocus, ambossPopover.markerEl, ambossPopover.triggerEl)}
       onClose={dismissAmbossPopover}
       restoreFocus={ambossPopover.restoreFocus}
       openedAtRef={ambossOpenedAtRef}
@@ -2413,6 +2724,7 @@ export function AnkiRichCard({
                 onAmbossEscape={handleAmbossEscapeFromFrame}
                 onAmbossCycle={cycleAmbossMarker}
                 registerFrame={registerAmbossFrame}
+                lastTouchAtRef={lastTouchAtRef}
               />
             )}
             {content.count > 0 && (

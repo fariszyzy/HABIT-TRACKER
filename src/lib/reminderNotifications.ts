@@ -316,7 +316,8 @@ function readEnvCloudWorkerUrl(): string {
     if (typeof metaEnv?.VITE_EQAA_PUSH_URL === 'string' && metaEnv.VITE_EQAA_PUSH_URL.trim()) {
       return metaEnv.VITE_EQAA_PUSH_URL;
     }
-    return '';
+    // AI Studio's GitHub import can omit .env.production from the published source.
+    return import.meta.env?.PROD ? 'https://eqaa-cloud-worker.fariszyzy.workers.dev' : '';
   } catch {
     return '';
   }

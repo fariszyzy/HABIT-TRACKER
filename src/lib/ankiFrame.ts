@@ -119,8 +119,182 @@ export function neutralizeNearBlackWrappers(doc: Document): number {
   return cleared;
 }
 
+function relativeLuminance(r: number, g: number, b: number): number {
+  const ch = (v: number) => {
+    const x = v / 255;
+    return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+}
+
+function rgbaContrastRatio(
+  fg: { r: number; g: number; b: number; a: number },
+  bg: { r: number; g: number; b: number; a: number },
+): number {
+  const a = fg.a;
+  const fr = fg.r * a + bg.r * (1 - a);
+  const fg_ = fg.g * a + bg.g * (1 - a);
+  const fb = fg.b * a + bg.b * (1 - a);
+  const l1 = relativeLuminance(fr, fg_, fb);
+  const l2 = relativeLuminance(bg.r, bg.g, bg.b);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+function rgbToHsl(r: number, g: number, b: number): { h: number; s: number; l: number } {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const d = max - min;
+  const l = (max + min) / 2;
+  let h = 0;
+  let s = 0;
+  if (d !== 0) {
+    s = d / (1 - Math.abs(2 * l - 1));
+    switch (max) {
+      case rn:
+        h = ((gn - bn) / d) % 6;
+        break;
+      case gn:
+        h = (bn - rn) / d + 2;
+        break;
+      default:
+        h = (rn - gn) / d + 4;
+        break;
+    }
+    h *= 60;
+    if (h < 0) h += 360;
+  }
+  return { h, s, l };
+}
+
+function hslToRgb(h: number, s: number, l: number): { r: number; g: number; b: number } {
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const hp = (((h % 360) + 360) % 360) / 60;
+  const x = c * (1 - Math.abs((hp % 2) - 1));
+  let r1 = 0;
+  let g1 = 0;
+  let b1 = 0;
+  if (hp >= 0 && hp < 1) { r1 = c; g1 = x; }
+  else if (hp >= 1 && hp < 2) { r1 = x; g1 = c; }
+  else if (hp >= 2 && hp < 3) { g1 = c; b1 = x; }
+  else if (hp >= 3 && hp < 4) { g1 = x; b1 = c; }
+  else if (hp >= 4 && hp < 5) { r1 = x; b1 = c; }
+  else { r1 = c; b1 = x; }
+  const m = l - c / 2;
+  return {
+    r: Math.round((r1 + m) * 255),
+    g: Math.round((g1 + m) * 255),
+    b: Math.round((b1 + m) * 255),
+  };
+}
+
+function adjustChromaticLightness(
+  fg: { r: number; g: number; b: number; a: number },
+  bg: { r: number; g: number; b: number; a: number },
+  dark: boolean,
+  targetRatio = 4.5,
+): string {
+  const { h, s, l } = rgbToHsl(fg.r, fg.g, fg.b);
+  const step = dark ? 0.02 : -0.02;
+  const minL = 0.14;
+  const maxL = 0.86;
+  let best = { r: fg.r, g: fg.g, b: fg.b };
+  let curL = l;
+  for (let i = 0; i < 40; i += 1) {
+    curL = Math.max(minL, Math.min(maxL, curL + step));
+    const candidate = hslToRgb(h, s, curL);
+    best = candidate;
+    if (rgbaContrastRatio({ ...candidate, a: 1 }, bg) >= targetRatio) {
+      break;
+    }
+    if ((dark && curL >= maxL) || (!dark && curL <= minL)) {
+      break;
+    }
+  }
+  return `rgb(${best.r}, ${best.g}, ${best.b})`;
+}
+
+const CONTRAST_EXEMPT_CLOSEST =
+  'svg,mark,code,pre,.cloze,.ht-covered,.ht-io,.ht-io-mask,.ht-amboss-marker,[class*="ht-cloze-"],[class*="anki-choice-"],summary';
+
+/**
+ * Prevents faint/washed-out gray text or lingering opacity animations inside EXTRA
+ * and resource note frames (both on initial load and after returning to the Anki tab).
+ * Achromatic low-contrast grays (< 4.5:1) are normalized to crisp ink.
+ * Intentional chromatic colors (chroma >= 28) are preserved verbatim when legible
+ * (>= 2.6:1 light, >= 3.2:1 dark) or lightness-adjusted while keeping their hue/saturation.
+ */
+export function normalizeLowContrastText(doc: Document, dark: boolean, fallbackBg?: string): number {
+  const main = doc.querySelector('main.ht-card');
+  if (!main) return 0;
+  const view = doc.defaultView;
+  if (!view || typeof view.getComputedStyle !== 'function') return 0;
+
+  const targetInk = dark ? '#f4f2eb' : '#1C1917';
+  const defaultBgParsed = parseCssRgba(
+    fallbackBg ?? view.getComputedStyle(doc.body).backgroundColor ?? (dark ? '#2D2E2A' : '#FCFBF8'),
+  ) ?? (dark ? { r: 45, g: 46, b: 42, a: 1 } : { r: 252, g: 251, b: 248, a: 1 });
+
+  const resolveEffectiveBg = (el: HTMLElement) => {
+    let cur: HTMLElement | null = el;
+    while (cur && cur.nodeType === 1) {
+      const parsed = parseCssRgba(view.getComputedStyle(cur).backgroundColor || '');
+      if (parsed && parsed.a >= 0.85) return parsed;
+      cur = cur.parentElement;
+    }
+    return defaultBgParsed;
+  };
+
+  let fixed = 0;
+  const all = [main as HTMLElement, ...Array.from(main.querySelectorAll<HTMLElement>('*'))];
+  for (const el of all) {
+    const tag = (el.localName ?? el.tagName ?? '').toLowerCase();
+    if (NEUTRALIZE_EXEMPT_TAGS.has(tag)) continue;
+    if (typeof el.closest === 'function' && el.closest(CONTRAST_EXEMPT_CLOSEST)) continue;
+    if (!el.style || typeof el.style.setProperty !== 'function') continue;
+
+    const cs = view.getComputedStyle(el);
+    const op = Number.parseFloat(cs.opacity || '1');
+    if (Number.isFinite(op) && op < 0.99) {
+      el.style.setProperty('opacity', '1', 'important');
+      fixed += 1;
+    }
+
+    let hasDirectText = false;
+    for (const child of el.childNodes) {
+      if (child.nodeType === 3 && (child.textContent ?? '').trim().length > 0) {
+        hasDirectText = true;
+        break;
+      }
+    }
+    if (!hasDirectText) continue;
+
+    const fg = parseCssRgba(cs.color || '');
+    if (!fg) continue;
+    const bg = resolveEffectiveBg(el);
+    const ratio = rgbaContrastRatio(fg, bg);
+    const chroma = Math.max(fg.r, fg.g, fg.b) - Math.min(fg.r, fg.g, fg.b);
+    if (chroma < 28) {
+      if (ratio < 4.5) {
+        el.style.setProperty('color', targetInk, 'important');
+        fixed += 1;
+      }
+    } else {
+      const minChromaticRatio = dark ? 3.2 : 2.6;
+      if (ratio < minChromaticRatio) {
+        el.style.setProperty('color', adjustChromaticLightness(fg, bg, dark, 4.5), 'important');
+        fixed += 1;
+      }
+    }
+  }
+  return fixed;
+}
+
 export const ANKI_FRAME_POST_MODEL_OVERRIDE_CSS = [
   'html,html.nightMode,html.night_mode{overflow-wrap:anywhere;background:transparent!important;background-color:transparent!important;background-image:none!important}',
+  'main.ht-card,main.ht-card :is(#extra,.extra,.ai-extra,.ai-explanation,.ht-resource-panel-content,#extra *,.extra *,.ai-extra *,.ai-explanation *,.ht-resource-panel-content *){animation:none!important;transition:none!important}',
   'html:has(body.card:not(.nightMode):not(.night_mode)){color-scheme:light!important;background:transparent!important;background-color:transparent!important;background-image:none!important}',
   'html:has(body.nightMode),html:has(body.night_mode),html.nightMode,html.night_mode{color-scheme:dark!important;background:transparent!important;background-color:transparent!important;background-image:none!important}',
   'body,body.card,body.nightMode,body.night_mode{min-height:0!important;height:auto!important;overflow:auto;touch-action:manipulation;margin:0!important;padding:0!important;max-width:100%!important;width:100%!important;background:transparent!important;background-color:transparent!important;background-image:none!important;box-shadow:none!important;border:none!important;color:#1C1917!important}',

@@ -55,12 +55,17 @@ html[data-theme='dark'] {
 .eq-tl-section-head h2, .eq-tl-section-head h3 { display: flex; align-items: center; gap: 7px; font-size: 12.5px; }
 .eq-tl-subbar {
   position: sticky;
-  top: var(--eq-topbar-height, 0px);
+  top: var(--eq-topbar-height, calc(53px + env(safe-area-inset-top)));
   z-index: 20;
   background: var(--eq-bg);
   justify-content: flex-start;
   padding-block: 10px 8px;
   margin-bottom: 4px;
+}
+@media (max-width: 679px) {
+  .eq-tl-subbar {
+    top: var(--eq-topbar-height, calc(98px + env(safe-area-inset-top)));
+  }
 }
 .eq-tl-subbar h1 { font-size: 18px; }
 .eq-tl-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

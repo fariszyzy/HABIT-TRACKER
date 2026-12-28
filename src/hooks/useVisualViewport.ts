@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import {
+  computePageKeyboardInset,
   ensureElementVisibleInScrollParent,
   isEditableField,
   readVisualViewport,
@@ -18,6 +19,7 @@ export function syncVisualViewport(win: Window): () => void {
   let lastVvHeight: number | null = null;
   let lastOffsetTop: number | null = null;
   let lastKbInset: number | null = null;
+  let lastPageKbInset: number | null = null;
 
   const setPixels = (property: string, value: number | null) => {
     if (value === null) root.style.removeProperty(property);
@@ -49,10 +51,14 @@ export function syncVisualViewport(win: Window): () => void {
     lastKbInset = updatePixels('--app-kb-inset', nextKbInset, lastKbInset);
     root.toggleAttribute('data-keyboard-open', isKeyboardOpen);
 
+    const active = doc.activeElement;
+    const pageKbInset = computePageKeyboardInset(active, metrics);
+    lastPageKbInset = updatePixels('--app-kb-page-inset', pageKbInset > 0 ? pageKbInset : null, lastPageKbInset);
+    root.toggleAttribute('data-kb-page-inset', pageKbInset > 0);
+
     // Only scroll to reveal on explicit focusin or the closed->open keyboard transition.
     // Never fight iPadOS native caret scrolling on repeated visualViewport scroll events.
     const keyboardJustOpened = !wasKeyboardOpen && isKeyboardOpen;
-    const active = doc.activeElement;
     if ((revealOnFocus || keyboardJustOpened) && isEditableField(active)) {
       ensureElementVisibleInScrollParent(active, 'auto', metrics);
     }
@@ -68,12 +74,16 @@ export function syncVisualViewport(win: Window): () => void {
     revealOnFocus = true;
     schedule();
   };
+  const handleBlur = () => {
+    schedule();
+  };
 
   sync();
   viewport?.addEventListener('resize', schedule);
   viewport?.addEventListener('scroll', schedule);
   win.addEventListener('resize', schedule);
   doc.addEventListener('focusin', handleFocus);
+  doc.addEventListener('focusout', handleBlur);
 
   return () => {
     if (frame !== undefined) win.cancelAnimationFrame(frame);
@@ -81,10 +91,13 @@ export function syncVisualViewport(win: Window): () => void {
     viewport?.removeEventListener('scroll', schedule);
     win.removeEventListener('resize', schedule);
     doc.removeEventListener('focusin', handleFocus);
+    doc.removeEventListener('focusout', handleBlur);
     setPixels('--app-vv-height', null);
     setPixels('--app-vv-offset-top', null);
     setPixels('--app-kb-inset', null);
+    setPixels('--app-kb-page-inset', null);
     root.removeAttribute('data-keyboard-open');
+    root.removeAttribute('data-kb-page-inset');
   };
 }
 

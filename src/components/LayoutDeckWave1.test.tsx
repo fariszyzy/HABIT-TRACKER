@@ -148,15 +148,16 @@ describe('Wave 1 Track 3 layout & deck picker regression suite', () => {
     assert.match(topbar, /Math\.round\(header\.getBoundingClientRect\(\)\.height\)/);
     assert.match(app, /setProperty\('--eq-topbar-height',\s*'0px'\)/);
     assert.match(smle, /\.eq-smle-subbar\s*\{[^}]*position:\s*sticky/s);
-    assert.match(smle, /top:\s*var\(--eq-topbar-height,\s*0px\)/);
+    assert.match(smle, /top:\s*var\(--eq-topbar-height,/);
     assert.match(smle, /z-index:\s*20/);
     assert.match(smle, /\.eq-smle-book\[data-many='true'\][^{]*\{[^}]*var\(--eq-topbar-height/s);
     assert.doesNotMatch(smle, /100dvh\s*-\s*180px/);
     assert.match(tl, /\.eq-tl-subbar\s*\{[^}]*position:\s*sticky/s);
-    assert.match(tl, /top:\s*var\(--eq-topbar-height,\s*0px\)/);
+    assert.match(tl, /top:\s*var\(--eq-topbar-height,/);
     assert.match(tl, /z-index:\s*20/);
     assert.match(indexCss, /\.us-nav\s*\{[^}]*top:\s*calc\(var\(--eq-topbar-height,\s*53px\)\s*\+\s*16px\)/s);
     assert.doesNotMatch(indexCss, /\.us-nav\s*\{[^}]*top:\s*84px/s);
+    assert.match(shell, /\.eq-topbar\s*\{[^}]*position:\s*fixed/s);
     assert.match(shell, /\.eq-topbar\s*\{[^}]*z-index:\s*30/s);
   });
 

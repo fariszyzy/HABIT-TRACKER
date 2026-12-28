@@ -24,6 +24,7 @@ export interface AnkiIoAmbossFrameProps {
   onAmbossEscape?: () => boolean;
   onAmbossCycle?: (direction: 'next' | 'prev') => boolean;
   registerFrame?: (frameId: string, iframe: HTMLIFrameElement | null, phraseLookup?: Map<string, AmbossRecognizedPhrase>) => void;
+  lastTouchAtRef?: React.MutableRefObject<number>;
 }
 type FrameComponent = React.ComponentType<{
   markup: string; css: string; dark: boolean; media: ReadMedia;

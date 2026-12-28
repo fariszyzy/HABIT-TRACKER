@@ -47,7 +47,7 @@ import { isSafeComposedFieldEdit } from './ankiFieldHtml.ts';
 import { synchronize } from './ankiSync.ts';
 import { computeAmbossPopoverLayout, renderSafeAmbossNode } from '../components/AnkiAmbossPopover.tsx';
 import { resolveEditorEscapeAction } from '../components/AnkiCardEditor.tsx';
-import { closestFromEventTarget, measureAmbossAnchorRect } from '../components/AnkiRichCard.tsx';
+import { closestFromEventTarget, measureAmbossAnchorRect, shouldAllowAmbossDesktopHover } from '../components/AnkiRichCard.tsx';
 
 // --- Minimal faithful DOM mock for Node testing (no external dependencies) ---
 
@@ -1726,5 +1726,96 @@ describe('Wave 2 Track 2B: iPadOS Touch AMBOSS Hardening & IO Wiring', () => {
     const ioSrc = readFileSync(resolve('src/components/AnkiIoViewer.tsx'), 'utf8');
     assert.match(ioSrc, /isResourceFieldHidden/);
     assert.match(ioSrc, /\.\.\.ambossFrameProps/);
+  });
+});
+
+describe('iPadOS SandboxScripts Fix: Parent-DOM AMBOSS Overlay Hitboxes', () => {
+  it('supports attachListeners=false (visual-only iframe span, tabindex=-1) without attaching iframe JS listeners', () => {
+    const head = makeEl('head', {}, []);
+    const body = makeEl('body', {}, []);
+    const p = makeEl('p', {}, ['Evaluate pervasive developmental disorder today.']);
+    body.appendChild(p);
+    const docListeners = new Map<string, Set<(ev: FakeEvent) => void>>();
+    const doc = {
+      head,
+      body,
+      defaultView: { matchMedia: () => ({ matches: true }) },
+      addEventListener: (type: string, fn: (ev: FakeEvent) => void) => {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: (ev: FakeEvent) => void) => {
+        docListeners.get(type)?.delete(fn);
+      },
+      createElement: (tag: string) => makeEl(tag, {}, []),
+      createTextNode: (value: string) => new FakeText(value),
+      createDocumentFragment: () => new FakeFragment(),
+      querySelectorAll: (sel: string) => [...head.querySelectorAll(sel), ...body.querySelectorAll(sel)],
+      querySelector: (sel: string) => head.querySelector(sel) ?? body.querySelector(sel),
+    } as unknown as Document;
+
+    const selected: string[] = [];
+    const detach = applyAmbossHighlights(doc, [
+      { ...SAMPLE_PHRASE, term: 'pervasive developmental disorder', phraseGroupId: 'pg-pdd' },
+    ], {
+      highlightColor: '#0fcad4',
+      attachListeners: false,
+      onSelect: phrase => selected.push(phrase.term),
+    });
+
+    const marker = p.querySelector('.ht-amboss-marker');
+    assert.ok(marker);
+    assert.equal(marker.getAttribute('tabindex'), '-1');
+    assert.equal(marker.getAttribute('role'), null);
+    assert.equal(marker.listeners.size, 0, 'Iframe span must not attach JS listeners when parent overlay is active');
+    assert.equal(docListeners.size, 0, 'Iframe document must not attach touch/pointer listeners when parent overlay is active');
+
+    marker.dispatchEvent(makeFakeEvent('click'));
+    assert.equal(selected.length, 0);
+
+    const css = head.querySelector('style[data-ht-amboss-style]')?.textContent ?? '';
+    assert.match(css, /border-bottom:2px solid #0fcad4!important/);
+
+    detach();
+    clearAmbossHighlights(doc);
+  });
+
+  it('re-highlights dead .amboss-marker spans stripped of data-phrase-id while still skipping live ones', () => {
+    const { doc, body } = makeFakeDoc();
+    const deadMarker = makeEl('span', { class: 'amboss-marker' }, ['myocardial infarction']);
+    const liveMarker = makeEl('span', { class: 'amboss-marker', 'data-phrase-id': 'live-1' }, ['heart failure']);
+    body.appendChild(makeEl('div', { id: 'text' }, [deadMarker, ' and ', liveMarker]));
+
+    applyAmbossHighlights(doc, [
+      { ...SAMPLE_PHRASE, term: 'myocardial infarction', phraseGroupId: 'pg-mi' },
+      { ...SAMPLE_PHRASE, term: 'heart failure', phraseGroupId: 'pg-hf' },
+    ], { attachListeners: false, onSelect: () => {} });
+
+    assert.equal(deadMarker.querySelectorAll('.ht-amboss-marker').length, 1);
+    assert.equal(liveMarker.querySelectorAll('.ht-amboss-marker').length, 0);
+  });
+
+  it('gates desktop hover strictly on hover capability and 1000ms touch/pen suppression', () => {
+    assert.equal(shouldAllowAmbossDesktopHover(false, -Infinity, 5000), false);
+    assert.equal(shouldAllowAmbossDesktopHover(true, 1000, 1500), false);
+    assert.equal(shouldAllowAmbossDesktopHover(true, 1000, 1999), false);
+    assert.equal(shouldAllowAmbossDesktopHover(true, 1000, 2000), true);
+    assert.equal(shouldAllowAmbossDesktopHover(true, -Infinity, 2000), true);
+  });
+
+  it('verifies parent-DOM hitbox overlay, popover outside-click guard, credential fallback, and zero allow-scripts', () => {
+    const richSrc = readFileSync(resolve('src/components/AnkiRichCard.tsx'), 'utf8');
+    assert.ok(richSrc.includes('data-testid="anki-amboss-hit"'));
+    assert.ok(richSrc.includes('attachListeners: false'));
+    assert.ok(richSrc.includes("WebkitTouchCallout: 'none'"));
+    assert.ok(richSrc.includes("WebkitUserSelect: 'none'"));
+    assert.ok(richSrc.includes('sandbox="allow-same-origin"'));
+    assert.ok(!richSrc.includes('allow-scripts'));
+    assert.ok(richSrc.includes("status: 'auth_expired'"));
+    assert.ok(richSrc.includes('AMBOSS_AUTH_EXPIRED_MESSAGE'));
+    assert.match(richSrc, /restoreFocusToMarker[\s\S]{0,600}\[data-testid="anki-amboss-hit"\]/);
+
+    const popSrc = readFileSync(resolve('src/components/AnkiAmbossPopover.tsx'), 'utf8');
+    assert.ok(popSrc.includes('.ht-amboss-marker, [data-testid="anki-amboss-hit"]'));
   });
 });

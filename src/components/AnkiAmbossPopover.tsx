@@ -283,7 +283,7 @@ export function AnkiAmbossPopover({
       if (shouldIgnoreAmbossDismiss(openedAtRef.current, getAmbossMonotonicNow(), AMBOSS_DISMISS_GRACE_MS)) return;
       const target = event.target as Node | null;
       const targetEl = target && target.nodeType === 3 ? target.parentElement : (target as Element | null);
-      if (targetEl && typeof targetEl.closest === 'function' && targetEl.closest('.ht-amboss-marker')) return;
+      if (targetEl && typeof targetEl.closest === 'function' && targetEl.closest('.ht-amboss-marker, [data-testid="anki-amboss-hit"]')) return;
       if (popoverRef.current && target && !popoverRef.current.contains(target)) {
         onClose();
       }

@@ -339,6 +339,7 @@ export default function App() {
     <div
       className={`eq-app min-h-[100dvh] flex flex-col ${activeView === 'anki' ? 'eq-anki-app' : ''} ${activeView === 'smle' ? 'eq-smle-shell' : ''}`}
       data-ipados={isIPadOS ? 'true' : undefined}
+      data-focus-mode={focusMode ? 'true' : undefined}
     >
       {!focusMode && (
         <TopBar

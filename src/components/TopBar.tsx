@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { Check, Focus, Plus, Settings } from 'lucide-react';
 import type { ResolvedTheme, ThemePreference } from '../hooks/useThemeMode';
 import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
@@ -33,7 +33,7 @@ export function TopBar({
 }: TopBarProps) {
   const headerRef = useRef<HTMLElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement;
     if (focusMode) {
       root.style.setProperty('--eq-topbar-height', '0px');

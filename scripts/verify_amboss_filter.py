@@ -277,7 +277,7 @@ async ({ snippetHtml, ioSvg }) => {
         'Boards and Beyond': { value: 'BnB coronary physiology.', order: 5 },
         'Lecture Notes': { value: 'Lecture Notes for card 1.', order: 6 },
         'Sketchy 2': { value: 'Sketchy 2 card 1 summary.', order: 7 },
-        Bootcamp: { value: 'Bootcamp card 1 checklist.', order: 8 },
+        Bootcamp: { value: 'Bootcamp checklist for heart failure.', order: 8 },
         'Custom Pearl': { value: 'Custom field pearl.', order: 9 }
       }
     },
@@ -526,13 +526,36 @@ def run_suite_for_viewport(browser: Browser, engine_name: str, base_url: str, vw
         print("  step: open_anki_tab", flush=True)
         open_anki_tab(page)
 
-        # Wait for AMBOSS highlights on Card 1 front
+        # Wait for AMBOSS highlights AND parent-DOM overlay hitboxes on Card 1 front
         print("  step: wait_marker", flush=True)
         iframe_el, frame_loc, mi_marker = get_main_frame_and_marker(page, "myocardial infarction")
-        print("  step: tap_marker", flush=True)
+        mi_hit = page.locator('[data-testid="anki-amboss-hit"][data-ht-amboss-term="myocardial infarction"]').first
+        mi_hit.wait_for(state="visible", timeout=10000)
 
-        # --- Check A: Tap marker, wait 550ms, verify pinned & NOT self-dismissed ---
-        mi_marker.tap()
+        # --- Check S: Sandbox remains script-free (no allow-scripts) ---
+        sandbox_attr = iframe_el.get_attribute("sandbox") or ""
+        record(
+            "S_iframe_sandbox_no_scripts",
+            "allow-same-origin" in sandbox_attr and "allow-scripts" not in sandbox_attr,
+            f"sandbox={sandbox_attr!r}",
+        )
+
+        # --- Check A0: Suppress ALL iframe-internal JS events (real iPadOS Safari SandboxScripts simulation) ---
+        page.evaluate(
+            """() => {
+              const iframe = document.querySelector("iframe[title='محتوى بطاقة أنكي']");
+              if (!iframe || !iframe.contentDocument) throw new Error('iframe not ready');
+              const doc = iframe.contentDocument;
+              for (const ev of ['click', 'touchstart', 'touchend', 'pointerdown', 'pointerup', 'mousedown', 'mouseup']) {
+                doc.addEventListener(ev, e => { e.stopImmediatePropagation(); }, true);
+              }
+            }"""
+        )
+
+        print("  step: tap_parent_hit", flush=True)
+
+        # --- Check A: Tap parent-DOM overlay button, wait 550ms, verify pinned & NOT self-dismissed ---
+        mi_hit.tap()
         if expected_layout == "sheet" and mode == "verify":
             # Also fire an explicit delayed ghost click (120ms) on the newly mounted backdrop
             # to prove the >=450ms openedAtRef grace guard blocks WebKit compatibility clicks.
@@ -553,10 +576,24 @@ def run_suite_for_viewport(browser: Browser, engine_name: str, base_url: str, vw
         vis = pop.is_visible()
         layout = pop.get_attribute("data-amboss-layout") if vis else None
         pinned = pop.get_attribute("data-amboss-pinned") if vis else None
+        sel_state = page.evaluate(
+            """() => {
+              const iframe = document.querySelector("iframe[title='محتوى بطاقة أنكي']");
+              return {
+                parentSel: String(window.getSelection ? window.getSelection() : ''),
+                iframeSel: String(iframe && iframe.contentWindow && iframe.contentWindow.getSelection ? iframe.contentWindow.getSelection() : ''),
+              };
+            }"""
+        )
         record(
             "A_tap_stays_open_550ms",
             bool(vis and layout == expected_layout and pinned == "true"),
-            f"visible={vis}, layout={layout} (expected {expected_layout}), pinned={pinned}",
+            f"visible={vis}, layout={layout} (expected {expected_layout}), pinned={pinned}, iframe_js_suppressed=True",
+        )
+        record(
+            "A1_no_text_selection_on_tap",
+            sel_state["parentSel"] == "" and sel_state["iframeSel"] == "",
+            f"parentSel={sel_state['parentSel']!r}, iframeSel={sel_state['iframeSel']!r}",
         )
 
         # --- Check B: Popover strictly within viewport bounds ---
@@ -595,19 +632,19 @@ def run_suite_for_viewport(browser: Browser, engine_name: str, base_url: str, vw
             record("C_tap_inside_keeps_open", False, "skipped because popover self-dismissed in A")
             record("D_tap_outside_closes", False, "skipped because popover self-dismissed in A")
 
-        # --- Check E: Same marker toggles closed (after grace) & switches cleanly to another marker ---
-        mi_marker.tap()
+        # --- Check E: Same parent-DOM button toggles closed (after grace) & switches cleanly to another button ---
+        mi_hit.tap()
         page.wait_for_timeout(550)
         opened_again = pop.is_visible()
         if opened_again and expected_layout == "floating":
-            mi_marker.tap()
+            mi_hit.tap()
             page.wait_for_timeout(250)
             toggled_closed = not pop.is_visible()
             # Now reopen MI and switch to heart failure
-            mi_marker.tap()
+            mi_hit.tap()
             page.wait_for_timeout(550)
-            hf_marker = frame_loc.locator('.ht-amboss-marker[data-ht-amboss-term="heart failure"]').first
-            hf_marker.tap()
+            hf_hit = page.locator('[data-testid="anki-amboss-hit"][data-ht-amboss-term="heart failure"]').first
+            hf_hit.tap()
             page.wait_for_timeout(550)
             hf_text = pop.inner_text() if pop.is_visible() else ""
             switched = pop.is_visible() and "Heart failure" in hf_text
@@ -619,8 +656,8 @@ def run_suite_for_viewport(browser: Browser, engine_name: str, base_url: str, vw
             # In sheet mode backdrop covers iframe, so verify close button and reopen HF
             page.locator('[data-testid="anki-amboss-popover-close"]').tap()
             page.wait_for_timeout(200)
-            hf_marker = frame_loc.locator('.ht-amboss-marker[data-ht-amboss-term="heart failure"]').first
-            hf_marker.tap()
+            hf_hit = page.locator('[data-testid="anki-amboss-hit"][data-ht-amboss-term="heart failure"]').first
+            hf_hit.tap()
             page.wait_for_timeout(550)
             hf_text = pop.inner_text() if pop.is_visible() else ""
             switched = pop.is_visible() and "Heart failure" in hf_text
@@ -631,23 +668,46 @@ def run_suite_for_viewport(browser: Browser, engine_name: str, base_url: str, vw
         else:
             record("E_same_toggle_and_switch", False, "could not open marker for toggle/switch check")
 
-        # --- Check F: Drag >20px must NOT open popover; slight 14px roll opens ---
-        dispatch_touch_sequence(page, 0, "myocardial infarction", 0, 24)
-        page.wait_for_timeout(300)
+        # --- Check F: Drag >24px starting on parent-DOM overlay button must NOT open popover ---
+        hbox = mi_hit.bounding_box()
+        assert hbox is not None
+        sx = hbox["x"] + hbox["width"] / 2
+        sy = hbox["y"] + hbox["height"] / 2
+        if engine_name == "chromium":
+            # Playwright headless Chromium hangs on mouse.move(..., steps=4) when is_mobile=True;
+            # use real CDP touchStart/touchMove/touchEnd events for an authentic touch drag check.
+            cdp = context.new_cdp_session(page)
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": sx, "y": sy, "id": 1}]})
+            for step in range(1, 5):
+                cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": sx, "y": sy + step * 7, "id": 1}]})
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        else:
+            page.mouse.move(sx, sy)
+            page.mouse.down()
+            page.mouse.move(sx, sy + 28, steps=4)
+            page.mouse.up()
+        page.wait_for_timeout(250)
         drag_stayed_closed = not pop.is_visible()
-        dispatch_touch_sequence(page, 0, "myocardial infarction", 0, 14)
-        page.wait_for_timeout(550)
-        roll_opened = pop.is_visible()
+        # Also verify clicking/tapping the iframe span directly does NOT double-fire / bypass parent overlay
+        page.evaluate(
+            """() => {
+              const iframe = document.querySelector("iframe[title='محتوى بطاقة أنكي']");
+              const span = iframe?.contentDocument?.querySelector('.ht-amboss-marker[data-ht-amboss-term="myocardial infarction"]');
+              if (span) span.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+            }"""
+        )
+        page.wait_for_timeout(200)
+        iframe_click_noop = not pop.is_visible()
         record(
-            "F_drag_vs_roll_threshold",
-            drag_stayed_closed and roll_opened,
-            f"drag_24px_closed={drag_stayed_closed}, roll_14px_opened={roll_opened}",
+            "F_drag_no_open_and_iframe_no_dup",
+            drag_stayed_closed and iframe_click_noop,
+            f"drag_28px_closed={drag_stayed_closed}, iframe_click_noop={iframe_click_noop}",
         )
         if pop.is_visible():
             page.locator('[data-testid="anki-amboss-popover-close"]').tap()
             page.wait_for_timeout(200)
 
-        # --- Check G: Tap AMBOSS marker immediately next to revealed progressive Cloze ---
+        # --- Check G: Tap AMBOSS parent-DOM button immediately next to revealed progressive Cloze ---
         cloze_hits = page.locator('[data-testid="anki-cloze-hit-0"]')
         cloze_hits_count = cloze_hits.count()
         if cloze_hits_count > 0:
@@ -655,8 +715,9 @@ def run_suite_for_viewport(browser: Browser, engine_name: str, base_url: str, vw
             page.wait_for_timeout(400)
         # Ensure MI marker is clickable right next to revealed Cloze 0 & covered Cloze 1
         revealed_hit_still_overlays = page.locator('[data-testid="anki-cloze-hit-0"]').count()
-        mi_marker = frame_loc.locator('.ht-amboss-marker[data-ht-amboss-term="myocardial infarction"]').first
-        mi_marker.tap()
+        mi_hit = page.locator('[data-testid="anki-amboss-hit"][data-ht-amboss-term="myocardial infarction"]').first
+        mi_hit.wait_for(state="visible", timeout=5000)
+        mi_hit.tap()
         page.wait_for_timeout(550)
         g_ok = pop.is_visible() and "Myocardial infarction" in pop.inner_text()
         record(
@@ -672,6 +733,36 @@ def run_suite_for_viewport(browser: Browser, engine_name: str, base_url: str, vw
         # Reveal Card 1
         page.locator('[data-testid="anki-show-answer-btn"]').tap()
         page.wait_for_selector('[data-testid="anki-resource-tabs"]', timeout=10000)
+
+        # Verify parent-DOM AMBOSS hitboxes exist in EXTRA and Bootcamp resource tab
+        extra_card = page.locator('[data-testid="anki-extra-card"]')
+        extra_hit = extra_card.locator('[data-testid="anki-amboss-hit"][data-ht-amboss-term="myocardial infarction"]').first
+        extra_hit.wait_for(state="visible", timeout=10000)
+        extra_hit.tap()
+        page.wait_for_timeout(550)
+        extra_ok = pop.is_visible() and "Myocardial infarction" in pop.inner_text()
+        if pop.is_visible():
+            page.locator('[data-testid="anki-amboss-popover-close"]').tap()
+            page.wait_for_timeout(200)
+
+        page.locator('[data-testid="anki-resource-tab-bootcamp"]').tap()
+        page.wait_for_timeout(500)
+        bc_hit = page.locator('[data-testid="anki-resource-tabs"] ~ *, [data-testid="anki-resource-panel"], aside[data-anki-side-scroll]').locator('[data-testid="anki-amboss-hit"][data-ht-amboss-term="heart failure"]').first
+        # Query within the resource panel container directly
+        bc_panel_hits = page.locator('[data-anki-side-scroll] [data-testid="anki-amboss-hit"][data-ht-amboss-term="heart failure"]')
+        bc_hit = bc_panel_hits.last
+        bc_hit.wait_for(state="visible", timeout=10000)
+        bc_hit.tap()
+        page.wait_for_timeout(550)
+        bc_ok = pop.is_visible() and "Heart failure" in pop.inner_text()
+        if pop.is_visible():
+            page.locator('[data-testid="anki-amboss-popover-close"]').tap()
+            page.wait_for_timeout(200)
+        record(
+            "J0_extra_and_bootcamp_parent_hits",
+            extra_ok and bc_ok,
+            f"extra_ok={extra_ok}, bootcamp_ok={bc_ok}",
+        )
 
         # Capture before screenshot for verify mode
         has_ln_before = page.locator('[data-testid="anki-resource-tab-notes"]').is_visible()
@@ -784,19 +875,18 @@ def run_suite_for_viewport(browser: Browser, engine_name: str, base_url: str, vw
             page.wait_for_selector('[data-testid="anki-resource-tab-io-extra"]', timeout=10000)
             page.locator('[data-testid="anki-resource-tab-io-extra"]').tap()
             page.wait_for_timeout(500)
-            io_frame = page.frame_locator("iframe[title='محتوى بطاقة أنكي']").first
-            io_marker = io_frame.locator('.ht-amboss-marker[data-ht-amboss-term="pulmonary edema"]').first
+            io_hit = page.locator('[data-testid="anki-amboss-hit"][data-ht-amboss-term="pulmonary edema"]').first
             try:
-                io_marker.wait_for(state="visible", timeout=3500)
-                io_marker.tap()
+                io_hit.wait_for(state="visible", timeout=5000)
+                io_hit.tap()
                 page.wait_for_timeout(550)
                 io_ok = pop.is_visible() and "Pulmonary edema" in pop.inner_text()
-                record("I_io_viewer_amboss", io_ok, f"popover_open={io_ok}")
+                record("I_io_viewer_amboss", io_ok, f"popover_open={io_ok}, parent_hit_count={page.locator('[data-testid=\"anki-amboss-hit\"]').count()}")
                 if pop.is_visible():
                     page.locator('[data-testid="anki-amboss-popover-close"]').tap()
                     page.wait_for_timeout(200)
             except Exception as exc:
-                record("I_io_viewer_amboss", False, f"no AMBOSS marker inside IO Extra: {exc}")
+                record("I_io_viewer_amboss", False, f"no AMBOSS parent hit inside IO Extra: {exc}")
 
             # Check K: Hide all IO tabs removes the resource tab strip completely
             if page.locator('[data-testid="anki-filter-btn"]').is_visible() and mode == "verify":
@@ -822,9 +912,9 @@ def run_suite_for_viewport(browser: Browser, engine_name: str, base_url: str, vw
         page.wait_for_timeout(500)
         tall_frame_el = page.locator("iframe[title='محتوى بطاقة أنكي']").first
         tall_frame_loc = page.frame_locator("iframe[title='محتوى بطاقة أنكي']").first
-        tall_mi = tall_frame_loc.locator('.ht-amboss-marker[data-ht-amboss-term="myocardial infarction"]').first
-        tall_mi.wait_for(state="visible", timeout=8000)
-        tall_mi.tap()
+        tall_hit = page.locator('[data-testid="anki-amboss-hit"][data-ht-amboss-term="myocardial infarction"]').first
+        tall_hit.wait_for(state="visible", timeout=8000)
+        tall_hit.tap()
         page.wait_for_timeout(550)
         before_box = pop.bounding_box() if pop.is_visible() else None
         tall_info = page.evaluate(

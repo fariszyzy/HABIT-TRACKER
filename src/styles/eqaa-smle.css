@@ -36,13 +36,18 @@
 }
 .eq-smle-subbar {
   position: sticky;
-  top: var(--eq-topbar-height, 0px);
+  top: var(--eq-topbar-height, calc(53px + env(safe-area-inset-top)));
   z-index: 20;
   background: var(--eq-bg);
   justify-content: space-between;
   gap: 10px;
   padding-block: 10px 8px;
   margin-bottom: 4px;
+}
+@media (max-width: 679px) {
+  .eq-smle-subbar {
+    top: var(--eq-topbar-height, calc(98px + env(safe-area-inset-top)));
+  }
 }
 .eq-smle-subbar h1 { font-size: 16px; font-weight: 700; }
 .eq-smle-subgroup { gap: 8px; min-width: 0; }
