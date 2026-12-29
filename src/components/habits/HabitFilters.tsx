@@ -46,8 +46,11 @@ export function HabitFilters(props: HabitFiltersProps) {
         <CalendarDays size={15} aria-hidden="true" />اليوم
       </button>}
       <span className="eq-h-week-chip" data-testid="habit-week-adherence">
-        <bdi dir="ltr" className="eq-ltr-iso eq-tabular">{props.percentage === null ? '—' : props.percentage + '%'}</bdi>
-        <span><bdi className="eq-h-week-completed eq-tabular" dir="ltr">{props.completed}</bdi> من {props.scheduled} هذا الأسبوع</span>
+        <bdi dir="ltr" className="eq-ltr-iso eq-tabular eq-h-week-pct">{props.percentage === null ? '—' : props.percentage + '%'}</bdi>
+        <span className="eq-h-week-sep" aria-hidden="true">·</span>
+        <span className="eq-h-week-ratio">
+          <bdi className="eq-h-week-completed eq-tabular" dir="ltr">{props.completed}</bdi> من <bdi className="eq-tabular" dir="ltr">{props.scheduled}</bdi> هذا الأسبوع
+        </span>
       </span>
       <div className="eq-h-filter-tools">
         <div className="eq-h-search">

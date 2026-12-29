@@ -36,47 +36,75 @@
   --eq-amboss: #0E7B7A;
   --eq-shadow-sm: 0 1px 2px rgba(26, 25, 23, 0.035);
   --eq-shadow-book: 0 4px 24px rgba(26, 25, 23, 0.048);
+  --toast-bg: #1A1917;
+  --toast-text: #FAF8F3;
   --eq-font-sans: 'IBM Plex Sans Arabic', -apple-system, BlinkMacSystemFont, 'SF Arabic', sans-serif;
 }
 
-html[data-theme='dark'] {
-  --eq-bg: #202120;
-  --eq-surface: #292A28;
-  --eq-surface-warm: #252623;
-  --eq-surface-folio: #2D2E2A;
-  --eq-tab: #30312D;
-  --eq-tab-hover: #393A35;
-  --eq-today: #383124;
-  --eq-today-edge: #5A4C33;
-  --eq-border: #454640;
-  --eq-border-soft: #3B3C36;
-  --eq-ink: #F6F4EE;
-  --eq-ink-secondary: #CDC8BC;
-  --eq-ink-muted: #A8A397;
-  --eq-accent: #DFC381;
-  --eq-accent-soft: #403721;
-  --eq-success: #80D8A9;
-  --eq-success-bg: #20382D;
-  --eq-success-bd: #3E664F;
-  --eq-danger: #FF9B93;
-  --eq-danger-bg: #432927;
-  --eq-danger-bd: #794642;
-  --eq-warning: #F5BD72;
-  --eq-warning-bg: #3B3022;
-  --eq-warning-bd: #6E5434;
-  --eq-info: #A4C3FF;
-  --eq-info-bg: #25334C;
-  --eq-info-bd: #446088;
-  --eq-upcoming: #F4A4CA;
-  --eq-upcoming-bg: #442C3A;
-  --eq-upcoming-bd: #794860;
-  --eq-calendar-done: #8BD4B4;
-  --eq-cloze: #ABC4FF;
-  --eq-cloze-bg: #263451;
-  --eq-cloze-bd: #475E8B;
-  --eq-amboss: #80D7D3;
-  --eq-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
-  --eq-shadow-book: 0 4px 24px rgba(0, 0, 0, 0.32);
+/* Dark Mode — ليلي دافئ وذهبي (Warm Night & Gold) */
+:root.dark,
+html[data-theme='dark'],
+[data-theme='dark'] {
+  --bg-app: #151210;
+  --bg-card: #201B18;
+  --bg-subtle: #2A231F;
+  --bg-hover: #352D28;
+  --border-color: #332B26;
+  --border-dashed: #4B4039;
+  --text-primary: #F5EDE4;
+  --text-secondary: #B5A699;
+  --text-muted: #84766B;
+  --primary: #E5B87B;
+  --primary-text: #1C1612;
+  --active-day-bg: #2A231F;
+  --active-day-border: #E5B87B;
+  --toast-bg: #E5B87B;
+  --toast-text: #1C1612;
+  --shadow-card: 0 4px 18px -2px rgba(0, 0, 0, 0.35);
+  --acc-1: #EE7B60;
+  --acc-2: #68A0DF;
+  --acc-3: #56B881;
+  --acc-4: #E5A94C;
+  --acc-5: #DF7696;
+  --acc-6: #B78CE8;
+
+  --eq-bg: var(--bg-app);
+  --eq-surface: var(--bg-card);
+  --eq-surface-warm: var(--bg-subtle);
+  --eq-surface-folio: #1B1714;
+  --eq-tab: var(--bg-subtle);
+  --eq-tab-hover: var(--bg-hover);
+  --eq-today: var(--active-day-bg);
+  --eq-today-edge: color-mix(in srgb, var(--active-day-border) 42%, var(--border-color));
+  --eq-border: var(--border-color);
+  --eq-border-soft: #2A231F;
+  --eq-ink: var(--text-primary);
+  --eq-ink-secondary: var(--text-secondary);
+  --eq-ink-muted: var(--text-muted);
+  --eq-accent: var(--primary);
+  --eq-accent-soft: rgba(229, 184, 123, 0.14);
+  --eq-success: var(--acc-3);
+  --eq-success-bg: rgba(86, 184, 129, 0.15);
+  --eq-success-bd: rgba(86, 184, 129, 0.34);
+  --eq-danger: var(--acc-1);
+  --eq-danger-bg: rgba(238, 123, 96, 0.15);
+  --eq-danger-bd: rgba(238, 123, 96, 0.34);
+  --eq-warning: var(--acc-4);
+  --eq-warning-bg: rgba(229, 169, 76, 0.15);
+  --eq-warning-bd: rgba(229, 169, 76, 0.34);
+  --eq-info: var(--acc-2);
+  --eq-info-bg: rgba(104, 160, 223, 0.15);
+  --eq-info-bd: rgba(104, 160, 223, 0.34);
+  --eq-upcoming: var(--acc-5);
+  --eq-upcoming-bg: rgba(223, 118, 150, 0.15);
+  --eq-upcoming-bd: rgba(223, 118, 150, 0.34);
+  --eq-calendar-done: var(--acc-3);
+  --eq-cloze: var(--acc-2);
+  --eq-cloze-bg: rgba(104, 160, 223, 0.15);
+  --eq-cloze-bd: rgba(104, 160, 223, 0.34);
+  --eq-amboss: #66C2B5;
+  --eq-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.28);
+  --eq-shadow-book: var(--shadow-card);
   --eq-font-sans: 'IBM Plex Sans Arabic', -apple-system, BlinkMacSystemFont, 'SF Arabic', sans-serif;
 }
 

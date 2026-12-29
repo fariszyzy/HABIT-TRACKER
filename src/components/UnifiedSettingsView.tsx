@@ -60,6 +60,7 @@ export interface UnifiedSettingsViewProps {
   focusMode: boolean;
   onToggleFocusMode: () => void;
   celebrations?: { enabled: boolean; setEnabled: (value: boolean) => void };
+  soundEffects?: { enabled: boolean; setEnabled: (value: boolean) => void };
   // Demo / Preview Data Cleanup
   demoData?: {
     habitCount: number;
@@ -577,6 +578,7 @@ function GeneralSettingsSection({
   focusMode,
   onToggleFocusMode,
   celebrations,
+  soundEffects,
   demoData,
 }: {
   themePreference: ThemePreference;
@@ -585,6 +587,7 @@ function GeneralSettingsSection({
   onToggleFocusMode: () => void;
   demoData?: UnifiedSettingsViewProps['demoData'];
   celebrations?: UnifiedSettingsViewProps['celebrations'];
+  soundEffects?: UnifiedSettingsViewProps['soundEffects'];
 }) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showInstallGuide, setShowInstallGuide] = useState(false);
@@ -719,6 +722,21 @@ function GeneralSettingsSection({
                 <input type="checkbox" role="switch" className="anki-switch-input" aria-label="تأثيرات الاحتفال والتحفيز"
                   checked={celebrations.enabled} data-testid="settings-celebrations-toggle"
                   onChange={event => celebrations.setEnabled(event.target.checked)} />
+                <span className="anki-switch-track" aria-hidden="true"><span className="anki-switch-thumb" /></span>
+              </label>
+            </div>
+          </div>}
+
+          {soundEffects && <div className="anki-s-row">
+            <div className="anki-s-row-meta">
+              <span className="anki-s-row-label">الأصوات التفاعلية (كريستال وندى)</span>
+              <span className="anki-s-row-hint">نغمات زجاجية هادئة عند تسجيل الخطوات وإتمام العادات اليومية.</span>
+            </div>
+            <div className="anki-s-row-control">
+              <label className="anki-switch">
+                <input type="checkbox" role="switch" className="anki-switch-input" aria-label="الأصوات التفاعلية (كريستال وندى)"
+                  checked={soundEffects.enabled} data-testid="settings-sound-toggle"
+                  onChange={event => soundEffects.setEnabled(event.target.checked)} />
                 <span className="anki-switch-track" aria-hidden="true"><span className="anki-switch-thumb" /></span>
               </label>
             </div>
@@ -1146,6 +1164,7 @@ export function UnifiedSettingsView({
   focusMode,
   onToggleFocusMode,
   celebrations,
+  soundEffects,
   demoData,
   todayKey,
   habits,
@@ -1212,6 +1231,7 @@ export function UnifiedSettingsView({
               focusMode={focusMode}
               onToggleFocusMode={onToggleFocusMode}
               celebrations={celebrations}
+              soundEffects={soundEffects}
               demoData={demoData}
             />
           )}

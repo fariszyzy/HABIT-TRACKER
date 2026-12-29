@@ -1,6 +1,7 @@
 import { celebrate } from './utils/celebration';
 import { CelebrationOverlay } from './components/ui/CelebrationOverlay';
 import { useCelebrationPreference } from './hooks/useCelebrationPreference';
+import { useSoundPreference } from './hooks/useSoundPreference';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Eraser, Minimize2, Plus } from 'lucide-react';
 import { AppView, TopBar } from './components/TopBar';
@@ -40,6 +41,7 @@ export default function App() {
   useVisualViewport();
   const store = useHabitStore();
   const celebrations = useCelebrationPreference();
+  const soundEffects = useSoundPreference();
   const smle = useSmleStore(store.user, store.authReady, store.todayKey);
   const { theme, preference: themePreference, setPreference: setThemePreference, toggleTheme } = useThemeMode();
   const [activeView, setActiveView] = useState<AppView>('habits');
@@ -560,6 +562,7 @@ export default function App() {
         {activeView === 'settings' && (
           <UnifiedSettingsView
             celebrations={celebrations}
+            soundEffects={soundEffects}
             activeCategory={settingsCategory}
             onCategoryChange={(cat) => {
               setSettingsCategory(cat);

@@ -14,9 +14,12 @@ interface FloatingPopoverProps {
   className?: string;
   testId?: string;
   portalContainer?: HTMLElement;
+  maxHeightCap?: number;
 }
 
-export function FloatingPopover({ open, anchor, onDismiss, children, label, id, className, testId, portalContainer }: FloatingPopoverProps) {
+export function FloatingPopover({
+  open, anchor, onDismiss, children, label, id, className, testId, portalContainer, maxHeightCap,
+}: FloatingPopoverProps) {
   const panel = useRef<HTMLDivElement>(null);
   const container = open && typeof document !== 'undefined'
     ? (portalContainer ?? anchor.current?.closest('dialog[open]') ?? document.body)
@@ -34,17 +37,25 @@ export function FloatingPopover({ open, anchor, onDismiss, children, label, id, 
     function position() {
       if (!element || !trigger || !trigger.isConnected) return;
       const left = viewport?.offsetLeft ?? 0;
-      const top = viewport?.offsetTop ?? 0;
+      const rawTop = viewport?.offsetTop ?? 0;
+      const topbarBottom = !dialog
+        ? Math.max(0, Math.round(document.querySelector('.eq-topbar')?.getBoundingClientRect().bottom ?? 0))
+        : 0;
+      const top = Math.max(rawTop, topbarBottom);
       const right = left + (viewport?.width ?? document.documentElement.clientWidth);
-      const bottom = top + (viewport?.height ?? document.documentElement.clientHeight);
+      const bottom = rawTop + (viewport?.height ?? document.documentElement.clientHeight);
+      const vhCap = maxHeightCap ? Math.min(maxHeightCap, Math.round((bottom - rawTop) * 0.6)) : null;
       element.style.maxWidth = `${Math.max(0, right - left - 16)}px`;
       const bounds = element.getBoundingClientRect();
       const borderHeight = bounds.height - element.clientHeight;
+      const naturalHeight = Math.max(bounds.height, element.scrollHeight + borderHeight);
+      const desiredHeight = vhCap !== null ? Math.min(naturalHeight, vhCap) : naturalHeight;
       const result = placePopover(trigger.getBoundingClientRect(), { left, top, right, bottom },
-        { width: bounds.width, height: Math.max(bounds.height, element.scrollHeight + borderHeight) }, rtl);
+        { width: bounds.width, height: desiredHeight }, rtl);
+      const appliedMaxHeight = vhCap !== null ? Math.min(result.maxHeight, vhCap) : result.maxHeight;
       element.style.left = `${result.left}px`;
       element.style.top = `${result.top}px`;
-      element.style.maxHeight = `${result.maxHeight}px`;
+      element.style.maxHeight = `${Math.max(120, appliedMaxHeight)}px`;
       element.style.visibility = 'visible';
     }
 

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ARABIC_WEEKDAYS, type ElapsedWeekStats, type Habit, type HabitExcusesMap, type HabitProgressMap, type HabitLogsMap } from '../../types/habit';
 import { addDays, computeElapsedWeekStats, getHabitLifecycleState, getWeekdayIndex, getWeekStartKey } from '../../utils/habitEngine';
 import { isPendingHabitCell, type HabitFilter, type HabitSort, type SmlePreviewQueue } from '../../utils/habitPresentation';
+import { subscribeCelebrations } from '../../utils/celebration';
 import type { DayJournalSource } from '../DayJournalEditor';
 import { HabitDayFolio } from './HabitDayFolio';
 import { HabitFilters } from './HabitFilters';
@@ -40,7 +41,32 @@ export function HabitsWorkspace({
   const [search, setSearch] = useState('');
   const [pinnedRows, setPinnedRows] = useState<{ context: string; ids: string[] } | null>(null);
   const [subbarStuck, setSubbarStuck] = useState(false);
+  const [celebratingHabitId, setCelebratingHabitId] = useState<string | null>(null);
+  const [celebratingAllDone, setCelebratingAllDone] = useState(false);
   const subbarRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!active) return;
+    let rowTimer = 0;
+    let dayTimer = 0;
+    const unsubscribe = subscribeCelebrations(event => {
+      if ((event.tier === 'habit-complete' || event.tier === 'all-done') && event.habitId) {
+        window.clearTimeout(rowTimer);
+        setCelebratingHabitId(event.habitId);
+        rowTimer = window.setTimeout(() => setCelebratingHabitId(null), 700);
+      }
+      if (event.tier === 'all-done') {
+        window.clearTimeout(dayTimer);
+        setCelebratingAllDone(true);
+        dayTimer = window.setTimeout(() => setCelebratingAllDone(false), 1800);
+      }
+    });
+    return () => {
+      window.clearTimeout(rowTimer);
+      window.clearTimeout(dayTimer);
+      unsubscribe();
+    };
+  }, [active]);
 
   useEffect(() => {
     if (!active) return;
@@ -163,12 +189,14 @@ export function HabitsWorkspace({
               {group.label && <div className="eq-h-group">{group.label}</div>}
               {group.items.map(habit => <HabitRow key={habit.id} habit={habit} week={week} selected={selected}
                 today={today} logs={logs} excuses={excuses} habitProgress={habitProgress} smle={habit.id === linkedSmleId ? smle : undefined}
+                celebrating={celebratingHabitId === habit.id}
                 onToggle={toggleRow} onAdjust={onAdjust ? adjustRow : undefined} onEdit={onEdit} onLaunchSmle={onLaunchSmle} />)}
             </div>
           ))}
         </div>
         <HabitDayFolio week={week} selected={selected} today={today} habits={habits.filter(habit => !habit.archived)}
-          upcoming={upcoming} journal={journal} journalActive={journalActive} onInspect={onInspect} onEdit={onEdit} />
+          upcoming={upcoming} journal={journal} journalActive={journalActive} celebratingAllDone={celebratingAllDone}
+          onInspect={onInspect} onEdit={onEdit} />
       </div>
     </section>
   );

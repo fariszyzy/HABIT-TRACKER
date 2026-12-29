@@ -31,6 +31,7 @@ export function applyResolvedTheme(resolved: ResolvedTheme, doc: Document | unde
   if (!doc) return;
   const root = doc.documentElement;
   root.setAttribute('data-theme', resolved);
+  root.classList?.toggle?.('dark', resolved === 'dark');
   const color = resolved === 'dark' ? DARK_THEME_COLOR : LIGHT_THEME_COLOR;
   const meta = doc.querySelector('meta[name="theme-color"]');
   if (meta) {

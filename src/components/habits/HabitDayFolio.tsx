@@ -10,7 +10,7 @@ import { isScheduledCell } from './WeekDayTabs';
 
 interface HabitDayFolioProps {
   week: ElapsedWeekStats; selected: string; today: string; habits: Habit[]; upcoming: Habit[];
-  journal: DayJournalSource; journalActive: boolean;
+  journal: DayJournalSource; journalActive: boolean; celebratingAllDone?: boolean;
   onInspect: (dateKey: string) => void; onEdit: (habit: Habit) => void;
 }
 
@@ -28,7 +28,7 @@ function UpcomingCard({ habit, today, onEdit }: { habit: Habit; today: string; o
   );
 }
 
-export function HabitDayFolio({ week, selected, today, habits, upcoming, journal, journalActive, onInspect, onEdit }: HabitDayFolioProps) {
+export function HabitDayFolio({ week, selected, today, habits, upcoming, journal, journalActive, celebratingAllDone, onInspect, onEdit }: HabitDayFolioProps) {
   const day = week.days.find(item => item.dateKey === selected)!;
   const { scheduledCount, completedCount, weekdayIndex, isFuture } = day;
   const weekday = ARABIC_WEEKDAYS[weekdayIndex].full;
@@ -36,6 +36,7 @@ export function HabitDayFolio({ week, selected, today, habits, upcoming, journal
   const contribution = day.contribution ?? completedCount;
   const percentage = isFuture ? null : adherencePercent(contribution, scheduledCount);
   const arabic = new Intl.NumberFormat('ar-u-nu-arab');
+  const isAllDone = percentage === 100 && scheduledCount > 0;
   return (
     <aside className="eq-h-folio" data-testid="habit-day-folio" aria-label={'ملخص ' + weekday}>
       <div className="eq-h-folio-head">
@@ -48,9 +49,16 @@ export function HabitDayFolio({ week, selected, today, habits, upcoming, journal
             </button>
           </div>
         </div>
-        <ProgressRing value={contribution} max={scheduledCount || 1} size={40}
-          tone={percentage === 100 ? 'success' : 'accent'} label="إنجاز اليوم"
-          centerLabel={percentage === null ? '—' : percentage + '%'} />
+        <div
+          className="eq-h-folio-ring"
+          data-testid="habit-day-ring"
+          data-all-done={isAllDone ? 'true' : undefined}
+          data-celebrating={celebratingAllDone ? 'true' : undefined}
+        >
+          <ProgressRing value={contribution} max={scheduledCount || 1} size={40}
+            tone={percentage === 100 ? 'success' : 'accent'} label="إنجاز اليوم"
+            centerLabel={percentage === null ? '—' : percentage + '%'} />
+        </div>
       </div>
       <div className="eq-h-ribbon" data-testid="habit-day-ribbon" aria-hidden="true">
         {ribbon.map(habit => {

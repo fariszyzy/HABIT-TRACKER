@@ -29,7 +29,7 @@ import {
   HABIT_CONSTRAINTS,
 } from '../types/habit';
 import { getDailyTarget, getHabitDayProgress, isHabitDayKey, normalizeHabitDays } from '../utils/habitProgress';
-import { habitCelebration, celebrate, markAllDone } from '../utils/celebration';
+import { habitCelebration, celebrate, markAllDone, notifyHabitUndo } from '../utils/celebration';
 import { SMLE_LINKED_HABIT_ID } from '../types/smle';
 import { formatHabitsCount } from '../utils/arabicGrammar';
 import {
@@ -534,7 +534,16 @@ export function useHabitStore() {
     const live = action !== 'complete' && action !== 'clear';
     const tier = habitCelebration(live && isToday, count, nextCount, target,
       live && isToday && nextCount > count && completed && allDone(next) && markAllDone(dateKey));
-    if (tier) celebrate(tier, habit.color);
+    if (tier) {
+      celebrate(tier, habit.color, {
+        habitId,
+        habitTitle: habit.title,
+        step: nextCount,
+        target,
+      });
+    } else if (live && nextCount < count) {
+      notifyHabitUndo();
+    }
     if (!live && isToday && completed && allDone(next)) markAllDone(dateKey);
     return completed;
   }, [changeLocalData, todayKey]);

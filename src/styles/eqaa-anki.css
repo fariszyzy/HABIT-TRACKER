@@ -428,8 +428,8 @@
   --anki-shadow-card: var(--eq-shadow-sm);
 }
 html[data-theme='dark'] :is(.eq-anki-ws, .eq-anki-editor, .eq-anki-overlay, .eq-anki-settings) {
-  --eq-anki-cta: #151613;
-  --eq-anki-cta-text: var(--eq-ink);
+  --eq-anki-cta: var(--primary);
+  --eq-anki-cta-text: var(--primary-text);
 }
 .eq-anki-ws .eq-anki-reveal, .eq-anki-ws .eq-anki-resource-pill[aria-expanded='true'],
 .eq-anki-ws .eq-anki-resource-pill[aria-pressed='true'] { border-color: var(--eq-border); }

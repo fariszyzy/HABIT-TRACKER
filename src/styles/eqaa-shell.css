@@ -99,6 +99,19 @@ html[data-eq-scroll-locked] :is(.eq-main, .eq-anki-scroll) { overflow: hidden; }
 .eq-ibtn:is(:hover, [aria-current='page']) { background: var(--eq-tab); color: var(--eq-ink); }
 .eq-cta { gap: .35rem; padding-inline: .65rem; background: var(--eq-ink); color: var(--eq-surface); white-space: nowrap; }
 .eq-cta:hover { background: var(--eq-ink-secondary); }
+html[data-theme='dark'] .eq-topbar {
+  background: var(--bg-card);
+  border-bottom-color: var(--border-color);
+}
+html[data-theme='dark'] .eq-brand-mark,
+html[data-theme='dark'] .eq-cta {
+  background: var(--primary);
+  color: var(--primary-text);
+}
+html[data-theme='dark'] .eq-cta:hover {
+  background: color-mix(in srgb, var(--primary) 88%, #fff);
+  color: var(--primary-text);
+}
 .eq-offline { gap: .3rem; color: var(--eq-ink-secondary); font-size: .75rem; }
 .eq-offline svg { color: var(--eq-warning); }
 .eq-offline-floating {
