@@ -27,6 +27,10 @@ function splitDeckPath(deckName: string): string[] {
     .filter(Boolean);
 }
 
+export function normalizeDeckPath(deckName: string): string {
+  return splitDeckPath(deckName).join('::');
+}
+
 function compareNodes(a: DeckTreeNode, b: DeckTreeNode): number {
   const byName = a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true });
   if (byName !== 0) return byName;
@@ -92,9 +96,8 @@ export function buildDeckTree(
   const allPaths = new Set<string>();
 
   for (const deck of decks) {
-    const segments = splitDeckPath(deck.deckName);
-    if (segments.length === 0) continue;
-    const normalizedPath = segments.join('::');
+    const normalizedPath = normalizeDeckPath(deck.deckName);
+    if (!normalizedPath) continue;
     allPaths.add(normalizedPath);
     if (dueCards === undefined) {
       const count = Math.max(0, deck.dueCount ?? 0);
@@ -109,9 +112,8 @@ export function buildDeckTree(
 
   if (dueCards !== undefined) {
     for (const card of dueCards) {
-      const segments = splitDeckPath(card.deckName);
-      if (segments.length === 0) continue;
-      const normalizedPath = segments.join('::');
+      const normalizedPath = normalizeDeckPath(card.deckName);
+      if (!normalizedPath) continue;
       allPaths.add(normalizedPath);
       directDueByPath.set(normalizedPath, (directDueByPath.get(normalizedPath) ?? 0) + 1);
     }
@@ -199,7 +201,7 @@ export function getDeckDisplayName(deckPath: string): string {
  * Finds a deck tree node by path, normalizing whitespace around "::" separators.
  */
 export function findDeckNode(nodes: DeckTreeNode[], path: string): DeckTreeNode | undefined {
-  const normalizedPath = splitDeckPath(path).join('::');
+  const normalizedPath = normalizeDeckPath(path);
   if (!normalizedPath) return undefined;
   for (const node of nodes) {
     if (node.path === normalizedPath) return node;

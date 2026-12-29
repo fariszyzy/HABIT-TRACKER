@@ -128,37 +128,33 @@ function makeAnkiStoreWithListing(): ReturnType<typeof useAnkiStore> {
 }
 
 describe('Wave 1 Track 3 layout & deck picker regression suite', () => {
-  it('Item 4: .eq-app uses min-h-[100dvh] and .eq-main drops unconditional 4rem bottom padding', () => {
+  it('Item 4: the bounded shell delegates vertical scroll to the main workspace', () => {
     const app = read('src/App.tsx');
     const shell = read('src/styles/eqaa-shell.css');
-    assert.match(app, /eq-app min-h-\[100dvh\]/);
-    assert.doesNotMatch(app, /eq-app min-h-screen/);
-    assert.doesNotMatch(shell, /padding-bottom:\s*calc\(4rem/);
-    assert.match(shell, /padding-bottom:\s*calc\(max\(16px,\s*env\(safe-area-inset-bottom\)\)/);
+    const anki = read('src/styles/eqaa-anki.css');
+
+    assert.match(shell, /\.eq-app\s*\{[^}]*height:\s*var\(--app-vv-height, 100dvh\);[^}]*overflow:\s*clip/s);
+    assert.match(shell, /\.eq-main\s*\{[^}]*min-height:\s*0;[^}]*overflow-y:\s*auto;[^}]*overscroll-behavior-y:\s*contain/s);
+    assert.doesNotMatch(shell, /--app-kb-page-inset/);
+    assert.match(anki, /\.eq-main\.eq-anki-main\s*\{[^}]*overflow:\s*hidden/s);
+    assert.match(anki, /\.eq-anki-scroll\s*\{[^}]*overflow-y:\s*auto/s);
+    assert.match(app, /mainRef\.current\.scrollTop = 0/);
   });
 
-  it('Item 5: TopBar rounds height, sets --eq-topbar-height: 0px in Focus Mode, and subbars/us-nav stay sticky', () => {
-    const topbar = read('src/components/TopBar.tsx');
+  it('Item 5: TopBar stays in shell layout and workspace navigation sticks within main', () => {
     const app = read('src/App.tsx');
     const smle = read('src/styles/eqaa-smle.css');
     const tl = read('src/styles/eqaa-timeline.css');
     const indexCss = read('src/index.css');
     const shell = read('src/styles/eqaa-shell.css');
 
-    assert.match(topbar, /Math\.round\(header\.getBoundingClientRect\(\)\.height\)/);
-    assert.match(app, /setProperty\('--eq-topbar-height',\s*'0px'\)/);
-    assert.match(smle, /\.eq-smle-subbar\s*\{[^}]*position:\s*sticky/s);
-    assert.match(smle, /top:\s*var\(--eq-topbar-height,/);
-    assert.match(smle, /z-index:\s*20/);
-    assert.match(smle, /\.eq-smle-book\[data-many='true'\][^{]*\{[^}]*var\(--eq-topbar-height/s);
-    assert.doesNotMatch(smle, /100dvh\s*-\s*180px/);
-    assert.match(tl, /\.eq-tl-subbar\s*\{[^}]*position:\s*sticky/s);
-    assert.match(tl, /top:\s*var\(--eq-topbar-height,/);
-    assert.match(tl, /z-index:\s*20/);
-    assert.match(indexCss, /\.us-nav\s*\{[^}]*top:\s*calc\(var\(--eq-topbar-height,\s*53px\)\s*\+\s*16px\)/s);
-    assert.doesNotMatch(indexCss, /\.us-nav\s*\{[^}]*top:\s*84px/s);
-    assert.match(shell, /\.eq-topbar\s*\{[^}]*position:\s*fixed/s);
-    assert.match(shell, /\.eq-topbar\s*\{[^}]*z-index:\s*30/s);
+    assert.match(app, /\{!focusMode && \(\s*<TopBar/);
+    assert.match(shell, /\.eq-topbar\s*\{[^}]*flex:\s*0 0 auto;[^}]*z-index:\s*30/s);
+    assert.doesNotMatch(shell, /\.eq-topbar\s*\{[^}]*position:\s*fixed/s);
+    assert.match(smle, /\.eq-smle-subbar\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;[^}]*z-index:\s*20/s);
+    assert.match(smle, /\.eq-smle-book\[data-many='true'\]\s*\{[^}]*100cqh/s);
+    assert.match(tl, /\.eq-tl-subbar\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;[^}]*z-index:\s*20/s);
+    assert.match(indexCss, /\.us-nav\s*\{[^}]*position:\s*sticky;[^}]*top:\s*16px/s);
   });
 
   it('Item 6: AnkiSettingsView replaces flat select with preAggregated hierarchical AnkiDeckPicker', () => {
@@ -180,16 +176,16 @@ describe('Wave 1 Track 3 layout & deck picker regression suite', () => {
     assert.match(html, /120 نشطة/);
   });
 
-  it('Item 7: detects iPadOS desktop UA, reserves physical top-left 88px clearance, and collapses SMLE CTA label', () => {
+  it('Item 7: scopes window controls to touch app windows', () => {
     const app = read('src/App.tsx');
     const shell = read('src/styles/eqaa-shell.css');
     const ankiCss = read('src/styles/eqaa-anki.css');
 
-    assert.match(app, /data-ipados=/);
-    assert.match(app, /MacIntel/);
-    assert.match(app, /maxTouchPoints\s*>\s*1/);
     assert.match(app, /className="eq-cta-label">إضافة محاضرة<\/span>/);
-    assert.match(shell, /padding-left:\s*max\(88px,\s*env\(safe-area-inset-left\)\)/);
+    assert.match(shell, /--eq-window-controls-top:\s*0px/);
+    assert.match(shell, /\(pointer: coarse\) and \(display-mode: standalone\)/);
+    assert.match(shell, /\.eq-topbar\s*\{[^}]*padding-top:\s*env\(safe-area-inset-top\)/s);
+    assert.match(shell, /@media \(width < 980px\)\s*\{\s*\.eq-topbar \.eq-cta-label/);
     assert.match(ankiCss, /\.eq-anki-rim[\s\S]*flex-wrap:\s*wrap/);
   });
 

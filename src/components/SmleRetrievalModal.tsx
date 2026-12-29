@@ -165,7 +165,7 @@ function RetrievalSession({ lecture, settings, todayKey, onClose, onSubmitReview
   };
 
   const content = (
-    <dialog dir="rtl" ref={dialog} className="eq-smle-retrieval" aria-labelledby="smle-retrieval-title"
+    <dialog dir="rtl" ref={dialog} className="eq-native-modal eq-smle-retrieval" aria-labelledby="smle-retrieval-title"
       onCancel={event => { event.preventDefault(); dismiss(); }}
       onKeyDown={event => dismissOnEscape(event.nativeEvent, dismiss)}
       onClick={event => { if (event.target === event.currentTarget) dismiss(); }}>
@@ -185,7 +185,7 @@ function RetrievalSession({ lecture, settings, todayKey, onClose, onSubmitReview
           <span aria-current={step === 1 ? 'step' : undefined}>١ · الاسترجاع النشط</span>
           <span aria-current={step === 2 ? 'step' : undefined}>٢ · تقييم FSRS</span>
         </div>
-        <div className="eq-smle-retrieval-body">
+        <div className="eq-smle-retrieval-body eq-form-scroll">
           {error && <p role="alert" className="eq-smle-alert">{error}</p>}
           {step === 1 ? <>
             <div className="eq-smle-segment" role="tablist" aria-label="نمط الاسترجاع النشط">

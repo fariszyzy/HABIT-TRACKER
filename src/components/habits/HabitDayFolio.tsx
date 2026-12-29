@@ -1,3 +1,4 @@
+import { adherencePercent, progressRatio } from '../../utils/habitProgress';
 import type { CSSProperties } from 'react';
 import { ArrowUpLeft, Rocket } from 'lucide-react';
 import { ARABIC_WEEKDAYS, type ElapsedWeekStats, type Habit } from '../../types/habit';
@@ -32,28 +33,33 @@ export function HabitDayFolio({ week, selected, today, habits, upcoming, journal
   const { scheduledCount, completedCount, weekdayIndex, isFuture } = day;
   const weekday = ARABIC_WEEKDAYS[weekdayIndex].full;
   const ribbon = habits.filter(habit => isScheduledCell(week.perHabit[habit.id].cells[selected]));
-  const percentage = !isFuture && scheduledCount > 0 ? Math.round(100 * completedCount / scheduledCount) : null;
+  const contribution = day.contribution ?? completedCount;
+  const percentage = isFuture ? null : adherencePercent(contribution, scheduledCount);
+  const arabic = new Intl.NumberFormat('ar-u-nu-arab');
   return (
     <aside className="eq-h-folio" data-testid="habit-day-folio" aria-label={'ملخص ' + weekday}>
       <div className="eq-h-folio-head">
         <div>
           <h2>{weekday} {formatArabicShortDate(selected)}</h2>
           <div className="eq-h-folio-count">
-            <p>{isFuture ? `عادات مجدولة: ${scheduledCount}` : `أنجزت ${completedCount} من ${scheduledCount} عادات`}</p>
+            <p>{isFuture ? `عادات مجدولة: ${scheduledCount}` : `${arabic.format(completedCount)} من ${arabic.format(scheduledCount)} مكتملة`}</p>
             <button type="button" className="eq-h-inline-action" onClick={() => onInspect(selected)}>
               تفاصيل اليوم <ArrowUpLeft size={12} aria-hidden="true" />
             </button>
           </div>
         </div>
-        <ProgressRing value={completedCount} max={scheduledCount || 1} size={40}
+        <ProgressRing value={contribution} max={scheduledCount || 1} size={40}
           tone={percentage === 100 ? 'success' : 'accent'} label="إنجاز اليوم"
           centerLabel={percentage === null ? '—' : percentage + '%'} />
       </div>
       <div className="eq-h-ribbon" data-testid="habit-day-ribbon" aria-hidden="true">
         {ribbon.map(habit => {
-          const status = week.perHabit[habit.id].cells[selected];
+          const { cells, progress } = week.perHabit[habit.id];
+          const status = cells[selected];
+          const entry = progress?.[selected];
           return <span key={habit.id} data-status={isFuture ? 'upcoming' : status}
-            title={habit.title} style={{ '--eq-h-color': habit.color } as CSSProperties} />;
+            title={habit.title} style={{ '--eq-h-color': habit.color,
+              '--eq-h-progress': entry ? progressRatio(entry) * 100 + '%' : '0%' } as CSSProperties} />;
         })}
       </div>
       <DayJournalEditor dateKey={selected} source={journal} active={journalActive} />

@@ -1,3 +1,5 @@
+import { getHabitDayProgress, progressRatio } from '../utils/habitProgress';
+import { HabitCountAction } from './habits/HabitCountAction';
 import { useMemo, useState } from 'react';
 import { Pencil } from 'lucide-react';
 import {
@@ -6,6 +8,7 @@ import {
   HabitExcusesMap,
   HabitLogNotesMap,
   HabitLogsMap,
+  HabitProgressMap,
   HABIT_CONSTRAINTS,
 } from '../types/habit';
 import {
@@ -26,6 +29,8 @@ export interface DayDetailDrawerProps {
   todayKey: string;
   habits: Habit[];
   logs: HabitLogsMap;
+  habitProgress?: HabitProgressMap;
+  onAdjust?: (habitId: string, dateKey: string, delta: 1 | -1) => void;
   excuses: HabitExcusesMap;
   logNotes: HabitLogNotesMap;
   journal: DayJournalSource;
@@ -41,6 +46,8 @@ function DayDetailDrawerContent({
   todayKey,
   habits,
   logs,
+  habitProgress,
+  onAdjust,
   excuses,
   logNotes,
   journal,
@@ -57,8 +64,8 @@ function DayDetailDrawerContent({
   const [savingNote, setSavingNote] = useState(false);
 
   const snap = useMemo(
-    () => computeDaySnapshot(habits, logs, dateKey, excuses),
-    [habits, logs, dateKey, excuses]
+    () => computeDaySnapshot(habits, logs, dateKey, excuses, habitProgress),
+    [habits, logs, dateKey, excuses, habitProgress]
   );
 
   const isFuture = dateKey > todayKey;
@@ -97,7 +104,10 @@ function DayDetailDrawerContent({
 
   const renderRow = (habit: Habit) => {
     const logKey = makeLogKey(habit.id, dateKey);
-    const isDone = Boolean(logs[logKey]);
+    const progress = isFuture ? getHabitDayProgress(habit, dateKey, {}) : snap.progressByHabit[habit.id]
+      ?? getHabitDayProgress(habit, dateKey, {});
+    const multi = progress.target > 1;
+    const isDone = progress.count === progress.target;
     const isFrozen = !isDone && Boolean(excuses[logKey]);
     const isQuit = habit.habitType === 'quit';
     const note = logNotes[logKey] || '';
@@ -107,23 +117,24 @@ function DayDetailDrawerContent({
       <div
         key={habit.id}
         data-testid={`day-drawer-item-${habit.id}`}
+        data-counted={multi}
         className={`eq-h-dh-item ${isDone ? 'done' : ''}`}
         style={{ ['--eq-h-color' as string]: habit.color }}
       >
         <div className="eq-h-dh-top">
           <div className="eq-h-dh-main">
-            <button
+            {multi ? <HabitCountAction habit={habit} progress={progress} disabled={isFuture || isFrozen || !onAdjust}
+              frozen={isFrozen} onAdjust={delta => onAdjust?.(habit.id, dateKey, delta)} /> : <button
               type="button"
               disabled={isFuture}
               className={`eq-h-dot-btn ${dotClass}`}
-              style={{ width: 32, height: 32, borderRadius: 10, flexShrink: 0 }}
               data-testid={`day-drawer-toggle-${habit.id}`}
               aria-label={`${isDone ? 'إلغاء' : 'تسجيل'} ${habit.title}`}
               aria-pressed={isDone}
               onClick={() => onToggleDay(habit.id, dateKey)}
             >
               {isDone ? (isQuit ? <QuitShieldIcon className="w-4 h-4" filled /> : '✓') : isFrozen ? '❄️' : '+'}
-            </button>
+            </button>}
             <div className="min-w-0">
               <div className="eq-h-dh-title">{habit.title}</div>
               <div className="eq-h-dh-sub">
@@ -134,19 +145,19 @@ function DayDetailDrawerContent({
           </div>
 
           <div className="eq-h-dh-actions">
-            {!isFuture && !isDone && (
-              <button
-                type="button"
-                className={`eq-h-mini-act ${isFrozen ? 'frozen-on' : ''}`}
-                data-testid={`day-drawer-freeze-${habit.id}`}
-                aria-label={isFrozen ? `إلغاء تجميد ${habit.title}` : `تجميد ${habit.title}`}
-                aria-pressed={isFrozen}
-                title="تجميد اليوم"
-                onClick={() => onToggleExcused(habit.id, dateKey)}
-              >
-                ❄️
-              </button>
-            )}
+            <button
+              type="button"
+              className={`eq-h-mini-act ${isFrozen ? 'frozen-on' : ''}`}
+              data-testid={`day-drawer-freeze-${habit.id}`}
+              disabled={isFuture || (!multi && isDone)}
+              data-slot-hidden={isFuture || (!multi && isDone)}
+              aria-label={isFrozen ? `إلغاء تجميد ${habit.title}` : `تجميد ${habit.title}`}
+              aria-pressed={isFrozen}
+              title="تجميد اليوم"
+              onClick={() => onToggleExcused(habit.id, dateKey)}
+            >
+              ❄️
+            </button>
             <button
               type="button"
               className="eq-h-mini-act"
@@ -224,13 +235,11 @@ function DayDetailDrawerContent({
         {!isFuture && snap.dueHabits.length > 0 && (
           <div className="eq-h-day-progress-bar" aria-hidden="true">
             {snap.dueHabits.map((h) => {
-              const lk = makeLogKey(h.id, dateKey);
-              const bg = logs[lk]
-                ? h.color
-                : excuses[lk]
-                  ? 'var(--eq-info-bd)'
-                  : 'var(--eq-border)';
-              return <span key={h.id} style={{ backgroundColor: bg }} />;
+              const entry = snap.progressByHabit[h.id];
+              const fill = entry ? progressRatio(entry) * 100 : 0;
+              const bg = excuses[makeLogKey(h.id, dateKey)] && !entry ? 'var(--eq-info-bd)'
+                : `linear-gradient(to left, ${h.color} ${fill}%, var(--eq-border) ${fill}%)`;
+              return <span key={h.id} style={{ background: bg }} />;
             })}
           </div>
         )}

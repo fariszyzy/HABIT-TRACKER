@@ -675,7 +675,7 @@ function CardFrame({
   onAmbossOutsideClick?: () => void;
   onAmbossEscape?: () => boolean;
   onAmbossCycle?: (direction: 'next' | 'prev') => boolean;
-  registerFrame?: (frameId: string, iframe: HTMLIFrameElement | null, phraseLookup?: Map<string, AmbossRecognizedPhrase>) => void;
+  registerFrame?: (frameId: string, iframe: HTMLIFrameElement | null, phraseLookup?: Map<HTMLElement, AmbossRecognizedPhrase>) => void;
   lastTouchAtRef?: React.MutableRefObject<number>;
 }) {
   const iframe = useRef<HTMLIFrameElement>(null);
@@ -689,7 +689,7 @@ function CardFrame({
   const ambossAbortRef = useRef<AbortController | undefined>(undefined);
   const ambossPrefetchAbortRef = useRef<AbortController | undefined>(undefined);
   const ambossDetachRef = useRef<(() => void) | undefined>(undefined);
-  const ambossPhrasesByIdRef = useRef<Map<string, AmbossRecognizedPhrase>>(new Map());
+  const ambossMarkerPhrasesRef = useRef<Map<HTMLElement, AmbossRecognizedPhrase>>(new Map());
   const ambossScanSeqRef = useRef(0);
   const ambossRevealVerRef = useRef(0);
   const ambossGenKeyRef = useRef('');
@@ -788,24 +788,16 @@ function CardFrame({
       setAmbossHitboxes(prev => (prev.length ? [] : prev));
       return;
     }
-    const phraseMap = ambossPhrasesByIdRef.current;
+    const phraseMap = ambossMarkerPhrasesRef.current;
     const next: AmbossHitbox[] = [];
     let markerIdx = 0;
     for (const marker of doc.querySelectorAll<HTMLElement>('.ht-amboss-marker')) {
       if (!marker.isConnected || marker.closest('.ht-covered, [aria-hidden="true"]')) continue;
       const collapsedDetails = marker.closest('details:not([open])');
       if (collapsedDetails && !marker.closest('summary')) continue;
-      const pgId = marker.getAttribute('data-ht-amboss-guid') ?? '';
-      const term = marker.getAttribute('data-ht-amboss-term') ?? marker.textContent ?? '';
-      const phrase = phraseMap.get(pgId) ?? {
-        term,
-        phraseGroupId: pgId,
-        articleId: '',
-        articleTitle: term,
-        anchorId: null,
-        sectionTitle: null,
-        hasPhraseGroup: Boolean(pgId),
-      };
+      const phrase = phraseMap.get(marker);
+      if (!phrase) continue;
+      const pgId = phrase.phraseGroupId;
       const rects = marker.getClientRects();
       let rectIdx = 0;
       for (const rect of rects) {
@@ -850,7 +842,7 @@ function CardFrame({
     ambossPrefetchAbortRef.current = undefined;
     ambossDetachRef.current?.();
     ambossDetachRef.current = undefined;
-    ambossPhrasesByIdRef.current.clear();
+    ambossMarkerPhrasesRef.current.clear();
     if (ambossMeasureRafRef.current !== undefined) {
       cancelAnimationFrame(ambossMeasureRafRef.current);
       ambossMeasureRafRef.current = undefined;
@@ -921,9 +913,7 @@ function CardFrame({
       ambossRef.current?.onStatusChange?.('ready');
       if (!result.phrases.length) return;
 
-      const phraseMap = ambossPhrasesByIdRef.current;
-      phraseMap.clear();
-      for (const p of result.phrases) phraseMap.set(p.phraseGroupId, p);
+      const phraseMap = ambossMarkerPhrasesRef.current;
 
       ambossDetachRef.current = applyAmbossHighlights(doc, result.phrases, {
         highlightColor: ambossRef.current?.settings.highlightColor ?? '#0fcad4',
@@ -931,6 +921,7 @@ function CardFrame({
         // iframes without script execution. Parent-DOM overlay <button> hitboxes handle all taps,
         // clicks, keyboard focus, and desktop hover so events never rely on iframe JS or double-fire.
         attachListeners: false,
+        onHighlight: (phrase, marker) => phraseMap.set(marker, phrase),
         onSelect: () => {},
         onHoverLeave: () => {
           onAmbossHoverLeaveRef.current?.();
@@ -950,7 +941,7 @@ function CardFrame({
         ambossPrefetchAbortRef.current = prefetchController;
         void prefetchAmbossDefinitions({
           profileId: liveCfg.profileId,
-          phrases: result.phrases,
+          phrases: [...phraseMap.values()],
           credential: liveCfg.credential,
           signal: prefetchController.signal,
           concurrency: 3,
@@ -1125,7 +1116,7 @@ function CardFrame({
               if (!doc?.body) return;
               syncCardSurfaceAndContrast(doc);
               ambossDocLoadedRef.current = true;
-              registerFrameRef.current?.(frameId, iframe.current, ambossPhrasesByIdRef.current);
+              registerFrameRef.current?.(frameId, iframe.current, ambossMarkerPhrasesRef.current);
               cleanupDocListeners.current?.();
               cleanupDocListeners.current = undefined;
               updateControls();
@@ -1221,8 +1212,10 @@ function CardFrame({
               const onFrameScroll = () => {
                 scheduleAmbossHitboxMeasure();
               };
+              let resizeFrame = 0;
               frameWin?.addEventListener('scroll', onFrameScroll, { passive: true });
               cleanupDocListeners.current = () => {
+                cancelAnimationFrame(resizeFrame);
                 doc.removeEventListener('pointerdown', onDocPointerDown);
                 doc.removeEventListener('click', onDocClickDirect);
                 doc.removeEventListener('keydown', onDocKeyDownCapture, true);
@@ -1239,7 +1232,10 @@ function CardFrame({
                 });
               };
               sizeFrameRef.current = size;
-              syncSize.current = new ResizeObserver(size);
+              syncSize.current = new ResizeObserver(() => {
+                cancelAnimationFrame(resizeFrame);
+                resizeFrame = requestAnimationFrame(size);
+              });
               syncSize.current.observe(doc.body);
               if (iframe.current) syncSize.current.observe(iframe.current);
               size();
@@ -2036,7 +2032,7 @@ export function AnkiRichCard({
   const hoverOpenTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const hoverCloseTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const frameElementsRef = useRef<Map<string, HTMLIFrameElement>>(new Map());
-  const framePhrasesRef = useRef<Map<string, Map<string, AmbossRecognizedPhrase>>>(new Map());
+  const framePhrasesRef = useRef<Map<string, Map<HTMLElement, AmbossRecognizedPhrase>>>(new Map());
   const lastTouchAtRef = useRef<number>(-Infinity);
   const ambossConfigRef = useRef(amboss);
   ambossConfigRef.current = amboss;
@@ -2143,7 +2139,7 @@ export function AnkiRichCard({
   const registerAmbossFrame = useCallback((
     id: string,
     el: HTMLIFrameElement | null,
-    phraseLookup?: Map<string, AmbossRecognizedPhrase>,
+    phraseLookup?: Map<HTMLElement, AmbossRecognizedPhrase>,
   ) => {
     if (!el) {
       frameElementsRef.current.delete(id);
@@ -2348,17 +2344,8 @@ export function AnkiRichCard({
       const lookup = framePhrasesRef.current.get(id);
       for (const node of doc.querySelectorAll<HTMLElement>('.ht-amboss-marker')) {
         if (!node.isConnected || node.closest('[aria-hidden="true"], .ht-covered')) continue;
-        const pgId = node.getAttribute('data-ht-amboss-guid') ?? '';
-        const term = node.getAttribute('data-ht-amboss-term') ?? node.textContent ?? '';
-        const phrase = lookup?.get(pgId) ?? {
-          term,
-          phraseGroupId: pgId,
-          articleId: '',
-          articleTitle: term,
-          anchorId: null,
-          sectionTitle: null,
-          hasPhraseGroup: Boolean(pgId),
-        };
+        const phrase = lookup?.get(node);
+        if (!phrase) continue;
         items.push({ el: node, frame, phrase });
       }
     }

@@ -193,25 +193,30 @@ export async function connectBridgeSession(
   suppliedToken: string,
   remember: boolean,
   readDecks: typeof readBridgeDecks = readBridgeDecks,
+  signal?: AbortSignal,
 ): Promise<BridgeConnectResult> {
   const url = validateAnkiBridgeUrl(rawUrl);
   if (!url.valid) throw new Error('أدخل عنوان HTTPS للجسر أو عنوان HTTP محلياً.');
   const trimmed = suppliedToken.trim();
   const saved = trimmed ? '' : (await db.savedBridgeToken()).trim();
   const effectiveToken = trimmed || saved;
+  signal?.throwIfAborted();
   if (!effectiveToken) throw new BridgeError('أدخل رابط الجسر ورمز الجهاز أولاً.');
 
   let decks: BridgeDecks;
   try {
     decks = await readDecks(url.normalized, effectiveToken);
   } catch (failure) {
+    signal?.throwIfAborted();
     if (isUnauthorizedBridgeError(failure)) {
       await db.clearBridgeTokenIfMatches(effectiveToken);
     }
     throw failure;
   }
 
+  signal?.throwIfAborted();
   await db.updateConnection({ url: url.normalized, rememberBridgeToken: remember });
+  signal?.throwIfAborted();
   if (remember) await db.saveBridgeToken(effectiveToken);
   else await db.clearBridgeToken();
   return { url: url.normalized, token: effectiveToken, listing: decks, hasSavedToken: remember };

@@ -1,11 +1,12 @@
 import { selectSmleQueue } from './smlePresentation';
-import type { CellStatus, Habit, HabitExcusesMap, HabitLogsMap } from '../types/habit';
+import type { CellStatus, Habit, HabitExcusesMap, HabitLogsMap, HabitProgressMap } from '../types/habit';
 import type { LectureTopic } from '../types/smle';
 import { computeHabitDurationProgress } from './habitEngine';
 
 export interface HaloCell {
   status: CellStatus;
   isFuture: boolean;
+  ratio?: number;
 }
 
 type HaloKind = 'daily' | 'skip';
@@ -24,12 +25,13 @@ export function computeHabitHaloRuns(cells: readonly HaloCell[]): HabitHalo[] {
     before: null, after: null, position: null, bridgedRest: false, bridgedExcuse: false,
   }));
   let previousCompletion = -1;
-  cells.forEach(({ status, isFuture }, index) => {
-    if (isFuture || (status !== 'completed' && status !== 'rest' && status !== 'excused')) {
+  cells.forEach(({ status, isFuture, ratio = 0 }, index) => {
+    const qualifies = status === 'completed' || (isPendingHabitCell(status) && ratio >= .5);
+    if (isFuture || (!qualifies && status !== 'rest' && status !== 'excused')) {
       previousCompletion = -1;
       return;
     }
-    if (status !== 'completed') return;
+    if (!qualifies) return;
     if (previousCompletion >= 0) {
       const kind = index === previousCompletion + 1 ? 'daily' : 'skip';
       for (let day = previousCompletion; day < index; day++) {
@@ -49,10 +51,10 @@ export function computeHabitHaloRuns(cells: readonly HaloCell[]): HabitHalo[] {
 }
 
 export function getFiniteHabitPill(
-  habit: Habit, logs: HabitLogsMap, todayKey: string, excuses: HabitExcusesMap = {},
+  habit: Habit, logs: HabitLogsMap, todayKey: string, excuses: HabitExcusesMap = {}, habitProgress?: HabitProgressMap,
 ) {
   if (!habit.endDate) return null;
-  const progress = computeHabitDurationProgress(habit, logs, todayKey, excuses);
+  const progress = computeHabitDurationProgress(habit, logs, todayKey, excuses, habitProgress);
   if (progress.state !== 'active' || progress.daysRemaining === null) return null;
   return { daysRemaining: progress.daysRemaining, urgent: progress.daysRemaining <= 1 };
 }

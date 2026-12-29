@@ -250,12 +250,78 @@ function normalizeActiveColor(raw: string | null | undefined, kind: 'fg' | 'bg')
   return raw.trim();
 }
 
-function readActiveFormats(el: HTMLElement | null, range: Range | null): ActiveFormatState {
+type InlineFormat = 'bold' | 'italic' | 'underline';
+type InlineFormats = Pick<ActiveFormatState, InlineFormat>;
+
+function caretInsertionNode(range: Range): Node {
+  let node = range.startContainer;
+  const atEnd = range.startOffset === node.childNodes.length;
+  if (node.nodeType === 1 && node.childNodes.length) {
+    node = node.childNodes[atEnd ? range.startOffset - 1 : range.startOffset];
+    while (node.childNodes.length) {
+      node = node.childNodes[atEnd ? node.childNodes.length - 1 : 0];
+    }
+  }
+  return node;
+}
+
+function readInlineFormats(el: HTMLElement, node: Node): InlineFormats {
+  let bold: boolean | undefined;
+  let italic: boolean | undefined;
+  let underline = false;
+  for (let current: Node | null = node; current && current !== el; current = current.parentNode) {
+    if (current.nodeType !== 1) continue;
+    const element = current as HTMLElement;
+    const tag = element.tagName.toUpperCase();
+    const style = element.style;
+    const computed = el.ownerDocument.defaultView?.getComputedStyle(element);
+    const weight = style?.fontWeight;
+    const slant = style?.fontStyle;
+    if (bold === undefined) {
+      if (weight === 'normal' || /^\d+$/.test(weight ?? '')) bold = Number(weight) >= 600;
+      else if (tag === 'B' || tag === 'STRONG' || weight === 'bold' || weight === 'bolder'
+        || computed?.fontWeight === 'bold' || Number(computed?.fontWeight) >= 600) bold = true;
+    }
+    if (italic === undefined) {
+      if (slant === 'normal') italic = false;
+      else if (tag === 'I' || tag === 'EM' || /^(?:italic|oblique)\b/.test(slant || computed?.fontStyle || '')) italic = true;
+    }
+    underline ||= tag === 'U' || /\bunderline\b/.test(style?.textDecoration || computed?.textDecorationLine || '');
+    if (bold !== undefined && italic !== undefined && underline) break;
+  }
+  return { bold: bold ?? false, italic: italic ?? false, underline };
+}
+
+function readRangeInlineFormats(el: HTMLElement, range: Range | null): InlineFormats {
+  if (range?.collapsed) return readInlineFormats(el, caretInsertionNode(range));
+  let formats: InlineFormats | undefined;
+  if (range) {
+    const walker = el.ownerDocument.createTreeWalker(range.commonAncestorContainer, 4 /* SHOW_TEXT */);
+    // TreeWalker skips its root, which can itself be the selected text node.
+    let node = walker.root.nodeType === 3 ? walker.root : walker.nextNode();
+    for (; node; node = walker.nextNode()) {
+      if (!range.intersectsNode(node)) continue;
+      const text = (node as Text).data;
+      const start = node === range.startContainer ? range.startOffset : 0;
+      const end = node === range.endContainer ? range.endOffset : text.length;
+      if (!text.slice(start, end).trim()) continue;
+      const next = readInlineFormats(el, node);
+      formats = formats ? {
+        bold: formats.bold && next.bold,
+        italic: formats.italic && next.italic,
+        underline: formats.underline && next.underline,
+      } : next;
+      if (!formats.bold && !formats.italic && !formats.underline) break;
+    }
+  }
+  return formats ?? { bold: queryCmdStateSafe('bold'), italic: queryCmdStateSafe('italic'), underline: queryCmdStateSafe('underline') };
+}
+
+export function readActiveFormats(el: HTMLElement | null, range: Range | null): ActiveFormatState {
   if (!el) return EMPTY_ACTIVE_FORMATS;
+  const editorRange = isRangeInsideEditor(el, range) ? range : null;
   const state: ActiveFormatState = {
-    bold: queryCmdStateSafe('bold'),
-    italic: queryCmdStateSafe('italic'),
-    underline: queryCmdStateSafe('underline'),
+    ...readRangeInlineFormats(el, editorRange),
     strikeThrough: queryCmdStateSafe('strikeThrough'),
     subscript: queryCmdStateSafe('subscript'),
     superscript: queryCmdStateSafe('superscript'),
@@ -265,18 +331,15 @@ function readActiveFormats(el: HTMLElement | null, range: Range | null): ActiveF
     hiliteColor: normalizeActiveColor(queryCmdValueSafe('hiliteColor') || queryCmdValueSafe('backColor'), 'bg'),
   };
 
-  // DOM ancestor fallback for WebKit quirks when selection state lags or is restored programmatically.
-  const activeNode = range?.startContainer ?? window.getSelection()?.anchorNode ?? null;
+  // Preserve insertion-point behavior for the other toolbar controls.
+  const activeNode = editorRange?.startContainer ?? el.ownerDocument.getSelection?.()?.anchorNode ?? null;
   let cur: Node | null = activeNode && el.contains(activeNode) ? activeNode : null;
   const win = el.ownerDocument.defaultView;
   while (cur && cur !== el) {
     if (cur.nodeType === 1) {
       const elem = cur as HTMLElement;
       const tag = elem.tagName.toUpperCase();
-      if (tag === 'B' || tag === 'STRONG') state.bold = true;
-      else if (tag === 'I' || tag === 'EM') state.italic = true;
-      else if (tag === 'U') state.underline = true;
-      else if (tag === 'S' || tag === 'STRIKE' || tag === 'DEL') state.strikeThrough = true;
+      if (tag === 'S' || tag === 'STRIKE' || tag === 'DEL') state.strikeThrough = true;
       else if (tag === 'SUB') state.subscript = true;
       else if (tag === 'SUP') state.superscript = true;
       else if (tag === 'UL') state.insertUnorderedList = true;
@@ -293,10 +356,6 @@ function readActiveFormats(el: HTMLElement | null, range: Range | null): ActiveF
       }
       if (win && typeof win.getComputedStyle === 'function') {
         const cs = win.getComputedStyle(elem);
-        const weight = Number.parseInt(cs.fontWeight, 10);
-        if (cs.fontWeight === 'bold' || (Number.isFinite(weight) && weight >= 600)) state.bold = true;
-        if (cs.fontStyle === 'italic' || cs.fontStyle === 'oblique') state.italic = true;
-        if (cs.textDecorationLine.includes('underline')) state.underline = true;
         if (cs.textDecorationLine.includes('line-through')) state.strikeThrough = true;
       }
     }
@@ -354,6 +413,7 @@ export function AnkiRichTextEditor({
   const imgInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
   const savedRangeRef = useRef<Range | null>(null);
+  const pendingTypingRef = useRef<{ node: Node; offset: number; formats: Partial<InlineFormats> } | null>(null);
   const toolbarPointerDownRef = useRef(false);
   const lastBlurAtRef = useRef<number>(0);
   const mediaUrlsRef = useRef<Map<string, string>>(new Map());
@@ -425,6 +485,7 @@ export function AnkiRichTextEditor({
       el.innerHTML = htmlToWysiwygDisplay(value, mediaUrlsRef.current);
       lastSyncedValueRef.current = value;
       savedRangeRef.current = null;
+      pendingTypingRef.current = null;
     } else if (mediaUrlsRef.current.size > 0) {
       // Hydrate preview src on inline <img> elements without disturbing caret or saved selection.
       for (const img of Array.from(el.querySelectorAll('img[data-anki-src]'))) {
@@ -448,7 +509,11 @@ export function AnkiRichTextEditor({
     const effectiveRange = rangeOverride !== undefined
       ? rangeOverride
       : (isRangeInsideEditor(el, liveRange) ? liveRange : (isRangeInsideEditor(el, savedRangeRef.current) ? savedRangeRef.current : null));
-    const next = readActiveFormats(el, effectiveRange);
+    const pending = pendingTypingRef.current;
+    if (pending && (!effectiveRange?.collapsed || effectiveRange.startContainer !== pending.node || effectiveRange.startOffset !== pending.offset)) {
+      pendingTypingRef.current = null;
+    }
+    const next = { ...readActiveFormats(el, effectiveRange), ...pendingTypingRef.current?.formats };
     setActiveFormats(prev => (areActiveFormatsEqual(prev, next) ? prev : next));
   }, [sourceMode]);
 
@@ -537,9 +602,27 @@ export function AnkiRichTextEditor({
 
   const execCommand = (command: string, val?: string) => {
     if (disabled || sourceMode) return;
-    restoreSelection();
+    const range = restoreSelection();
+    const isInlineToggle = command === 'bold' || command === 'italic' || command === 'underline';
+    const pendingFormats = pendingTypingRef.current?.formats;
+    const typingFormat = range?.collapsed && isInlineToggle
+      ? !(pendingFormats?.[command] ?? readActiveFormats(editorRef.current, range)[command])
+      : undefined;
     try {
-      document.execCommand(command, false, val);
+      if (document.execCommand(command, false, val)) {
+        const sel = window.getSelection();
+        const caret = sel?.rangeCount ? sel.getRangeAt(0) : null;
+        if (typingFormat !== undefined && isInlineToggle && caret?.collapsed && isRangeInsideEditor(editorRef.current, caret)) {
+          // A collapsed formatting command sets the style of future input without changing the DOM.
+          pendingTypingRef.current = {
+            node: caret.startContainer,
+            offset: caret.startOffset,
+            formats: { ...pendingFormats, [command]: typingFormat },
+          };
+        } else if (command === 'removeFormat') {
+          pendingTypingRef.current = null;
+        }
+      }
     } catch {
       // ignore unsupported command
     }
@@ -1175,7 +1258,7 @@ export function AnkiRichTextEditor({
           dir="auto"
           data-placeholder={placeholder}
           data-testid={testId ? `${testId}-wysiwyg` : undefined}
-          onInput={() => { lastBlurAtRef.current = 0; emitFromWysiwyg(); saveSelection(true); }}
+          onInput={() => { lastBlurAtRef.current = 0; pendingTypingRef.current = null; emitFromWysiwyg(); saveSelection(true); }}
           onFocus={() => refreshActiveFormats()}
           onBlur={() => { lastBlurAtRef.current = performance.now(); saveSelection(false); }}
           onPointerDown={() => { lastBlurAtRef.current = 0; }}
@@ -1189,7 +1272,7 @@ export function AnkiRichTextEditor({
           onKeyDown={e => { lastBlurAtRef.current = 0; handleEditorKeyDown(e); }}
           onPaste={handleWysiwygPaste}
           style={{ minHeight }}
-          className="w-full px-3 py-2.5 text-sm leading-relaxed text-[var(--anki-text)] outline-none break-words [&_img]:max-h-48 [&_img]:max-w-full [&_img]:rounded-lg [&_ul]:list-disc [&_ul]:ps-5 [&_ol]:list-decimal [&_ol]:ps-5 [&_a]:underline [&_a]:text-[var(--anki-easy)] empty:before:content-[attr(data-placeholder)] empty:before:text-[var(--anki-text-muted)]"
+          className="w-full px-3 py-2.5 text-sm font-normal leading-relaxed text-[var(--anki-text)] outline-none break-words [&_img]:max-h-48 [&_img]:max-w-full [&_img]:rounded-lg [&_ul]:list-disc [&_ul]:ps-5 [&_ol]:list-decimal [&_ol]:ps-5 [&_a]:underline [&_a]:text-[var(--anki-easy)] empty:before:content-[attr(data-placeholder)] empty:before:text-[var(--anki-text-muted)]"
         />
       )}
 

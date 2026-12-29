@@ -1,8 +1,9 @@
-import { ARABIC_MONTHS, type DayNotesMap, type Habit, type HabitExcusesMap, type HabitLogsMap } from '../types/habit';
+import { adherencePercent, progressRatio } from './habitProgress';
+import { ARABIC_MONTHS, type DayNotesMap, type Habit, type HabitExcusesMap, type HabitLogsMap, type HabitProgressMap } from '../types/habit';
 import { addDays, computeDaySnapshot, diffDays, formatArabicShortDate, getHabitLifecycleState } from './habitEngine';
 import { formatScheduledRatioPhrase } from './arabicGrammar';
 
-type Counts = { completed: number; scheduled: number };
+type Counts = { completed: number; scheduled: number; contribution: number };
 type DayState = 'elapsed' | 'today' | 'future' | 'excused-only' | 'unscheduled';
 
 export interface YearDay extends Counts {
@@ -29,23 +30,23 @@ export type YearMilestone = { kind: 'challenge'; habit: Habit; dateKey: string }
   | ({ kind: 'streak' } & YearStreak)
   | { kind: 'month'; month: YearMonth };
 
-const percent = ({ completed, scheduled }: Counts) => scheduled ? Math.round(completed / scheduled * 100) : null;
+const percent = ({ contribution, scheduled }: Counts) => adherencePercent(contribution, scheduled);
 
 function strongest<T extends Counts>(periods: T[]): T | null {
   return periods.reduce<T | null>((best, period) => {
     if (!period.scheduled) return best;
-    if (!best || period.completed * best.scheduled > best.completed * period.scheduled) return period;
+    if (!best || period.contribution * best.scheduled > best.contribution * period.scheduled) return period;
     return best;
   }, null);
 }
 
 export function computeYearAnalytics(
-  year: number, habits: Habit[], logs: HabitLogsMap, excuses: HabitExcusesMap, todayKey: string,
+  year: number, habits: Habit[], logs: HabitLogsMap, excuses: HabitExcusesMap, todayKey: string, habitProgress: HabitProgressMap = {},
 ) {
   const start = `${year}-01-01`;
   const dayCount = diffDays(start, `${year + 1}-01-01`);
   const months: YearMonth[] = ARABIC_MONTHS.map((name, monthIndex) => ({
-    monthIndex, name, completed: 0, scheduled: 0, adherencePct: null, perfectDays: 0, isBest: false,
+    monthIndex, name, completed: 0, contribution: 0, scheduled: 0, adherencePct: null, perfectDays: 0, isBest: false,
     isCurrent: year === Number(todayKey.slice(0, 4)) && monthIndex === Number(todayKey.slice(5, 7)) - 1,
   }));
   const visible = habits.filter(habit => !habit.archived);
@@ -58,19 +59,26 @@ export function computeYearAnalytics(
     const monthIndex = Number(dateKey.slice(5, 7)) - 1;
     const month = months[monthIndex];
     const future = dateKey > todayKey;
-    const snapshot = future ? null : computeDaySnapshot(visible, logs, dateKey, excuses);
+    const snapshot = future ? null : computeDaySnapshot(visible, logs, dateKey, excuses, habitProgress);
     const completed = snapshot?.completedHabits.length ?? 0;
     const scheduled = completed + (snapshot?.uncompletedHabits.length ?? 0);
     const perfect = scheduled > 0 && completed === scheduled;
+    const contribution = snapshot?.contribution ?? 0;
+    month.contribution += contribution;
     month.completed += completed;
     month.scheduled += scheduled;
     if (perfect) month.perfectDays++;
 
-    // Only eligible misses break a run. Rest and excused dates bridge it.
-    snapshot?.uncompletedHabits.forEach(habit => { totals.get(habit.id)!.running = 0; });
-    for (const habit of snapshot?.completedHabits ?? []) {
+    for (const habit of snapshot?.dueHabits ?? []) {
+      const progress = snapshot?.progressByHabit[habit.id];
+      if (!progress) continue;
+      const ratio = progressRatio(progress);
       const total = totals.get(habit.id)!;
-      total.count++;
+      if (ratio === 1) total.count++;
+      if (ratio < .5) {
+        if (dateKey !== todayKey) total.running = 0;
+        continue;
+      }
       total.running++;
       if (total.running > (longestYearStreak?.count ?? 0)) {
         longestYearStreak = { habit, count: total.running, endDate: dateKey, monthIndex };
@@ -80,11 +88,11 @@ export function computeYearAnalytics(
     const excusedOnly = !scheduled && Boolean(snapshot?.excusedHabits.length);
     const state: DayState = future ? 'future' : dateKey === todayKey ? 'today'
       : excusedOnly ? 'excused-only' : scheduled ? 'elapsed' : 'unscheduled';
-    const ratio = scheduled ? completed / scheduled : 0;
-    const intensity = perfect ? 4 : ratio >= .75 ? 3 : ratio >= .4 ? 2 : completed > 0 ? 1 : 0;
+    const ratio = scheduled ? contribution / scheduled : 0;
+    const intensity = perfect ? 4 : ratio >= .75 ? 3 : ratio >= .4 ? 2 : ratio > 0 ? 1 : 0;
     const score = future ? 'يوم قادم' : excusedOnly ? 'يوم معذور' : !scheduled ? 'لا عادات مستحقة'
-      : `${formatScheduledRatioPhrase(completed, scheduled)}${perfect ? ' · يوم مثالي' : ''}`;
-    days.push({ dateKey, monthIndex, state, intensity, completed, scheduled,
+      : `${formatScheduledRatioPhrase(completed, scheduled)} ? ${adherencePercent(contribution, scheduled)}%${perfect ? ' · يوم مثالي' : ''}`;
+    days.push({ dateKey, monthIndex, state, intensity, completed, scheduled, contribution,
       tooltip: `${formatArabicShortDate(dateKey)} ${year} · ${state === 'today' ? 'اليوم · ' : ''}${score}` });
   }
 
@@ -93,7 +101,8 @@ export function computeYearAnalytics(
   if (bestMonth) bestMonth.isBest = true;
   const quarters = Array.from({ length: 4 }, (_, i) => months.slice(i * 3, i * 3 + 3).reduce(
     (quarter, month) => ({ quarter: i + 1, completed: quarter.completed + month.completed,
-      scheduled: quarter.scheduled + month.scheduled }), { quarter: i + 1, completed: 0, scheduled: 0 },
+      scheduled: quarter.scheduled + month.scheduled, contribution: quarter.contribution + month.contribution }),
+    { quarter: i + 1, completed: 0, scheduled: 0, contribution: 0 },
   ));
   const quarter = strongest(quarters);
   const topHabitsByYearCompletions = [...totals.values()].filter(({ count }) => count > 0)
@@ -109,27 +118,32 @@ export function computeYearAnalytics(
   const challenge = completedChallenges[0];
   if (challenge) milestones.push({ kind: 'challenge', habit: challenge, dateKey: challenge.endDate });
   if (longestYearStreak) milestones.push({ kind: 'streak', ...longestYearStreak });
-  if (bestMonth?.completed) milestones.push({ kind: 'month', month: bestMonth });
+  if (bestMonth?.contribution) milestones.push({ kind: 'month', month: bestMonth });
 
   const totalCompletions = months.reduce((sum, month) => sum + month.completed, 0);
   const totalEligibleScheduled = months.reduce((sum, month) => sum + month.scheduled, 0);
   return { year, days, months, bestMonth, totalCompletions, totalEligibleScheduled, longestYearStreak,
-    annualAdherencePct: percent({ completed: totalCompletions, scheduled: totalEligibleScheduled }),
+    annualAdherencePct: adherencePercent(months.reduce((sum, month) => sum + month.contribution, 0), totalEligibleScheduled),
     perfectDaysCount: months.reduce((sum, month) => sum + month.perfectDays, 0),
-    strongestQuarter: quarter && { ...quarter, adherencePct: percent(quarter) },
+    strongestQuarter: quarter && { quarter: quarter.quarter, completed: quarter.completed,
+      scheduled: quarter.scheduled, adherencePct: percent(quarter) },
     topHabitsByYearCompletions, impactTiles, milestones };
 }
 
 export type YearAnalytics = ReturnType<typeof computeYearAnalytics>;
 
 export function buildJournalEntries(
-  notes: DayNotesMap, habits: Habit[], logs: HabitLogsMap, excuses: HabitExcusesMap, todayKey: string,
+  notes: DayNotesMap, habits: Habit[], logs: HabitLogsMap, excuses: HabitExcusesMap, todayKey: string, habitProgress: HabitProgressMap = {},
 ) {
   return Object.entries(notes).filter(([dateKey, text]) => dateKey <= todayKey && text.trim())
     .sort(([a], [b]) => b.localeCompare(a))
     .map(([dateKey, text]) => {
-      const { completedHabits, uncompletedHabits } = computeDaySnapshot(habits, logs, dateKey, excuses);
-      return { dateKey, text, completedHabits, completed: completedHabits.length,
+      const { completedHabits, uncompletedHabits, progressByHabit, percentage } = computeDaySnapshot(habits, logs, dateKey, excuses, habitProgress);
+      const recordedHabits = [...completedHabits, ...uncompletedHabits].flatMap(habit => {
+        const entry = progressByHabit[habit.id];
+        return entry.count > 0 ? [{ habit, entry }] : [];
+      });
+      return { dateKey, text, completedHabits, recordedHabits, percentage, completed: completedHabits.length,
         scheduled: completedHabits.length + uncompletedHabits.length };
     });
 }

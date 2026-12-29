@@ -48,13 +48,14 @@ export function AnkiReviewDock({ children, flag, flagButton, flagOpen, onFlag, u
           data-testid="anki-flag-btn" data-anki-flag={flag} onClick={onFlag} style={flagged ? {
             color: meta.color, borderColor: meta.color + '55', backgroundColor: meta.color + '18',
           } : undefined}><Flag size={15} fill={flagged ? 'currentColor' : 'none'} />
-          {flagged ? meta.label : 'علامة'}<kbd className="eq-anki-kbd">F</kbd>
+          <span>{flagged ? meta.label : 'علامة'}</span><kbd className="eq-anki-kbd">F</kbd>
         </button>
       )}
       {children && <div className="eq-anki-dock-center">{children}</div>}
       {!focusMode && <button type="button" className="eq-anki-dock-side" data-testid="anki-undo-review"
+        aria-label={undo.action === 'hide' ? 'إخفاء' : 'تراجع'}
         disabled={undo.action === 'none'} onClick={undo.onClick}><Undo2 size={15} />
-        {undo.action === 'hide' ? 'إخفاء' : 'تراجع'}<kbd className="eq-anki-kbd">Z</kbd>
+        <span>{undo.action === 'hide' ? 'إخفاء' : 'تراجع'}</span><kbd className="eq-anki-kbd">Z</kbd>
       </button>}
     </div>
   );

@@ -209,7 +209,7 @@ export function hashAmbossText(text: string): string {
 
 export function buildAmbossArticleUrl(articleEid: string, anchor?: string | null): string | null {
   const cleanEid = articleEid.trim();
-  if (!cleanEid || !SAFE_ARTICLE_EID_RE.test(cleanEid)) return null;
+  if (!SAFE_ARTICLE_EID_RE.test(cleanEid) || /^(?:null|undefined)$/i.test(cleanEid)) return null;
   const cleanAnchor = anchor && anchor !== 'undefined' && anchor !== 'null' ? anchor.trim() : '';
   return `https://next.amboss.com/us/article/${encodeURIComponent(cleanEid)}${
     cleanAnchor ? `#${encodeURIComponent(cleanAnchor)}` : ''
@@ -591,43 +591,70 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function buildPhraseRegex(term: string): RegExp | null {
-  const trimmed = term.trim();
-  if (!trimmed) return null;
-  const escaped = escapeRegExp(trimmed).replace(/\s+/g, '[ -‐‑−\\s]+');
-  const startsWord = /^[A-Za-z0-9_]/.test(trimmed);
-  const prefix = startsWord ? '(?<![A-Za-z0-9_])' : '';
-  // Verified AMBOSS trailing boundary lookahead plus common punctuation.
-  const suffix = '(?=[\\s,.:;"\'?!\\])/;]|$)';
-  return new RegExp(prefix + escaped + suffix, 'gi');
+const PHRASE_SEPARATOR_CHARS = '\\s\\u002D\\u2010\\u2011\\u2012\\u2013\\u2212';
+const PHRASE_SEPARATOR = `[${PHRASE_SEPARATOR_CHARS}]+`;
+const TERM_SEPARATOR = new RegExp(`(?<=[^${PHRASE_SEPARATOR_CHARS}])${PHRASE_SEPARATOR}(?=[^${PHRASE_SEPARATOR_CHARS}])`, 'u');
+const WORD_CHARACTER = '[\\p{L}\\p{M}\\p{N}\\p{Pc}]';
+const FUNCTION_WORDS = new Set([
+  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'but', 'by', 'can', 'did', 'do', 'does', 'for',
+  'from', 'had', 'has', 'have', 'he', 'her', 'his', 'how', 'i', 'if', 'in', 'is', 'it', 'its',
+  'may', 'my', 'no', 'nor', 'not', 'of', 'on', 'or', 'our', 'out', 'per', 'she', 'so', 'than',
+  'that', 'the', 'their', 'them', 'then', 'there', 'these', 'they', 'this', 'those', 'to', 'up',
+  'us', 'was', 'we', 'were', 'what', 'when', 'where', 'which', 'who', 'will', 'with', 'would', 'you',
+]);
+
+// Recognition returns article metadata, with no inline definition. A phrase-group
+// flag alone cannot establish that a marker leads to usable content.
+export function getEligibleAmbossArticleUrl(phrase: AmbossRecognizedPhrase): string | null {
+  const term = phrase.term.trim();
+  if (!/[\p{L}\p{N}]/u.test(term) || !phrase.phraseGroupId.trim() || /^(?:null|undefined)$/i.test(phrase.phraseGroupId.trim())) {
+    return null;
+  }
+  if (FUNCTION_WORDS.has(term.toLowerCase()) && !/^[A-Z]{2,}$/.test(term)) return null;
+  return buildAmbossArticleUrl(phrase.articleId, phrase.anchorId);
+}
+
+function orderHighlightPhrases(phrases: readonly AmbossRecognizedPhrase[]) {
+  const candidates = [];
+  for (const phrase of phrases) {
+    if (!getEligibleAmbossArticleUrl(phrase)) continue;
+    const words = phrase.term.trim().split(TERM_SEPARATOR);
+    const key = words.join(' ').toLowerCase();
+    const exactCase = words.length === 1 && (
+      FUNCTION_WORDS.has(key) || /^[\p{L}\p{N}]{1,3}$/u.test(words[0]) || /^[A-Z0-9]{2,6}$/.test(words[0])
+    );
+    const title = phrase.articleTitle.trim();
+    const quality = Number(Boolean(title) && !/^(?:null|undefined)$/i.test(title)) * 2 + Number(phrase.hasPhraseGroup);
+    const escaped = words.map(escapeRegExp).join(PHRASE_SEPARATOR);
+    const regex = new RegExp(`(?<!${WORD_CHARACTER})${escaped}(?!${WORD_CHARACTER})`, exactCase ? 'gu' : 'giu');
+    candidates.push({ phrase, regex, key, quality, wordCount: words.length });
+  }
+  return candidates.sort((a, b) => b.wordCount - a.wordCount || b.key.length - a.key.length || b.quality - a.quality);
 }
 
 interface TextMatch {
   start: number;
   end: number;
+  key: string;
   phrase: AmbossRecognizedPhrase;
 }
 
 function findNonOverlappingMatches(
   text: string,
-  orderedPhrases: readonly { phrase: AmbossRecognizedPhrase; regex: RegExp }[],
+  orderedPhrases: ReturnType<typeof orderHighlightPhrases>,
 ): TextMatch[] {
   const matches: TextMatch[] = [];
   const overlaps = (start: number, end: number) =>
     matches.some(existing => start < existing.end && end > existing.start);
 
-  for (const { phrase, regex } of orderedPhrases) {
+  for (const { phrase, regex, key } of orderedPhrases) {
     regex.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = regex.exec(text)) !== null) {
       const start = match.index;
       const end = start + match[0].length;
-      if (end <= start) {
-        regex.lastIndex += 1;
-        continue;
-      }
       if (!overlaps(start, end)) {
-        matches.push({ start, end, phrase });
+        matches.push({ start, end, key, phrase });
       }
     }
   }
@@ -638,6 +665,7 @@ function findNonOverlappingMatches(
 export interface AmbossHighlightOptions {
   highlightColor?: string;
   attachListeners?: boolean;
+  onHighlight?: (phrase: AmbossRecognizedPhrase, marker: HTMLElement) => void;
   onSelect: (phrase: AmbossRecognizedPhrase, el: HTMLElement, mode: 'hover' | 'click' | 'keyboard') => void;
   onHoverLeave?: (phrase: AmbossRecognizedPhrase, el: HTMLElement) => void;
 }
@@ -756,18 +784,7 @@ export function applyAmbossHighlights(
   clearAmbossHighlights(doc);
   if (!phrases.length || !doc?.body) return () => {};
 
-  const deduped = new Map<string, AmbossRecognizedPhrase>();
-  for (const phrase of phrases) {
-    const key = phrase.term?.trim().toLowerCase();
-    if (!key || deduped.has(key)) continue;
-    deduped.set(key, phrase);
-  }
-  const orderedPhrases = [...deduped.values()]
-    .sort((a, b) => b.term.length - a.term.length)
-    .flatMap(phrase => {
-      const regex = buildPhraseRegex(phrase.term);
-      return regex ? [{ phrase, regex }] : [];
-    });
+  const orderedPhrases = orderHighlightPhrases(phrases);
   if (!orderedPhrases.length) return () => {};
 
   ensureMarkerStyle(doc, options.highlightColor ?? '#0fcad4');
@@ -805,11 +822,17 @@ export function applyAmbossHighlights(
     });
   }
 
+  const highlightedTerms = new Set<string>();
   for (const textNode of nodes) {
     const parent = textNode.parentNode;
     if (!parent) continue;
     const raw = textNode.nodeValue ?? textNode.textContent ?? '';
-    const matches = findNonOverlappingMatches(raw, orderedPhrases);
+    const matches = findNonOverlappingMatches(raw, orderedPhrases).filter(({ key }) => {
+      // Repeated phrases still reserve their spans so nested terms cannot leak through.
+      if (highlightedTerms.has(key)) return false;
+      highlightedTerms.add(key);
+      return true;
+    });
     if (!matches.length) continue;
 
     const fragment = doc.createDocumentFragment();
@@ -831,6 +854,7 @@ export function applyAmbossHighlights(
         span.setAttribute('tabindex', '-1');
       }
       span.textContent = raw.slice(match.start, match.end);
+      options.onHighlight?.(match.phrase, span);
 
       if (!attachListeners) {
         fragment.appendChild(span);

@@ -145,8 +145,8 @@ describe('Wave 2 cross-track integration hookups (2B <-> 2C)', () => {
     const combinedHtml = renderToStaticMarkup(
       <ConflictResolver row={combinedRow} store={makeConflictStoreStub()} close={() => {}} />,
     );
-    assert.match(combinedHtml, /PC text/);
-    assert.match(combinedHtml, /Local text/);
+    assert.match(combinedHtml, /<mark>PC<\/mark> text/);
+    assert.match(combinedHtml, /<mark>Local<\/mark> text/);
     assert.match(combinedHtml, /data-testid="anki-conflict-tags-fieldset"/);
 
     // overlapping_tags without details.tags falls back cleanly without crashing

@@ -1,4 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { celebrate } from './utils/celebration';
+import { CelebrationOverlay } from './components/ui/CelebrationOverlay';
+import { useCelebrationPreference } from './hooks/useCelebrationPreference';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Eraser, Minimize2, Plus } from 'lucide-react';
 import { AppView, TopBar } from './components/TopBar';
 import { StatusBanner } from './components/ui/StatusBanner';
@@ -14,6 +17,7 @@ import {
   type SettingsReturnTarget,
 } from './components/UnifiedSettingsView';
 import type { AnkiSettingsSection } from './components/AnkiSettingsView';
+import { AnkiBridgeStatus } from './components/anki/AnkiBridgeStatus';
 import { SmleView } from './components/SmleView';
 import { createSmleNoteDrafts } from './components/smle/smleNoteDrafts';
 import type { AnkiSubTab } from './components/AnkiView';
@@ -32,26 +36,21 @@ import { useVisualViewport } from './hooks/useVisualViewport';
 const AnkiView = lazy(() => import('./components/AnkiView').then(module => ({ default: module.AnkiView })));
 const SMLE_HABIT_INIT_KEY = 'iqa_smle_habit_init_v1';
 
-function detectIPadOS(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  const ua = navigator.userAgent || '';
-  return /iPad/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-}
-
 export default function App() {
   useVisualViewport();
   const store = useHabitStore();
+  const celebrations = useCelebrationPreference();
   const smle = useSmleStore(store.user, store.authReady, store.todayKey);
-  const anki = useAnkiStore();
   const { theme, preference: themePreference, setPreference: setThemePreference, toggleTheme } = useThemeMode();
   const [activeView, setActiveView] = useState<AppView>('habits');
+  const mainRef = useRef<HTMLElement>(null);
   const [ankiSubTab, setAnkiSubTab] = useState<AnkiSubTab>('review');
   const [hasVisitedAnki, setHasVisitedAnki] = useState(false);
   const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>('general');
+  const anki = useAnkiStore(activeView === 'settings' ? 'settings/' + settingsCategory : activeView);
   const [settingsReturnTarget, setSettingsReturnTarget] = useState<SettingsReturnTarget>(null);
   const [ankiSettingsInitialSection, setAnkiSettingsInitialSection] = useState<AnkiSettingsSection>('all');
   const [focusMode, setFocusMode] = useState(false);
-  const [isIPadOS] = useState(detectIPadOS);
   const [journalDrafts] = useState(createDayJournalDrafts);
   const [smleNoteDrafts] = useState(createSmleNoteDrafts);
   const [smleAddRequested, setSmleAddRequested] = useState(false);
@@ -156,6 +155,7 @@ export default function App() {
       title: 'SMLE Spaced Retrieval',
       note: `استرجاع نشط يومي لمحاضرات SMLE (الهدف: ${goal} يومياً)`,
       habitType: 'build',
+      dailyTarget: 1,
       icon: 'brain',
       color: '#0F8A5F',
       cadenceType: 'daily',
@@ -204,11 +204,12 @@ export default function App() {
     async (payload: SubmitReviewPayload) => {
       const result = await smle.submitReview(payload);
       if (result && result.reachedGoal) {
-        await store.ensureLinkedHabit(
+        const habit = await store.ensureLinkedHabit(
           linkedSmleHabitId,
           buildLinkedSmleHabitInput(smle.settings.dailyLectureGoal)
         );
         await store.setCompletionForDate(linkedSmleHabitId, store.todayKey, true);
+        if (result.crossedGoal) celebrate('smle-goal', habit.color);
         setSmleNotice(
           `أحسنت! اكتمل هدف اليوم (${result.retrievedTodayAfter}/${smle.settings.dailyLectureGoal}) وسُجّلت عادة SMLE Spaced Retrieval تلقائياً في متتبع العادات.`
         );
@@ -292,6 +293,7 @@ export default function App() {
         title: target.title,
         note: target.note,
         habitType: target.habitType,
+        dailyTarget: target.dailyTarget,
         icon: target.icon,
         color: target.color,
         cadenceType: target.cadenceType,
@@ -307,10 +309,11 @@ export default function App() {
     [store]
   );
 
+  useLayoutEffect(() => {
+    if (mainRef.current) mainRef.current.scrollTop = 0;
+  }, [activeView, focusMode]);
+
   useEffect(() => {
-    if (focusMode) {
-      document.documentElement.style.setProperty('--eq-topbar-height', '0px');
-    }
     window.eqaaNative?.setFocusMode?.(focusMode);
   }, [focusMode]);
 
@@ -337,8 +340,7 @@ export default function App() {
 
   return (
     <div
-      className={`eq-app min-h-[100dvh] flex flex-col ${activeView === 'anki' ? 'eq-anki-app' : ''} ${activeView === 'smle' ? 'eq-smle-shell' : ''}`}
-      data-ipados={isIPadOS ? 'true' : undefined}
+      className={`eq-app ${activeView === 'anki' ? 'eq-anki-app' : ''} ${activeView === 'smle' ? 'eq-smle-shell' : ''}`}
       data-focus-mode={focusMode ? 'true' : undefined}
     >
       {!focusMode && (
@@ -371,7 +373,10 @@ export default function App() {
         </button>
       )}
 
-      <main className={`eq-main flex-1 max-w-[1220px] w-full mx-auto ${activeView === 'anki' ? 'eq-anki-main' : ''} ${activeView === 'smle' ? 'eq-smle-app-main' : ''} ${activeView === 'timeline' ? 'eq-tl-app-main' : ''}`}>
+      <main ref={mainRef} className={`eq-main ${activeView === 'anki' ? 'eq-anki-main' : ''} ${activeView === 'smle' ? 'eq-smle-app-main' : ''} ${activeView === 'timeline' ? 'eq-tl-app-main' : ''}`}>
+        {activeView !== 'anki' && activeView !== 'settings' && (anki.bridgeStarting || anki.ankiWebBusy) && (
+          <AnkiBridgeStatus store={anki} compact />
+        )}
         {!focusMode && showSlimDriveAlert && (
           <StatusBanner
             tone="warning"
@@ -441,14 +446,14 @@ export default function App() {
           active={activeView === 'habits' && !focusMode}
           habits={visibleHabits}
           archiveCount={archivedHabits.length}
-          logs={store.logs}
+          logs={store.logs} habitProgress={store.habitProgress}
           excuses={store.excuses}
           today={store.todayKey}
           journal={journal}
           journalActive={inspectedDateKey === null}
           linkedSmleId={linkedSmleHabitId}
           smle={smlePreview}
-          onToggle={handleToggleDay}
+          onToggle={handleToggleDay} onAdjust={store.adjustHabitCount}
           onInspect={setInspectedDateKey}
           onEdit={handleOpenEdit}
           onAdd={handleOpenNew}
@@ -456,8 +461,8 @@ export default function App() {
           onLaunchSmle={launchSmleLecture}
         />
         {activeView === 'habits' && focusMode && (
-          <HabitFocusList habits={visibleHabits} logs={store.logs} excuses={store.excuses} today={store.todayKey}
-            onToggle={handleToggleDay} onClose={() => setFocusMode(false)} />
+          <HabitFocusList habits={visibleHabits} logs={store.logs} habitProgress={store.habitProgress} excuses={store.excuses} today={store.todayKey}
+            onToggle={handleToggleDay} onAdjust={store.adjustHabitCount} onClose={() => setFocusMode(false)} />
         )}
 
         {activeView === 'habits' && !focusMode && (
@@ -538,7 +543,7 @@ export default function App() {
           <TimelineView
             habits={visibleHabits}
             archivedHabits={archivedHabits}
-            logs={store.logs}
+            logs={store.logs} habitProgress={store.habitProgress}
             excuses={store.excuses}
             todayKey={store.todayKey}
             journal={journal}
@@ -554,6 +559,7 @@ export default function App() {
 
         {activeView === 'settings' && (
           <UnifiedSettingsView
+            celebrations={celebrations}
             activeCategory={settingsCategory}
             onCategoryChange={(cat) => {
               setSettingsCategory(cat);
@@ -617,6 +623,8 @@ export default function App() {
       <HabitDrawer
         open={drawerOpen}
         editingHabit={editingHabit}
+        linkedSmleId={linkedSmleHabitId}
+        habits={store.habits}
         todayKey={store.todayKey}
         onClose={() => setDrawerOpen(false)}
         onSave={handleSaveHabit}
@@ -628,12 +636,13 @@ export default function App() {
         dateKey={inspectedDateKey}
         todayKey={store.todayKey}
         habits={visibleHabits}
-        logs={store.logs}
+        logs={store.logs} habitProgress={store.habitProgress}
         excuses={store.excuses}
         logNotes={store.logNotes}
         journal={journal}
         onClose={() => setInspectedDateKey(null)}
         onToggleDay={handleToggleDay}
+        onAdjust={store.adjustHabitCount}
         onToggleExcused={handleToggleExcused}
         onSaveHabitLogNote={store.saveHabitLogNote}
         onEditHabit={(habit) => {
@@ -642,6 +651,7 @@ export default function App() {
         }}
       />
 
+      <CelebrationOverlay enabled={celebrations.enabled} />
       {focusMode && (anki.queue.pending > 0 || Boolean(store.syncError)) && <OfflineIndicator />}
     </div>
   );

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { IconButton } from './ui/IconButton';
 import { Download, Share, Smartphone, WifiOff, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
+import { acquireBodyScrollLock } from '../utils/scrollLock';
 
 interface PWAInstallButtonProps {
   variant?: 'compact' | 'card';
@@ -19,6 +20,7 @@ export function PWAInstallGuideModal({
 }) {
   useEffect(() => {
     if (!open) return;
+    const unlock = acquireBodyScrollLock();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
       event.preventDefault();
@@ -26,7 +28,10 @@ export function PWAInstallGuideModal({
       onClose();
     };
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      unlock();
+    };
   }, [open, onClose]);
 
   if (!open || typeof document === 'undefined') return null;

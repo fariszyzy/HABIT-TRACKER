@@ -197,6 +197,40 @@ export interface RichAnkiCard {
   };
 }
 
+export type AnkiLifecycle = 'running' | 'starting' | 'stopped' | 'error';
+
+export interface AnkiWebSync {
+  pending: boolean;
+  collection_status: 'idle' | 'pending' | 'syncing' | 'synced' | 'full_sync_required' | 'auth_required' | 'wrong_profile' | 'error';
+  media_status: 'idle' | 'pending' | 'syncing' | 'synced' | 'unknown' | 'error';
+  last_write_committed_at: string | null;
+  last_collection_sync_at: string | null;
+  last_media_sync_at: string | null;
+  last_synced_at: string | null;
+  retry_at: string | null;
+  last_error_code: string | null;
+  last_error_message: string | null;
+  last_error: string | null;
+}
+
+export interface AnkiBridgeLifecycle {
+  error?: string | null;
+  anki_lifecycle?: AnkiLifecycle;
+  bridge_launched?: boolean;
+  profile?: string | null;
+  last_launch_error?: string | null;
+  ankiweb_sync?: AnkiWebSync;
+  capabilities?: AnkiBridgeCapabilities;
+}
+
+export interface AnkiBridgeCapabilities {
+  ensure_ready?: boolean;
+  ankiweb_sync?: boolean;
+  conflict_resolutions?: boolean;
+  paginated_conflict_resolutions?: boolean;
+  conflict_evidence_snapshots?: boolean;
+}
+
 export interface AnkiSyncSnapshot {
   status: AnkiConnectionStatus;
   lastSyncedAt: string | null;
@@ -206,6 +240,7 @@ export interface AnkiSyncSnapshot {
   decks: AnkiDeckMapping[];
   dueCards: AnkiReviewCard[];
   isLiveConnected: boolean;
+  bridgeHealth?: AnkiBridgeLifecycle;
 }
 
 export interface LectureAnkiSummary {
@@ -229,6 +264,7 @@ export interface LocalMedia extends MediaRef {
 
 interface EventBase {
   id: string;
+  supersedesEventId?: string;
   profileId: string;
   collectionId?: string;
   createdAt: string;
@@ -291,11 +327,56 @@ export type PendingEvent = ReviewEvent | NoteEditEvent | NoteCreateEvent | CardS
 
 export interface SyncConflict {
   reason: string;
+  pc?: { card: ConflictPcCard | null; note: ConflictPcNote | null };
   details?: {
-    note?: PcNote;
+    note?: PcNote | null;
+    card?: PcCard | null;
     fields?: Record<string, { base: string; pc: string; offline: string }>;
     tags?: { base: string[]; pc: string[]; offline: string[] };
+    applied?: boolean;
+    noteId?: number;
+    cards?: Record<string, number>;
+    media?: ConflictMediaEvidence[];
+    [key: string]: unknown;
   };
+}
+
+export interface ConflictMediaEvidence {
+  name: string;
+  status: 'missing-local' | 'changed-local' | 'missing-pc' | 'changed-pc' | 'unverified-pc';
+  sha256?: string;
+  pcSha256?: string;
+}
+
+type ConflictPcNote = PcNote & { modelId?: number; modTimestamp?: number };
+export type ConflictPcCard = Pick<PcCard, 'cardId' | 'note' | 'deckName' | 'queue' | 'ord' | 'mod' | 'due' | 'lapses' | 'interval'> &
+  Partial<Pick<PcCard, 'question' | 'answer' | 'modelName' | 'suspended' | 'flags' | 'previousQueue'>> & {
+    [key: string]: unknown;
+  };
+
+export interface ConflictPcEvidence {
+  note?: ConflictPcNote | null;
+  card?: ConflictPcCard | null;
+}
+
+export interface ConflictSnapshot {
+  capturedAt: string;
+  web: PendingEvent;
+  pc: ConflictPcEvidence;
+  title: string;
+  deckName?: string;
+  modelName?: string;
+}
+
+export type ConflictResolutionChoice =
+  | { disposition: 'keep-pc' | 'keep-web' }
+  | { disposition: 'merge'; webFields: string[]; webTags: boolean };
+
+export interface ConflictResolutionAck {
+  resolvedEventId: string;
+  disposition: ConflictResolutionChoice['disposition'];
+  replacementEventId?: string;
+  resolvedAt: string;
 }
 
 export interface SyncReceipt {
@@ -312,6 +393,8 @@ export interface SyncDelta {
   scheduler: SchedulerClock;
   reviewedToday: number;
   models?: PcModel[];
+  deletedCardIds?: number[];
+  deletedNoteIds?: number[];
   changes: ({ kind: 'cards'; id: number; record: PcCard | null } | { kind: 'notes'; id: number; record: PcNote | null })[];
 }
 
@@ -328,6 +411,11 @@ export interface QueuedEvent {
   status: 'pending' | 'backed-up-awaiting-merge' | 'conflict' | 'resolved';
   submitted?: boolean;
   conflict?: SyncConflict;
+  conflictSnapshot?: ConflictSnapshot;
+  latestConflictPc?: ConflictPcEvidence;
+  resolution?: ConflictResolutionAck['disposition'];
+  resolutionAck?: ConflictResolutionAck;
+  resolutionAcknowledged?: boolean;
   drive?: DriveReservation;
 }
 

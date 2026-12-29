@@ -4,6 +4,7 @@ import { formatDaysCount, formatScheduledRatioPhrase } from '../../utils/arabicG
 import { resolveHabitIcon } from '../../utils/habitIcons';
 import type { YearAnalytics } from '../../utils/yearAnalytics';
 import { ProgressRing } from '../ui/ProgressRing';
+import { habitColorStyle } from './habitColorStyle';
 
 export function TimelineFolio({ month, year, archiveCount, onOpenArchive, onEdit }: {
   month: MonthlyAnalytics;
@@ -34,7 +35,7 @@ export function TimelineFolio({ month, year, archiveCount, onOpenArchive, onEdit
   ];
   return <aside className="eq-tl-folio" aria-label={year ? 'ملخص العام' : 'ملخص الشهر'}>
     <div className="eq-tl-folio-head">
-      <ProgressRing size={58} strokeWidth={5} tone="success" value={percentage ?? 0} label={title}
+      <ProgressRing size={58} strokeWidth={5} tone={percentage === 100 ? 'success' : 'accent'} value={percentage ?? 0} label={title}
         centerLabel={percentage === null ? '—' : percentage + '%'} />
       <div className="eq-tl-insight">
         <h2>{headline}</h2>
@@ -49,7 +50,7 @@ export function TimelineFolio({ month, year, archiveCount, onOpenArchive, onEdit
       {!ranking.length && <small>تظهر إنجازات العادات هنا.</small>}
       {ranking.map(({ habit, value, fill }) => {
         const Icon = resolveHabitIcon(habit.icon, habit.habitType);
-        return <button type="button" className="eq-tl-rank" key={habit.id} onClick={() => onEdit(habit)}>
+        return <button type="button" className="eq-tl-rank" key={habit.id} style={habitColorStyle(habit.color)} onClick={() => onEdit(habit)}>
           <span className="eq-tl-between">
             <span className="eq-tl-identity"><span className="eq-tl-habit-icon"><Icon size={15} aria-hidden="true" /></span><bdi dir="auto">{habit.title}</bdi></span>
             <strong><bdi>{value}</bdi></strong>

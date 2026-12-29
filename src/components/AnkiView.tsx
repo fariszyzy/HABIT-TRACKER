@@ -13,6 +13,8 @@ import { AnkiAddNoteModal } from './AnkiAddNoteModal';
 import { AnkiCardEditor } from './AnkiCardEditor';
 import { AnkiDeckPicker } from './AnkiDeckPicker';
 import { AnkiModeBanner } from './anki/AnkiModeBanner';
+import { AnkiBridgeStatus } from './anki/AnkiBridgeStatus';
+import { ConflictResolver } from './anki/AnkiConflictInspector';
 import { AnkiReviewHeader, type AnkiRimControls } from './anki/AnkiReviewHeader';
 import { AnkiFilterPopover } from './anki/AnkiFilterPopover';
 import { AnkiFlagPopover } from './anki/AnkiFlagPopover';
@@ -22,7 +24,6 @@ import { AnkiEmptyState } from './anki/AnkiEmptyState';
 import { AnkiRichCard, type AnkiAmbossFrameConfig } from './AnkiRichCard';
 import {
   AnkiSettingsView,
-  ConflictResolver,
   nextBridgeDraftAfterConnect,
   resetBridgeDraft,
   type AnkiSettingsSection,
@@ -332,7 +333,7 @@ function ReviewStage({
           lectureBtnRef.current?.focus({ preventScroll: true });
           run(() => store.linkCardToLecture(card.cardId, id));
         }} />}
-      <div className="eq-anki-scroll" data-testid="anki-card-scroll" data-editing-card={editing && !card.ioEdit || undefined}>
+      <div className="eq-anki-scroll" data-testid="anki-card-scroll">
         <div className="eq-anki-inner">
           {!focusMode && <div className="eq-anki-crumb">
             <span><bdi>{card.deckName}</bdi>{plainIoHeader && <> · <strong dir="auto">{cardTitle}</strong></>}</span>
@@ -501,6 +502,7 @@ export function AnkiView({
   const [skipped, setSkipped] = useState<Set<number>>(() => new Set());
   const [previewCardId, setPreviewCardId] = useState<number>();
   const [previewConflictId, setPreviewConflictId] = useState<string>();
+  const [conflictsOpen, setConflictsOpen] = useState(false);
   const [previewOpening, setPreviewOpening] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
   const [deckPickerOpen, setDeckPickerOpen] = useState(false);
@@ -562,7 +564,7 @@ export function AnkiView({
     if (!canAddNote) setAddNoteOpen(false);
   }, [canAddNote]);
   useEffect(() => {
-    if (!isActive || subTab !== 'review' || !canAddNote) return;
+    if (!isActive || subTab !== 'review' || !canAddNote || conflictsOpen || previewConflictId) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
       if (filterOpen || deckPickerOpen || addNoteOpen || stageEditing || flagPopoverOpen || lecturePopoverOpen || ambossPopoverOpen || isAmbossPopoverPinnedInDom()) return;
@@ -573,7 +575,7 @@ export function AnkiView({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isActive, subTab, canAddNote, filterOpen, deckPickerOpen, addNoteOpen, stageEditing, flagPopoverOpen, lecturePopoverOpen, ambossPopoverOpen]);
+  }, [isActive, subTab, canAddNote, conflictsOpen, previewConflictId, filterOpen, deckPickerOpen, addNoteOpen, stageEditing, flagPopoverOpen, lecturePopoverOpen, ambossPopoverOpen]);
   useEffect(() => {
     if (focusMode) {
       setFilterOpen(false);
@@ -659,7 +661,7 @@ export function AnkiView({
   }, [undoAction, latestUndoKind, clearCardReveal, showToast, store.undoReview, store.undoSuspend]);
 
   useEffect(() => {
-    if (!isActive || subTab !== 'review') return;
+    if (!isActive || subTab !== 'review' || conflictsOpen || previewConflictId) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
       if (filterOpen || deckPickerOpen || addNoteOpen || stageEditing || flagPopoverOpen || lecturePopoverOpen || ambossPopoverOpen || isAmbossPopoverPinnedInDom()) return;
@@ -670,10 +672,11 @@ export function AnkiView({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isActive, subTab, filterOpen, deckPickerOpen, addNoteOpen, stageEditing, flagPopoverOpen, lecturePopoverOpen, ambossPopoverOpen, canUndo, handleSmartUndo]);
+  }, [isActive, subTab, conflictsOpen, previewConflictId, filterOpen, deckPickerOpen, addNoteOpen, stageEditing, flagPopoverOpen, lecturePopoverOpen, ambossPopoverOpen, canUndo, handleSmartUndo]);
   const previewConflictRow = store.previewMode && previewConflictId
     ? store.profileQueue.find(row => row.event.id === previewConflictId && row.status === 'conflict')
     : undefined;
+  const conflictCount = store.profileQueue.filter(row => row.status === 'conflict').length;
   const showEmptyQuickPill = !store.previewMode && store.profiles.length === 0;
   const showHeaderQuickPill = !store.previewMode && inIframe;
   const remainingCount = Math.max(0, store.reviewCards.length - skipped.size);
@@ -768,6 +771,15 @@ export function AnkiView({
             setPreviewCardId(id);
           }} />
       )}
+      {isActive && !focusMode && subTab === 'review' && <AnkiBridgeStatus store={store} compact />}
+      {!focusMode && !store.previewMode && conflictCount > 0 && (
+        <div className="eq-banner" data-tone="warning" data-testid="anki-sync-conflict-banner">
+          <span role="status">تعارضات المزامنة ({conflictCount})</span>
+          <button type="button" className="eq-anki-button anki-conflict-trigger"
+            onClick={() => setConflictsOpen(true)}>عرض التعارضات</button>
+        </div>
+      )}
+      {isActive && conflictsOpen && <ConflictResolver store={store} close={() => setConflictsOpen(false)} />}
       {isActive && previewConflictRow && (
         <ConflictResolver row={previewConflictRow} store={store} close={() => setPreviewConflictId(undefined)} />
       )}
@@ -793,7 +805,7 @@ export function AnkiView({
               card={active} store={store} lectures={lectures} run={run} dark={theme === 'dark'}
               isActive={isActive} focusMode={focusMode} rim={rim} undo={undo}
               hiddenResourceFields={hiddenResourceFields}
-              shortcutsDisabled={!isActive || filterOpen || deckPickerOpen || addNoteOpen}
+              shortcutsDisabled={!isActive || conflictsOpen || Boolean(previewConflictRow) || filterOpen || deckPickerOpen || addNoteOpen}
               onNotify={showToast}
               onEditingChange={setStageEditing}
               onFlagPopoverOpenChange={setFlagPopoverOpen}

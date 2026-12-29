@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { CalendarDays, ChartNoAxesColumnIncreasing, ChevronLeft, ChevronRight, NotebookPen } from 'lucide-react';
-import { ARABIC_MONTHS, type Habit, type HabitExcusesMap, type HabitLogsMap } from '../types/habit';
+import { ARABIC_MONTHS, type Habit, type HabitExcusesMap, type HabitProgressMap, type HabitLogsMap } from '../types/habit';
 import { computeHabitDurationProgress, computeMonthlyAnalytics, parseDateKeyUTC } from '../utils/habitEngine';
 import { computeYearAnalytics } from '../utils/yearAnalytics';
 import type { DayJournalSource } from './DayJournalEditor';
@@ -15,6 +15,7 @@ interface TimelineViewProps {
   habits: Habit[];
   archivedHabits: Habit[];
   logs: HabitLogsMap;
+  habitProgress?: HabitProgressMap;
   excuses: HabitExcusesMap;
   todayKey: string;
   journal: DayJournalSource;
@@ -34,7 +35,7 @@ const TABS = [
 ] as const;
 
 export function TimelineView({
-  habits, archivedHabits, logs, excuses, todayKey, journal, archiveOpen, onArchiveOpenChange,
+  habits, archivedHabits, logs, excuses, habitProgress, todayKey, journal, archiveOpen, onArchiveOpenChange,
   onEdit, onArchive, onRestoreArchived, onDeleteArchived, onInspectDay,
 }: TimelineViewProps) {
   const today = parseDateKeyUTC(todayKey);
@@ -50,13 +51,13 @@ export function TimelineView({
   const monthYear = Math.floor(month / 12);
   const monthIndex = month % 12;
   const monthKey = `${monthYear}-${String(monthIndex + 1).padStart(2, '0')}`;
-  const monthly = useMemo(() => computeMonthlyAnalytics(habits, logs, excuses, monthYear, monthIndex, todayKey),
-    [habits, logs, excuses, monthYear, monthIndex, todayKey]);
-  const annual = useMemo(() => yearly ? computeYearAnalytics(year, habits, logs, excuses, todayKey) : null,
-    [yearly, year, habits, logs, excuses, todayKey]);
+  const monthly = useMemo(() => computeMonthlyAnalytics(habits, logs, excuses, monthYear, monthIndex, todayKey, habitProgress),
+    [habits, logs, excuses, monthYear, monthIndex, todayKey, habitProgress]);
+  const annual = useMemo(() => yearly ? computeYearAnalytics(year, habits, logs, excuses, todayKey, habitProgress) : null,
+    [yearly, year, habits, logs, excuses, todayKey, habitProgress]);
   const spine = useMemo(() => habits.filter(habit => !habit.archived).map(habit => ({
-    habit, progress: computeHabitDurationProgress(habit, logs, todayKey, excuses),
-  })), [habits, logs, excuses, todayKey]);
+    habit, progress: computeHabitDurationProgress(habit, logs, todayKey, excuses, habitProgress),
+  })), [habits, logs, excuses, todayKey, habitProgress]);
   const finished = spine.filter(({ progress }) => progress.state === 'completed');
   const period = yearly ? 'عام ' + year : ARABIC_MONTHS[monthIndex] + ' ' + monthYear;
 
@@ -107,7 +108,7 @@ export function TimelineView({
           <MonthlyInsightsSection key={monthKey} analytics={monthly} onInspectDay={onInspectDay} />
           <TimelineSpine entries={spine} todayKey={todayKey} onEdit={onEdit} onArchive={onArchive} />
         </>}
-        {tab === 'journal' && <JournalLog source={journal} {...{ habits, logs, excuses, todayKey, monthKey, onInspectDay }} />}
+        {tab === 'journal' && <JournalLog source={journal} {...{ habits, logs, excuses, habitProgress, todayKey, monthKey, onInspectDay }} />}
         {annual && <YearOverview analytics={annual} todayKey={todayKey} onInspectDay={onInspectDay}
           onSelectMonth={index => {
             setMonthPosition(Math.min(currentMonth, year * 12 + index));

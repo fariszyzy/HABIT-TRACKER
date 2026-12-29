@@ -1,3 +1,4 @@
+import type { HabitProgressMap } from '../types/habit';
 import {
   DayNotesMap,
   Habit,
@@ -36,6 +37,7 @@ export function isSeedHabitLogKey(logKey: string): boolean {
 export interface LocalHabitBundle {
   habits: Habit[];
   logs: HabitLogsMap;
+  habitProgress?: HabitProgressMap;
   excuses: HabitExcusesMap;
   logNotes: HabitLogNotesMap;
   dayNotes: DayNotesMap;
@@ -72,6 +74,8 @@ export function removeSeedHabitsFromLocalData(data: LocalHabitBundle): {
     next: {
       habits: nextHabits,
       logs: nextLogs,
+      ...(data.habitProgress && { habitProgress: Object.fromEntries(Object.entries(data.habitProgress)
+        .filter(([key]) => !removedIdSet.has(extractHabitIdFromLogKey(key)) && !isSeedHabitLogKey(key))) }),
       excuses: nextExcuses,
       logNotes: nextLogNotes,
       dayNotes: data.dayNotes,

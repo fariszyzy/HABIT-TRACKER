@@ -1,6 +1,7 @@
 import type { AnkiDb } from './ankiDb';
 import type { CollectionSnapshot, LocalMedia, MediaRef, PcCard, PcModel, PcNote, PendingEvent } from '../types/anki';
 import { validateAnkiBridgeUrl } from './ankiCloze';
+import { bridgeResponseCode, bridgeSignal, WRONG_ANKI_PROFILE, type AnkiBridgeRequest } from './ankiConnect';
 
 export const MAX_MEDIA_BYTES = 32 * 1024 * 1024;
 export const MAX_AUDIO_BYTES = 15 * 1024 * 1024;
@@ -121,19 +122,31 @@ export function mediaNames(markup: string) {
   return names;
 }
 
-export interface BridgeMediaSession { url: string; token: string; profileId: string; collectionId?: string }
+export interface BridgeMediaSession {
+  url: string; token: string; profileId: string; collectionId?: string;
+  signal?: AbortSignal;
+  request?: AnkiBridgeRequest;
+}
 
-function mediaRequest(session: BridgeMediaSession, path: string, options: RequestInit = {}) {
+async function mediaRequest(session: BridgeMediaSession, path: string, options: RequestInit = {}) {
   const base = validateAnkiBridgeUrl(session.url);
   if (!base.valid || !/^[0-9a-f]{64}$/.test(session.profileId)) throw new Error('اتصال الجسر غير صالح.');
   const url = new URL(path, base.normalized);
   url.searchParams.set('profile', session.profileId);
   if (path === '/media' && session.collectionId) url.searchParams.set('collection', session.collectionId);
-  return fetch(url, {
+  session.signal?.throwIfAborted();
+  const send = () => fetch(url, {
     ...options,
     headers: { ...options.headers, Authorization: 'Bearer ' + session.token },
-    cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(60_000),
-  }).catch(() => { throw new Error('تعذّر الاتصال بجسر الحاسوب. بقيت النسخة المحلية متاحة.'); });
+    cache: 'no-store', credentials: 'omit', redirect: 'error', signal: bridgeSignal(60_000, session.signal),
+  }).catch(() => {
+    session.signal?.throwIfAborted();
+    throw new Error('تعذّر الاتصال بجسر الحاسوب. بقيت النسخة المحلية متاحة.');
+  });
+  const response = await (session.request ? session.request(send) : send());
+  session.signal?.throwIfAborted();
+  if (response.status === 409 && await bridgeResponseCode(response) === 'wrong_profile') throw new Error(WRONG_ANKI_PROFILE);
+  return response;
 }
 
 export async function cacheMediaForNotes(
@@ -175,6 +188,7 @@ export async function cacheMediaForNotes(
           blob.size !== size || blob.type !== mime || await sha256(blob) !== hash) {
         throw new Error('تغيّر ملف وسائط أثناء التنزيل. أعد المحاولة.');
       }
+      session.signal?.throwIfAborted();
       await db.linkLibraryMedia(session.profileId, name, hash, mime, size, blob);
     }
     report(++loaded, names.size);
@@ -204,6 +218,12 @@ export function mediaRef(file: LocalMedia): MediaRef {
   return { id, name, mime, size, sha256 };
 }
 
+export class AnkiMediaConflict extends Error {
+  constructor(public evidence: import('../types/anki').ConflictMediaEvidence, message: string) {
+    super(message);
+  }
+}
+
 export async function requiredMedia(db: AnkiDb, event: PendingEvent) {
   const items: { ref: MediaRef; file: LocalMedia; sha256: string }[] = [];
   if (event.kind === 'note-edit' || event.kind === 'note-create') {
@@ -211,11 +231,11 @@ export async function requiredMedia(db: AnkiDb, event: PendingEvent) {
     for (const content of Object.values(event.fields)) {
       STAGED_IMG_REF_RE.lastIndex = 0;
       for (const match of content.matchAll(STAGED_IMG_REF_RE)) {
-        if (!refs.has(match[1])) throw new Error('ملف وسائط مطلوب مفقود أو غير صالح.');
+        if (!refs.has(match[1])) throw new AnkiMediaConflict({ name: match[1], status: 'missing-local' }, 'مرجع ملف الوسائط مفقود.');
       }
       STAGED_SOUND_REF_RE.lastIndex = 0;
       for (const match of content.matchAll(STAGED_SOUND_REF_RE)) {
-        if (!refs.has(match[1])) throw new Error('ملف وسائط مطلوب مفقود أو غير صالح.');
+        if (!refs.has(match[1])) throw new AnkiMediaConflict({ name: match[1], status: 'missing-local' }, 'مرجع ملف الوسائط مفقود.');
       }
     }
   }
@@ -228,10 +248,13 @@ export async function requiredMedia(db: AnkiDb, event: PendingEvent) {
         file.name !== ref.name || file.mime !== ref.mime || (own && (ref.id !== own || own !== ref.sha256 ||
           !isValidOwnMediaNameForMime(ref.name, ref.mime, own))) ||
         !/^[a-zA-Z0-9_-]+$/.test(ref.id) || !libraryMediaName(encodeURIComponent(ref.name))) {
-      throw new Error('ملف وسائط مطلوب مفقود أو غير صالح.');
+      throw new AnkiMediaConflict({ name: ref.name, sha256: ref.sha256, status: file ? 'changed-local' : 'missing-local' },
+        'ملف وسائط مطلوب مفقود أو غير صالح.');
     }
     const checksum = await sha256(file.blob);
-    if (checksum !== ref.sha256 || checksum !== file.sha256) throw new Error('بصمة ملف الوسائط غير مطابقة.');
+    if (checksum !== ref.sha256 || checksum !== file.sha256) {
+      throw new AnkiMediaConflict({ name: ref.name, sha256: ref.sha256, status: 'changed-local' }, 'بصمة ملف الوسائط غير مطابقة.');
+    }
     items.push({ ref, file, sha256: checksum });
   }
   return items;
@@ -257,14 +280,29 @@ export async function stageEventMedia(db: AnkiDb, session: BridgeMediaSession, e
         response.headers.get('Content-Type') === ref.mime;
       const old = await mediaRequest(session, path, { method: 'HEAD' });
       if (!verified(old) || session.collectionId) {
-        if (old.status !== 404 && !verified(old)) throw new Error('تعذّر التحقق من نسخة الوسائط على الحاسوب.');
+        if (old.ok && !verified(old)) {
+          const pcSha256 = old.headers.get('X-Media-SHA256') ?? undefined;
+          throw new AnkiMediaConflict({ name: ref.name, sha256: ref.sha256, pcSha256,
+            status: pcSha256 && pcSha256 !== ref.sha256 ? 'changed-pc' : 'unverified-pc' },
+          'تعذّر التحقق من نسخة الوسائط على الحاسوب.');
+        }
+        if (old.status !== 404 && !old.ok) throw new Error('تعذّر التحقق من نسخة الوسائط على الحاسوب.');
         const response = await mediaRequest(session, '/media', {
           method: 'POST', body: file.blob,
           headers: { 'Content-Type': ref.mime, 'X-Media-SHA256': ref.sha256, 'X-Media-Filename': ref.name },
         });
         const ack = response.ok ? await response.json() : undefined;
-        if (ack?.name !== ref.name || ack?.sha256 !== ref.sha256 || ack?.size !== ref.size ||
-            ack?.mime !== ref.mime || !verified(await mediaRequest(session, path, { method: 'HEAD' }))) {
+        if (ack?.name !== ref.name || ack?.sha256 !== ref.sha256 || ack?.size !== ref.size || ack?.mime !== ref.mime) {
+          throw new Error('لم يؤكّد الجسر حفظ الملف. بقي التعديل في قائمة الانتظار.');
+        }
+        const check = await mediaRequest(session, path, { method: 'HEAD' });
+        if (!verified(check)) {
+          const pcSha256 = check.headers.get('X-Media-SHA256') ?? undefined;
+          if (check.status === 404 || check.ok) {
+            throw new AnkiMediaConflict({ name: ref.name, sha256: ref.sha256, pcSha256,
+              status: check.status === 404 ? 'missing-pc' : pcSha256 && pcSha256 !== ref.sha256 ? 'changed-pc' : 'unverified-pc' },
+            'لم تتطابق الوسائط بعد الإرسال إلى الحاسوب.');
+          }
           throw new Error('لم يؤكّد الجسر حفظ الملف. بقي التعديل في قائمة الانتظار.');
         }
       }

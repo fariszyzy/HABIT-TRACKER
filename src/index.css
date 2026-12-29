@@ -2648,84 +2648,6 @@ html[data-theme='dark'] {
   white-space: nowrap;
 }
 
-/* Redesigned Drawers (DayDetailDrawer & HabitDrawer) */
-.ht-drawer-backdrop {
-  position: fixed;
-  top: var(--app-vv-offset-top, 0px);
-  left: 0;
-  right: 0;
-  height: var(--app-vv-height, 100dvh);
-  background-color: rgba(18, 17, 15, 0.44);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
-  z-index: 50;
-  display: flex;
-  justify-content: flex-end;
-  overscroll-behavior: contain;
-}
-
-.ht-drawer {
-  width: min(460px, 100vw);
-  height: 100%;
-  max-height: var(--app-vv-height, 100dvh);
-  overflow: hidden;
-  background-color: var(--ht-surface);
-  border-right: 1px solid var(--ht-border);
-  box-shadow: var(--ht-shadow-md);
-  color: var(--ht-text);
-  display: flex;
-  flex-direction: column;
-  overscroll-behavior: contain;
-  animation: drawerSlideIn 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-.ht-drawer-head {
-  padding: 18px 22px;
-  border-bottom: 1px solid var(--ht-border);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-shrink: 0;
-  background-color: var(--ht-surface);
-}
-
-.ht-drawer-head h2 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: 18px;
-  font-weight: 800;
-  color: var(--ht-text);
-}
-
-.ht-drawer-body {
-  flex: 1 1 0%;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
-  touch-action: pan-y;
-  padding: 20px 22px;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.ht-drawer-body > * {
-  flex-shrink: 0;
-}
-
-.ht-drawer-foot {
-  padding: 14px 22px;
-  border-top: 1px solid var(--ht-border);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-shrink: 0;
-  background-color: var(--ht-surface);
-}
-
 /* Day Drawer Elements */
 .ht-day-progress-bar {
   height: 6px;
@@ -3041,19 +2963,6 @@ html[data-theme='dark'] {
   width: 100%;
 }
 
-.anki-modal-backdrop {
-  top: var(--app-vv-offset-top, 0px);
-  left: 0;
-  right: 0;
-  bottom: auto;
-  height: var(--app-vv-height, 100dvh);
-  overscroll-behavior: contain;
-}
-
-.anki-modal-surface {
-  max-height: 100%;
-}
-
 .ht-color-row {
   display: flex;
   align-items: center;
@@ -3243,12 +3152,6 @@ html[data-theme='dark'] {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .ht-drawer {
-    animation: none !important;
-  }
-}
-
 
 
 
@@ -3326,7 +3229,7 @@ html[data-theme='dark'] {
 
 .us-nav {
   position: sticky;
-  top: calc(var(--eq-topbar-height, 53px) + 16px);
+  top: 16px;
   display: grid;
   gap: 5px;
   padding: 7px;

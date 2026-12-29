@@ -68,7 +68,9 @@ import type {
   AnkiAmbossCredential,
 } from '../types/anki';
 import {
+  ambossHtmlToPlainText,
   buildAmbossArticleUrl,
+  getEligibleAmbossArticleUrl,
   hashAmbossText,
   isSafeAmbossUrl,
   redactAmbossText,
@@ -211,10 +213,16 @@ export function getCachedAmbossDefinition(profileId: string, pgId: string): Ambo
   return entry.definition;
 }
 
+function hasUsableAmbossDefinition(definition: AmbossDefinition): boolean {
+  return Boolean(isSafeAmbossUrl(definition.articleUrl) || definition.destinations?.some(d => isSafeAmbossUrl(d.publicUrl))
+    || ambossHtmlToPlainText(definition.abstract) || definition.translation?.trim() || definition.media?.length);
+}
+
 export function hydrateAmbossDefinitionCache(profileId: string, entries: AmbossDefinitionCacheMap): void {
   if (!profileId || !entries || typeof entries !== 'object') return;
   const sorted = Object.entries(entries)
-    .filter(([, entry]) => entry?.definition?.eid && typeof entry.lastAccessedAt === 'number' && Number.isFinite(entry.lastAccessedAt))
+    .filter(([, entry]) => entry?.definition?.eid && hasUsableAmbossDefinition(entry.definition)
+      && Number.isFinite(entry.lastAccessedAt))
     .sort((a, b) => a[1].lastAccessedAt - b[1].lastAccessedAt);
   for (const [pgId, entry] of sorted) {
     const existing = definitionCache.get(profileId)?.get(pgId);
@@ -306,8 +314,7 @@ function normalizeRecognizedItems(raw: unknown): AmbossRecognizedPhrase[] {
   for (const item of raw as AmbossRecognitionRawItem[]) {
     if (!item || typeof item !== 'object') continue;
     const term = typeof item.term === 'string' ? item.term.trim() : '';
-    const pgId = item.pg_id === undefined || item.pg_id === null ? '' : String(item.pg_id).trim();
-    if (!term || !pgId) continue;
+    const pgId = typeof item.pg_id === 'string' || Number.isFinite(item.pg_id) ? String(item.pg_id).trim() : '';
     const articleId = typeof item.lc_id === 'string' ? item.lc_id.trim() : '';
     const articleTitle = typeof item.lc_title === 'string' ? item.lc_title.trim() : '';
     const anchorId = typeof item.ankerlink_id === 'string' && item.ankerlink_id !== 'undefined' && item.ankerlink_id.trim()
@@ -316,7 +323,7 @@ function normalizeRecognizedItems(raw: unknown): AmbossRecognizedPhrase[] {
     const sectionTitle = typeof item.section_title === 'string' && item.section_title !== 'undefined' && item.section_title.trim()
       ? item.section_title.trim()
       : null;
-    out.push({
+    const phrase: AmbossRecognizedPhrase = {
       term,
       phraseGroupId: pgId,
       articleId,
@@ -324,31 +331,23 @@ function normalizeRecognizedItems(raw: unknown): AmbossRecognizedPhrase[] {
       anchorId,
       sectionTitle,
       hasPhraseGroup: item.is_detail_visible === true,
-    });
+    };
+    if (getEligibleAmbossArticleUrl(phrase)) out.push(phrase);
   }
   return out;
 }
 
-function buildFallbackDefinition(phrase: AmbossRecognizedPhrase): AmbossDefinition {
-  const articleUrl = buildAmbossArticleUrl(phrase.articleId, phrase.anchorId);
+function buildFallbackDefinition(phrase: AmbossRecognizedPhrase, articleUrl: string): AmbossDefinition {
   const label = phrase.sectionTitle
     ? `${phrase.articleTitle || phrase.term} → ${phrase.sectionTitle}`
     : (phrase.articleTitle || phrase.term);
-  const destinations: AmbossDestination[] = phrase.articleId
-    ? [{
-      label,
-      articleEid: phrase.articleId,
-      anchor: phrase.anchorId,
-      publicUrl: articleUrl,
-    }]
-    : [];
   return {
     eid: phrase.phraseGroupId,
     title: phrase.term,
     synonyms: [],
     abstract: '',
     translation: null,
-    destinations,
+    destinations: [{ label, articleEid: phrase.articleId, anchor: phrase.anchorId, publicUrl: articleUrl }],
     articleUrl,
   };
 }
@@ -374,12 +373,13 @@ function normalizeDestinations(raw: unknown): AmbossDestination[] {
       : null;
     const safePublic = isSafeAmbossUrl(typeof rec.publicUrl === 'string' ? rec.publicUrl : null);
     const derived = articleEid ? buildAmbossArticleUrl(articleEid, anchor) : null;
-    if (!label && !articleEid && !safePublic) continue;
+    const publicUrl = safePublic ?? derived;
+    if (!publicUrl) continue;
     out.push({
       label: label || articleEid || 'AMBOSS Library',
       articleEid,
       anchor,
-      publicUrl: safePublic ?? derived,
+      publicUrl,
     });
   }
   return out;
@@ -510,9 +510,12 @@ export async function fetchAmbossDefinition(params: {
     return { ok: false, status: gate.status, error: gate.error };
   }
 
-  // Verified from amboss.js: phrases without a phraseGroup skip GraphQL and link directly to the article.
+  const fallbackUrl = getEligibleAmbossArticleUrl(phrase);
+  if (!fallbackUrl) return { ok: false, status: 'error', error: AMBOSS_ERROR_MESSAGE };
+
+  // Phrases without visible detail skip GraphQL and link directly to the article.
   if (!phrase.hasPhraseGroup) {
-    return { ok: true, status: 'ready', definition: buildFallbackDefinition(phrase) };
+    return { ok: true, status: 'ready', definition: buildFallbackDefinition(phrase, fallbackUrl) };
   }
 
   const cacheKey = phrase.phraseGroupId;
@@ -588,8 +591,7 @@ export async function fetchAmbossDefinition(params: {
       }
 
       const destinations = normalizeDestinations(pg.destinations);
-      const articleUrl = destinations.find(d => d.publicUrl)?.publicUrl
-        ?? buildAmbossArticleUrl(phrase.articleId, phrase.anchorId);
+      const articleUrl = destinations[0]?.publicUrl ?? fallbackUrl;
       const media = sanitizeAmbossMedia(pg.media);
 
       const definition: AmbossDefinition = {
@@ -660,7 +662,7 @@ export async function prefetchAmbossDefinitions(params: {
   const uniquePhrases: AmbossRecognizedPhrase[] = [];
   const seen = new Set<string>();
   for (const phrase of phrases) {
-    if (!phrase.hasPhraseGroup) continue;
+    if (!phrase.hasPhraseGroup || !getEligibleAmbossArticleUrl(phrase)) continue;
     const id = phrase.phraseGroupId.trim();
     if (!id || seen.has(id)) continue;
     seen.add(id);

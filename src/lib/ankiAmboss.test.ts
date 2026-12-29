@@ -492,6 +492,62 @@ describe('AMBOSS Snippet Parsing & Redaction Suite', () => {
 });
 
 describe('AMBOSS Highlighter Safety Suite', () => {
+  for (const [cardText, expected] of [
+    ['heartXYZfailure', false], ['heart9failure', false],
+    ['heart, or failure', false], ['heart + failure', false],
+    ['heart failure', true], ['heart-failure', true], ['heart\tfailure', true],
+    ...['‐', '‑', '‒', '–', '−'].map(dash => [`heart${dash}failure`, true] as const),
+    ['éheart failure', false], ['heart failureβ', false], ['heart failure\u0301', false],
+  ] as const) {
+    it(`matches only a complete phrase with valid separators in ${JSON.stringify(cardText)}`, () => {
+      const { doc, body } = makeFakeDoc();
+      body.appendChild(makeEl('p', {}, [cardText]));
+      applyAmbossHighlights(doc, [{ ...SAMPLE_PHRASE, term: 'heart failure' }], { onSelect: () => {} });
+      assert.deepEqual(body.querySelectorAll('.ht-amboss-marker').map(m => m.textContent), expected ? [cardText] : []);
+    });
+  }
+
+  it('requires exact case for short acronyms and rejects standalone lowercase function words', () => {
+    const { doc, body } = makeFakeDoc();
+    const acronyms = ['AS', 'MI', 'PE', 'SLE', 'COPD', 'DM', 'IS', 'OR', 'AT', 'IN', 'ON', 'NO', 'TO'];
+    const terms = [...acronyms, 'as', 'As', 'the', 'with', 'acute on chronic'];
+    body.appendChild(makeEl('p', {}, ['as As is or at in on no to the with. mi pe sle copd dm.']));
+    body.appendChild(makeEl('p', {}, [`${acronyms.join(' ')} acute on chronic`]));
+    applyAmbossHighlights(doc, terms.map(term => ({ ...SAMPLE_PHRASE, term, phraseGroupId: `pg-${term}` })), { onSelect: () => {} });
+    assert.deepEqual(body.querySelectorAll('.ht-amboss-marker').map(m => m.textContent), [...acronyms, 'acute on chronic']);
+  });
+
+  it('chooses the strongest recognized destination before deduping and marks each distinct term once without overlap', () => {
+    const { doc, body } = makeFakeDoc();
+    body.appendChild(makeEl('p', {}, ['heart failure, Heart-Failure, failure, edema, edema.']));
+    body.appendChild(makeEl('p', {}, ['heart failure, failure, edema.']));
+    const phrases = [
+      { ...SAMPLE_PHRASE, term: 'heart failure', phraseGroupId: 'weak', articleId: '', articleTitle: '', hasPhraseGroup: false },
+      { ...SAMPLE_PHRASE, term: 'heart failure', phraseGroupId: 'link-only', articleTitle: '', hasPhraseGroup: false },
+      { ...SAMPLE_PHRASE, term: 'Heart-Failure', phraseGroupId: 'verified', articleTitle: 'Heart failure' },
+      { ...SAMPLE_PHRASE, term: 'failure', phraseGroupId: 'subterm' },
+      { ...SAMPLE_PHRASE, term: 'edema', phraseGroupId: 'distinct' },
+    ];
+    for (const candidates of [phrases, [...phrases].reverse()]) {
+      applyAmbossHighlights(doc, candidates, { onSelect: () => {} });
+      const markers = body.querySelectorAll('.ht-amboss-marker');
+      assert.deepEqual(markers.map(m => [m.textContent, m.getAttribute('data-ht-amboss-guid')]), [
+        ['heart failure', 'verified'], ['failure', 'subterm'], ['edema', 'distinct'],
+      ]);
+      assert.ok(markers.every(m => !m.querySelectorAll('.ht-amboss-marker').length));
+    }
+  });
+
+  it('never creates a marker for a recognition entry without an article destination', () => {
+    const { doc, body } = makeFakeDoc();
+    body.appendChild(makeEl('p', {}, ['heart failure and edema']));
+    applyAmbossHighlights(doc, [
+      { ...SAMPLE_PHRASE, term: 'heart failure', articleId: '', articleTitle: '', hasPhraseGroup: false },
+      { ...SAMPLE_PHRASE, term: 'edema', articleId: 'undefined' },
+    ], { onSelect: () => {} });
+    assert.equal(body.querySelectorAll('.ht-amboss-marker').length, 0);
+  });
+
   it('highlights multi-word terms longest-first, skips existing .amboss-marker, restores DOM on clear, and stops click propagation', () => {
     const { doc, body } = makeFakeDoc();
     const existingMarker = makeEl('span', { class: 'amboss-marker', 'data-phrase-id': 'ext-1' }, ['heart failure']);
@@ -534,6 +590,42 @@ describe('AMBOSS Highlighter Safety Suite', () => {
 });
 
 describe('AMBOSS Client, Cache, Lifecycle Guards & Isolation Suite', () => {
+  it('filters weak recognition before handing results to the rendering and prefetch pipeline', async () => {
+    const result = await recognizeAmbossPhrases({
+      profileId: 'recognition-eligibility', text: 'heart failure and edema', credential: SAMPLE_CRED, guard: OPEN_GUARD,
+      fetchImpl: async () => Response.json({ results: [
+        { term: 'heart failure', pg_id: 'no-details', is_detail_visible: false },
+        { term: 'edema', pg_id: 'no-article', is_detail_visible: true, lc_title: 'Edema' },
+        { term: 'edema', pg_id: 'placeholder', is_detail_visible: true, lc_id: 'null' },
+        { term: 'edema', pg_id: 'verified', is_detail_visible: false, lc_id: 'art-edema' },
+      ] }),
+    });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.phrases.map(p => p.phraseGroupId), ['verified']);
+  });
+
+  it('does not prefetch detail groups for direct callers without a real article destination', async () => {
+    let fetches = 0;
+    await prefetchAmbossDefinitions({
+      profileId: 'prefetch-eligibility', credential: SAMPLE_CRED, guard: OPEN_GUARD,
+      phrases: [{ ...SAMPLE_PHRASE, articleId: '', articleTitle: '' }],
+      fetchImpl: async () => { fetches++; return Response.json({}); },
+    });
+    assert.equal(fetches, 0);
+  });
+
+  it('fails closed on empty fallback definitions without a valid article link', async () => {
+    for (const articleId of ['', 'undefined', 'not/a/destination']) {
+      const result = await fetchAmbossDefinition({
+        profileId: 'fallback-eligibility', credential: SAMPLE_CRED, guard: OPEN_GUARD,
+        phrase: { ...SAMPLE_PHRASE, articleId, articleTitle: '', hasPhraseGroup: false },
+        fetchImpl: async () => { assert.fail('Fallback must not fetch'); },
+      });
+      assert.equal(result.ok, false, articleId);
+      assert.equal(result.definition, undefined);
+    }
+  });
+
   it('enforces exact Step 1 wire contract, caching, abort cancellation, 401 auth_expired, and offline failure', async () => {
     clearAmbossCache();
     const calls: { url: string; init: RequestInit }[] = [];

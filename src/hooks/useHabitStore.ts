@@ -8,7 +8,9 @@ import {
   useGoogleDriveAuth,
 } from '../lib/googleDriveAuth';
 import {
+  EQAA_STORAGE_KEYS,
   initEqaaSyncMeta,
+  nextEqaaHabitDayTimestamp,
   recordEqaaDeletes,
   recordEqaaUpserts,
   scheduleEqaaDriveSync,
@@ -23,10 +25,16 @@ import {
   HabitFormInput,
   HabitLogNotesMap,
   HabitLogsMap,
+  HabitProgressMap,
   HABIT_CONSTRAINTS,
 } from '../types/habit';
+import { getDailyTarget, getHabitDayProgress, isHabitDayKey, normalizeHabitDays } from '../utils/habitProgress';
+import { habitCelebration, celebrate, markAllDone } from '../utils/celebration';
+import { SMLE_LINKED_HABIT_ID } from '../types/smle';
 import { formatHabitsCount } from '../utils/arabicGrammar';
 import {
+  computeDaySnapshot,
+  isHabitDueOnDate,
   makeLogKey,
   sanitizeHabitInput,
   toLocalDateKey,
@@ -41,13 +49,15 @@ import {
 } from '../utils/seedData';
 
 export const LOCAL_HABITS_KEY = 'iqa_habits_v1';
-const LOCAL_LOGS_KEY = 'iqa_logs_v1';
+const LOCAL_LOGS_KEY = EQAA_STORAGE_KEYS.logs;
+const LOCAL_PROGRESS_KEY = EQAA_STORAGE_KEYS.habitProgress;
 const LOCAL_EXCUSES_KEY = 'iqa_excuses_v1';
 const LOCAL_LOG_NOTES_KEY = 'iqa_log_notes_v1';
 const LOCAL_DAY_NOTES_KEY = 'iqa_day_notes_v1';
 export const DEMO_HABITS_CLEARED_KEY = 'iqa_demo_habits_cleared_v1';
 
 type LocalState = LocalHabitBundle;
+const EMPTY_PROGRESS: HabitProgressMap = {};
 
 interface StorageLike {
   getItem: (key: string) => string | null;
@@ -55,13 +65,22 @@ interface StorageLike {
   removeItem?: (key: string) => void;
 }
 
-function normalizeHabit(raw: Partial<Habit>, index: number): Habit {
+function readLinkedHabitId(storage: StorageLike | null = typeof localStorage === 'undefined' ? null : localStorage): string {
+  try {
+    return JSON.parse(storage?.getItem(EQAA_STORAGE_KEYS.smleSettings) ?? '{}')?.linkedHabitId || SMLE_LINKED_HABIT_ID;
+  } catch {
+    return SMLE_LINKED_HABIT_ID;
+  }
+}
+
+function normalizeHabit(raw: Partial<Habit>, index: number, linkedId?: string): Habit {
   const habitType = raw.habitType === 'quit' ? 'quit' : 'build';
   return {
     id: String(raw.id || `hab_${index}`),
     title: String(raw.title || ''),
     note: String(raw.note || ''),
     habitType,
+    dailyTarget: getDailyTarget({ ...raw, habitType }, linkedId),
     icon:
       typeof raw.icon === 'string' && HABIT_CONSTRAINTS.iconPattern.test(raw.icon)
         ? raw.icon
@@ -90,6 +109,7 @@ export function loadLocalHabitsState(
   todayKey: string,
   storage: StorageLike | null = typeof localStorage !== 'undefined' ? localStorage : null
 ): LocalState {
+  const linkedId = readLinkedHabitId(storage);
   let demoCleared = false;
   let preservedDayNotes: DayNotesMap = {};
   try {
@@ -108,10 +128,17 @@ export function loadLocalHabitsState(
     if (rawHabits !== null) {
       const parsedHabits = JSON.parse(rawHabits) as Partial<Habit>[];
       if (Array.isArray(parsedHabits)) {
+        const habits = parsedHabits.map((h, i) => normalizeHabit(h, i, linkedId));
+        let progress: unknown;
+        try {
+          progress = JSON.parse(storage?.getItem(LOCAL_PROGRESS_KEY) ?? '{}');
+        } catch {
+          progress = {};
+        }
         return {
-          habits: parsedHabits.map((h, i) => normalizeHabit(h, i)),
-          logs: rawLogs ? (JSON.parse(rawLogs) as HabitLogsMap) : {},
-          excuses: rawExcuses ? (JSON.parse(rawExcuses) as HabitExcusesMap) : {},
+          habits,
+          ...normalizeHabitDays(habits, rawLogs ? JSON.parse(rawLogs) ?? {} : {},
+            rawExcuses ? JSON.parse(rawExcuses) ?? {} : {}, progress, linkedId),
           logNotes: rawLogNotes ? (JSON.parse(rawLogNotes) as HabitLogNotesMap) : {},
           dayNotes: preservedDayNotes,
         };
@@ -159,6 +186,7 @@ function persistLocalBundle(next: LocalState): void {
   try {
     localStorage.setItem(LOCAL_HABITS_KEY, JSON.stringify(next.habits));
     localStorage.setItem(LOCAL_LOGS_KEY, JSON.stringify(next.logs));
+    localStorage.setItem(LOCAL_PROGRESS_KEY, JSON.stringify(next.habitProgress ?? {}));
     localStorage.setItem(LOCAL_EXCUSES_KEY, JSON.stringify(next.excuses));
     localStorage.setItem(LOCAL_LOG_NOTES_KEY, JSON.stringify(next.logNotes));
     localStorage.setItem(LOCAL_DAY_NOTES_KEY, JSON.stringify(next.dayNotes));
@@ -168,10 +196,27 @@ function persistLocalBundle(next: LocalState): void {
 }
 
 export function useHabitStore() {
-  const [todayKey] = useState<string>(() => toLocalDateKey(new Date()));
+  const [todayKey, setTodayKey] = useState<string>(() => toLocalDateKey(new Date()));
   const [localData, setLocalData] = useState<LocalState>(() =>
     loadLocalHabitsState(toLocalDateKey(new Date()))
   );
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = () => {
+      clearTimeout(timer);
+      const now = new Date();
+      setTodayKey(toLocalDateKey(now));
+      const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      timer = setTimeout(refresh, midnight.getTime() - now.getTime());
+    };
+    refresh();
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
 
   const driveAuth = useGoogleDriveAuth();
   const syncStatus = useEqaaSyncStatus();
@@ -200,7 +245,8 @@ export function useHabitStore() {
   useEffect(() => {
     return subscribeEqaaStateChanged((snapshot) => {
       const next: LocalState = {
-        habits: snapshot.habits.map((h, i) => normalizeHabit(h, i)),
+        habits: snapshot.habits.map((h, i) => normalizeHabit(h, i, snapshot.smleSettings?.linkedHabitId)),
+        habitProgress: snapshot.habitProgress,
         logs: snapshot.logs,
         excuses: snapshot.excuses,
         logNotes: snapshot.logNotes,
@@ -253,6 +299,7 @@ export function useHabitStore() {
   const isConnected = driveAuth.status === 'connected';
   const habits = localData.habits;
   const logs = localData.logs;
+  const habitProgress = localData.habitProgress ?? EMPTY_PROGRESS;
   const excuses = localData.excuses;
   const logNotes = localData.logNotes;
   const dayNotes = localData.dayNotes;
@@ -302,14 +349,14 @@ export function useHabitStore() {
       const currentHabits = localDataRef.current.habits;
       const existing = currentHabits.find((h) => h.id === habitId);
       if (existing) {
-        if (existing.archived) {
+        if (existing.archived || getDailyTarget(existing) > 1) {
           changeLocalData((prev) => ({
             ...prev,
-            habits: prev.habits.map((h) => (h.id === habitId ? { ...h, archived: false } : h)),
+            habits: prev.habits.map((h) => (h.id === habitId ? { ...h, archived: false, dailyTarget: 1 } : h)),
           }));
           recordEqaaUpserts('habits', [habitId]);
           scheduleEqaaDriveSync();
-          return { ...existing, archived: false };
+          return { ...existing, archived: false, dailyTarget: 1 };
         }
         return existing;
       }
@@ -319,6 +366,7 @@ export function useHabitStore() {
       const created: Habit = {
         id: habitId,
         ...clean,
+        dailyTarget: 1,
         archived: false,
         order: nextOrder,
       };
@@ -338,11 +386,12 @@ export function useHabitStore() {
 
   const updateHabit = useCallback(
     async (habitId: string, rawInput: HabitFormInput): Promise<void> => {
-      const clean = sanitizeHabitInput(rawInput);
-      changeLocalData((prev) => ({
-        ...prev,
-        habits: prev.habits.map((h) => (h.id === habitId ? { ...h, ...clean } : h)),
-      }));
+      const linkedId = readLinkedHabitId();
+      const clean = sanitizeHabitInput({ ...rawInput, dailyTarget: getDailyTarget({ ...rawInput, id: habitId }, linkedId) });
+      changeLocalData((prev) => {
+        const habits = prev.habits.map((h) => h.id === habitId ? { ...h, ...clean } : h);
+        return { ...prev, habits, ...normalizeHabitDays(habits, prev.logs, prev.excuses, prev.habitProgress, linkedId) };
+      });
       recordEqaaUpserts('habits', [habitId]);
       scheduleEqaaDriveSync();
     },
@@ -395,16 +444,16 @@ export function useHabitStore() {
       const removedLogs: string[] = [];
       const removedExcuses: string[] = [];
       const removedLogNotes: string[] = [];
-      const prefix = `${habitId}_`;
+      const matches = (key: string) => extractHabitIdFromLogKey(key) === habitId;
       const prev = localDataRef.current;
       for (const k of Object.keys(prev.logs)) {
-        if (k.startsWith(prefix)) removedLogs.push(k);
+        if (matches(k)) removedLogs.push(k);
       }
       for (const k of Object.keys(prev.excuses)) {
-        if (k.startsWith(prefix)) removedExcuses.push(k);
+        if (matches(k)) removedExcuses.push(k);
       }
       for (const k of Object.keys(prev.logNotes)) {
-        if (k.startsWith(prefix)) removedLogNotes.push(k);
+        if (matches(k)) removedLogNotes.push(k);
       }
 
       changeLocalData((curr) => {
@@ -412,18 +461,19 @@ export function useHabitStore() {
         const nextExcuses: HabitExcusesMap = {};
         const nextLogNotes: HabitLogNotesMap = {};
         for (const [k, v] of Object.entries(curr.logs)) {
-          if (!k.startsWith(prefix)) nextLogs[k] = v;
+          if (!matches(k)) nextLogs[k] = v;
         }
         for (const [k, v] of Object.entries(curr.excuses)) {
-          if (!k.startsWith(prefix)) nextExcuses[k] = v;
+          if (!matches(k)) nextExcuses[k] = v;
         }
         for (const [k, v] of Object.entries(curr.logNotes)) {
-          if (!k.startsWith(prefix)) nextLogNotes[k] = v;
+          if (!matches(k)) nextLogNotes[k] = v;
         }
         return {
           ...curr,
           habits: curr.habits.filter((h) => h.id !== habitId),
           logs: nextLogs,
+          habitProgress: Object.fromEntries(Object.entries(curr.habitProgress ?? {}).filter(([key]) => !matches(key))),
           excuses: nextExcuses,
           logNotes: nextLogNotes,
         };
@@ -431,6 +481,7 @@ export function useHabitStore() {
 
       const at = new Date().toISOString();
       recordEqaaDeletes('habits', [habitId], at);
+      recordEqaaDeletes('habitProgress', Object.keys(prev.habitProgress ?? {}).filter(matches), at);
       if (removedLogs.length) recordEqaaDeletes('logs', removedLogs, at);
       if (removedExcuses.length) recordEqaaDeletes('excuses', removedExcuses, at);
       if (removedLogNotes.length) recordEqaaDeletes('logNotes', removedLogNotes, at);
@@ -439,92 +490,97 @@ export function useHabitStore() {
     [changeLocalData]
   );
 
-  const toggleCompletion = useCallback(
-    async (habitId: string, dateKey: string): Promise<boolean> => {
-      const key = makeLogKey(habitId, dateKey);
-      const nextCompleted = !localDataRef.current.logs[key];
-      const hadExcuse = Boolean(localDataRef.current.excuses[key]);
-      changeLocalData((prev) => {
-        const nextLogs = { ...prev.logs };
-        const nextExcuses = { ...prev.excuses };
-        if (nextCompleted) {
-          nextLogs[key] = true;
-          delete nextExcuses[key];
-        } else {
-          delete nextLogs[key];
-        }
-        return { ...prev, logs: nextLogs, excuses: nextExcuses };
-      });
-      const at = new Date().toISOString();
-      if (nextCompleted) {
-        recordEqaaUpserts('logs', [key], at);
-        if (hadExcuse) recordEqaaDeletes('excuses', [key], at);
-      } else {
-        recordEqaaDeletes('logs', [key], at);
-      }
-      scheduleEqaaDriveSync();
-      return nextCompleted;
-    },
-    [changeLocalData]
-  );
+  const updateCount = useCallback((
+    habitId: string, dateKey: string, action: 1 | -1 | 'toggle' | 'complete' | 'clear',
+  ): boolean => {
+    const prev = localDataRef.current;
+    const habit = prev.habits.find(h => h.id === habitId);
+    if (!habit || !HABIT_CONSTRAINTS.datePattern.test(dateKey) || dateKey > todayKey || !isHabitDueOnDate(habit, dateKey)) return false;
+    const key = makeLogKey(habitId, dateKey);
+    const frozen = prev.excuses[key] === true;
+    if (frozen && action !== 'toggle' && action !== 'complete') return false;
 
-  const setCompletionForDate = useCallback(
-    async (habitId: string, dateKey: string, completed: boolean): Promise<void> => {
-      const key = makeLogKey(habitId, dateKey);
-      if (Boolean(localDataRef.current.logs[key]) === completed) {
-        return;
-      }
-      const hadExcuse = Boolean(localDataRef.current.excuses[key]);
-      changeLocalData((prev) => {
-        const nextLogs = { ...prev.logs };
-        const nextExcuses = { ...prev.excuses };
-        if (completed) {
-          nextLogs[key] = true;
-          delete nextExcuses[key];
-        } else {
-          delete nextLogs[key];
-        }
-        return { ...prev, logs: nextLogs, excuses: nextExcuses };
-      });
-      const at = new Date().toISOString();
-      if (completed) {
-        recordEqaaUpserts('logs', [key], at);
-        if (hadExcuse) recordEqaaDeletes('excuses', [key], at);
-      } else {
-        recordEqaaDeletes('logs', [key], at);
-      }
-      scheduleEqaaDriveSync();
-    },
-    [changeLocalData]
-  );
+    const { count, target } = getHabitDayProgress(habit, dateKey, prev.logs, prev.habitProgress);
+    const nextCount = action === 'complete' ? target : action === 'clear' ? 0
+      : action === 'toggle' ? (target === 1 ? 1 - count : Math.min(count + 1, target))
+      : Math.max(0, Math.min(count + action, target));
+    if (count === nextCount) return count === target;
+
+    const nextLogs = { ...prev.logs };
+    const nextExcuses = { ...prev.excuses };
+    const completed = nextCount === target;
+    if (completed) nextLogs[key] = true;
+    else delete nextLogs[key];
+    delete nextExcuses[key];
+    const isToday = dateKey === todayKey;
+    const allDone = (state: LocalState) => {
+      const day = computeDaySnapshot(state.habits, state.logs, dateKey, state.excuses, state.habitProgress);
+      return day.completedHabits.length > 0 && day.uncompletedHabits.length === 0;
+    };
+    if (isToday && allDone(prev)) markAllDone(dateKey);
+    const next = changeLocalData(() => ({
+      ...prev,
+      logs: nextLogs,
+      excuses: nextExcuses,
+      habitProgress: { ...prev.habitProgress, [key]: { target, count: nextCount } },
+    }));
+    const at = nextEqaaHabitDayTimestamp(key);
+    recordEqaaUpserts('habitProgress', [key], at);
+    if (completed) recordEqaaUpserts('logs', [key], at);
+    else recordEqaaDeletes('logs', [key], at);
+    if (frozen) recordEqaaDeletes('excuses', [key], at);
+    scheduleEqaaDriveSync();
+
+    const live = action !== 'complete' && action !== 'clear';
+    const tier = habitCelebration(live && isToday, count, nextCount, target,
+      live && isToday && nextCount > count && completed && allDone(next) && markAllDone(dateKey));
+    if (tier) celebrate(tier, habit.color);
+    if (!live && isToday && completed && allDone(next)) markAllDone(dateKey);
+    return completed;
+  }, [changeLocalData, todayKey]);
+
+  const toggleCompletion = useCallback(async (habitId: string, dateKey: string) =>
+    updateCount(habitId, dateKey, 'toggle'), [updateCount]);
+
+  const adjustHabitCount = useCallback((habitId: string, dateKey: string, delta: 1 | -1) => {
+    updateCount(habitId, dateKey, delta);
+  }, [updateCount]);
+
+  const setCompletionForDate = useCallback(async (habitId: string, dateKey: string, completed: boolean) => {
+    updateCount(habitId, dateKey, completed ? 'complete' : 'clear');
+  }, [updateCount]);
 
   const toggleExcused = useCallback(
     async (habitId: string, dateKey: string): Promise<boolean> => {
       const key = makeLogKey(habitId, dateKey);
+      const habit = localDataRef.current.habits.find(h => h.id === habitId);
+      if (!habit || !HABIT_CONSTRAINTS.datePattern.test(dateKey) || dateKey > todayKey || !isHabitDueOnDate(habit, dateKey)) return false;
       const nextExcused = !localDataRef.current.excuses[key];
-      const hadLog = Boolean(localDataRef.current.logs[key]);
       changeLocalData((prev) => {
         const nextLogs = { ...prev.logs };
         const nextExcuses = { ...prev.excuses };
+        const progress = { ...prev.habitProgress };
         if (nextExcused) {
+          delete progress[key];
           nextExcuses[key] = true;
           delete nextLogs[key];
         } else {
           delete nextExcuses[key];
         }
-        return { ...prev, logs: nextLogs, excuses: nextExcuses };
+        return { ...prev, logs: nextLogs, excuses: nextExcuses, habitProgress: progress };
       });
-      const at = new Date().toISOString();
+      const at = nextEqaaHabitDayTimestamp(key);
       if (nextExcused) {
         recordEqaaUpserts('excuses', [key], at);
-        if (hadLog) recordEqaaDeletes('logs', [key], at);
+        recordEqaaDeletes('logs', [key], at);
+        recordEqaaDeletes('habitProgress', [key], at);
       } else {
         recordEqaaDeletes('excuses', [key], at);
       }
       scheduleEqaaDriveSync();
       return nextExcused;
     },
-    [changeLocalData]
+    [changeLocalData, todayKey]
   );
 
   const saveHabitLogNote = useCallback(
@@ -634,6 +690,7 @@ export function useHabitStore() {
     }));
     const at = new Date().toISOString();
     if (prev.habits.length) recordEqaaDeletes('habits', prev.habits.map((h) => h.id), at);
+    recordEqaaDeletes('habitProgress', Object.keys(prev.habitProgress ?? {}), at);
     if (Object.keys(prev.logs).length) recordEqaaDeletes('logs', Object.keys(prev.logs), at);
     if (Object.keys(prev.excuses).length) recordEqaaDeletes('excuses', Object.keys(prev.excuses), at);
     if (Object.keys(prev.logNotes).length) recordEqaaDeletes('logNotes', Object.keys(prev.logNotes), at);
@@ -659,6 +716,7 @@ export function useHabitStore() {
     changeLocalData(() => cleanedLocal);
     const at = new Date().toISOString();
     if (removedHabitIds.length) recordEqaaDeletes('habits', removedHabitIds, at);
+    recordEqaaDeletes('habitProgress', Object.keys(prev.habitProgress ?? {}).filter((key) => !cleanedLocal.habitProgress?.[key]), at);
     if (removedLogs.length) recordEqaaDeletes('logs', removedLogs, at);
     if (removedExcuses.length) recordEqaaDeletes('excuses', removedExcuses, at);
     if (removedLogNotes.length) recordEqaaDeletes('logNotes', removedLogNotes, at);
@@ -675,6 +733,7 @@ export function useHabitStore() {
         exportedAt: new Date().toISOString(),
         habits,
         logs,
+        habitProgress,
         excuses,
         logNotes,
         dayNotes,
@@ -682,7 +741,7 @@ export function useHabitStore() {
       null,
       2
     );
-  }, [habits, logs, excuses, logNotes, dayNotes]);
+  }, [habits, logs, excuses, logNotes, dayNotes, habitProgress]);
 
   const importBackupJson = useCallback(
     async (rawJson: string): Promise<string> => {
@@ -691,10 +750,12 @@ export function useHabitStore() {
         throw new Error('ملف النسخة الاحتياطية غير صالح أو لا يحتوي على قائمة عادات.');
       }
 
+      const linkedId = readLinkedHabitId();
       const sanitizedHabits: Habit[] = parsed.habits
         .slice(0, 60)
+        .filter(h => h && typeof h === 'object')
         .map((h, i) => {
-          const norm = normalizeHabit(h, i);
+          const norm = normalizeHabit(h, i, linkedId);
           const clean = sanitizeHabitInput(norm);
           const safeId =
             typeof norm.id === 'string' && /^[a-zA-Z0-9_\-]{1,64}$/.test(norm.id)
@@ -712,14 +773,14 @@ export function useHabitStore() {
       const cleanLogs: HabitLogsMap = {};
       if (parsed.logs && typeof parsed.logs === 'object') {
         for (const [k, v] of Object.entries(parsed.logs)) {
-          if (v === true && k.includes('_')) cleanLogs[k] = true;
+          if (v === true && isHabitDayKey(k)) cleanLogs[k] = true;
         }
       }
 
       const cleanExcuses: HabitExcusesMap = {};
       if (parsed.excuses && typeof parsed.excuses === 'object') {
         for (const [k, v] of Object.entries(parsed.excuses)) {
-          if (v === true && !cleanLogs[k] && k.includes('_')) cleanExcuses[k] = true;
+          if (v === true && isHabitDayKey(k)) cleanExcuses[k] = true;
         }
       }
 
@@ -745,19 +806,30 @@ export function useHabitStore() {
         }
       }
 
+      const prev = localDataRef.current;
+      const days = normalizeHabitDays(sanitizedHabits, cleanLogs, cleanExcuses, parsed.habitProgress, linkedId);
+      const importedById = new Map(sanitizedHabits.map(habit => [habit.id, habit]));
+      for (const key of Object.keys(days.logs)) {
+        const habit = importedById.get(extractHabitIdFromLogKey(key));
+        if (!habit || days.habitProgress[key]) continue;
+        // Updating a legacy completion must also supersede any old count or Drive tombstone.
+        const target = getDailyTarget(habit, linkedId);
+        days.habitProgress[key] = { count: target, target };
+      }
       changeLocalData(() => ({
         habits: sanitizedHabits,
-        logs: cleanLogs,
-        excuses: cleanExcuses,
+        ...days,
         logNotes: cleanLogNotes,
         dayNotes: cleanDayNotes,
       }));
       const at = new Date().toISOString();
       recordEqaaUpserts('habits', sanitizedHabits.map((h) => h.id), at);
-      recordEqaaUpserts('logs', Object.keys(cleanLogs), at);
-      recordEqaaUpserts('excuses', Object.keys(cleanExcuses), at);
-      recordEqaaUpserts('logNotes', Object.keys(cleanLogNotes), at);
-      recordEqaaUpserts('dayNotes', Object.keys(cleanDayNotes), at);
+      recordEqaaDeletes('habits', prev.habits.filter(h => !sanitizedHabits.some(next => next.id === h.id)).map(h => h.id), at);
+      for (const domain of ['logs', 'excuses', 'habitProgress', 'logNotes', 'dayNotes'] as const) {
+        const imported = { ...days, logNotes: cleanLogNotes, dayNotes: cleanDayNotes }[domain];
+        recordEqaaDeletes(domain, Object.keys(prev[domain] ?? {}).filter(key => !Object.hasOwn(imported, key)), at);
+        recordEqaaUpserts(domain, Object.keys(imported), at);
+      }
       scheduleEqaaDriveSync();
 
       const msg = `تم استيراد ${formatHabitsCount(sanitizedHabits.length)} وسجلاتها بنجاح.`;
@@ -771,6 +843,7 @@ export function useHabitStore() {
     todayKey,
     habits,
     logs,
+    habitProgress,
     excuses,
     logNotes,
     dayNotes,
@@ -795,6 +868,7 @@ export function useHabitStore() {
     moveHabitOrder,
     removeHabit,
     toggleCompletion,
+    adjustHabitCount,
     setCompletionForDate,
     toggleExcused,
     saveHabitLogNote,

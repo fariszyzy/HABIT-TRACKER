@@ -47,7 +47,7 @@ export function HabitFilters(props: HabitFiltersProps) {
       </button>}
       <span className="eq-h-week-chip" data-testid="habit-week-adherence">
         <bdi dir="ltr" className="eq-ltr-iso eq-tabular">{props.percentage === null ? '—' : props.percentage + '%'}</bdi>
-        <span>{props.completed} من {props.scheduled} هذا الأسبوع</span>
+        <span><bdi className="eq-h-week-completed eq-tabular" dir="ltr">{props.completed}</bdi> من {props.scheduled} هذا الأسبوع</span>
       </span>
       <div className="eq-h-filter-tools">
         <div className="eq-h-search">

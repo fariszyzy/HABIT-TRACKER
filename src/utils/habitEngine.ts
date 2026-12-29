@@ -1,3 +1,5 @@
+import { adherencePercent, getDailyTarget, getHabitDayProgress, isDailyTarget, progressRatio } from './habitProgress';
+import type { HabitProgressMap } from '../types/habit';
 import {
   ARABIC_MONTHS,
   ARABIC_WEEKDAYS,
@@ -201,7 +203,8 @@ export function computeElapsedWeekStats(
   logs: HabitLogsMap,
   weekStartKey: string,
   todayKey: string,
-  excuses: HabitExcusesMap = {}
+  excuses: HabitExcusesMap = {},
+  habitProgress: HabitProgressMap = {},
 ): ElapsedWeekStats {
   const weekDates = getWeekDateKeys(weekStartKey);
   const weekEndKey = weekDates[6];
@@ -212,6 +215,8 @@ export function computeElapsedWeekStats(
   let elapsedCompleted = 0;
   let todayScheduled = 0;
   let todayCompleted = 0;
+  let elapsedContribution = 0;
+  let todayContribution = 0;
 
   const perHabit: ElapsedWeekStats['perHabit'] = {};
   for (const h of visibleHabits) {
@@ -219,6 +224,8 @@ export function computeElapsedWeekStats(
       habitId: h.id,
       elapsedScheduled: 0,
       elapsedCompleted: 0,
+      contribution: 0,
+      progress: {},
       elapsedExcused: 0,
       elapsedPercentage: null,
       fullWeekScheduled: 0,
@@ -235,13 +242,16 @@ export function computeElapsedWeekStats(
     let dayScheduledCount = 0;
     let dayCompletedCount = 0;
     let dayExcusedCount = 0;
+    let contribution = 0;
     const completedColors: string[] = [];
 
     for (const habit of visibleHabits) {
       const active = isHabitActiveOnDate(habit, dateKey);
       const scheduled = active && isHabitScheduledOnDate(habit, dateKey);
       const logKey = makeLogKey(habit.id, dateKey);
-      const completed = Boolean(logs[logKey]);
+      const progress = getHabitDayProgress(habit, dateKey, logs, habitProgress);
+      const ratio = progressRatio(progress);
+      const completed = ratio === 1;
       const excused = !completed && Boolean(excuses[logKey]);
       const hb = perHabit[habit.id];
 
@@ -255,7 +265,7 @@ export function computeElapsedWeekStats(
 
         if (isFuture) {
           dayScheduledCount += 1;
-          status = completed ? 'completed' : 'upcoming';
+          status = 'upcoming';
         } else if (excused) {
           // Excused / Freeze day: excluded from denominator so percentage isn't penalized
           status = 'excused';
@@ -266,6 +276,10 @@ export function computeElapsedWeekStats(
           dayScheduledCount += 1;
           elapsedScheduled += 1;
           hb.elapsedScheduled += 1;
+          hb.progress[dateKey] = progress;
+          hb.contribution += ratio;
+          contribution += ratio;
+          elapsedContribution += ratio;
 
           if (completed) {
             status = 'completed';
@@ -279,6 +293,7 @@ export function computeElapsedWeekStats(
 
           if (isToday) {
             todayScheduled += 1;
+            todayContribution += ratio;
             if (completed) todayCompleted += 1;
           }
         }
@@ -297,20 +312,16 @@ export function computeElapsedWeekStats(
       completedCount: dayCompletedCount,
       excusedCount: dayExcusedCount,
       completedColors,
+      contribution,
     };
   });
 
   for (const hb of Object.values(perHabit)) {
-    hb.elapsedPercentage =
-      hb.elapsedScheduled > 0
-        ? Math.round((hb.elapsedCompleted / hb.elapsedScheduled) * 100)
-        : null;
+    hb.elapsedPercentage = adherencePercent(hb.contribution, hb.elapsedScheduled);
   }
 
-  const elapsedPercentage =
-    elapsedScheduled > 0 ? Math.round((elapsedCompleted / elapsedScheduled) * 100) : null;
-  const todayPercentage =
-    todayScheduled > 0 ? Math.round((todayCompleted / todayScheduled) * 100) : null;
+  const elapsedPercentage = adherencePercent(elapsedContribution, elapsedScheduled);
+  const todayPercentage = adherencePercent(todayContribution, todayScheduled);
 
   return {
     weekStartKey,
@@ -336,7 +347,8 @@ export function computeHabitDurationProgress(
   habit: Habit,
   logs: HabitLogsMap,
   todayKey: string,
-  excuses: HabitExcusesMap = {}
+  excuses: HabitExcusesMap = {},
+  habitProgress: HabitProgressMap = {},
 ): HabitDurationProgress {
   const state = getHabitLifecycleState(habit, todayKey);
   const daysUntilStart = state === 'upcoming' ? diffDays(todayKey, habit.startDate) : 0;
@@ -376,16 +388,16 @@ export function computeHabitDurationProgress(
 
   let scheduledSoFar = 0;
   let completedSoFar = 0;
+  let contribution = 0;
   for (let i = 0; i < scanCount; i++) {
     const dk = addDays(scanStart, i);
     if (isHabitScheduledOnDate(habit, dk)) {
       const logKey = makeLogKey(habit.id, dk);
-      if (logs[logKey]) {
-        scheduledSoFar += 1;
-        completedSoFar += 1;
-      } else if (!excuses[logKey]) {
-        scheduledSoFar += 1;
-      }
+      const ratio = progressRatio(getHabitDayProgress(habit, dk, logs, habitProgress));
+      if (ratio < 1 && excuses[logKey]) continue;
+      scheduledSoFar += 1;
+      contribution += ratio;
+      if (ratio === 1) completedSoFar += 1;
     }
   }
 
@@ -398,12 +410,15 @@ export function computeHabitDurationProgress(
     scheduledSoFar,
     completedSoFar,
     overallPercentage:
-      scheduledSoFar > 0 ? Math.round((completedSoFar / scheduledSoFar) * 100) : null,
+      adherencePercent(contribution, scheduledSoFar),
   };
 }
 
 export function validateHabitFormInput(input: HabitFormInput): Record<string, string> {
   const errors: Record<string, string> = {};
+  if (input.habitType === 'build' && input.dailyTarget !== undefined && !isDailyTarget(input.dailyTarget)) {
+    errors.dailyTarget = 'اختر عدداً صحيحاً من ١ إلى ٥٠.';
+  }
   const trimmedTitle = input.title.trim();
   if (trimmedTitle.length < HABIT_CONSTRAINTS.titleMinLength) {
     errors.title = 'يرجى كتابة اسم العادة أولاً.';
@@ -480,6 +495,7 @@ export function sanitizeHabitInput(input: HabitFormInput): HabitFormInput {
     title: input.title.trim().slice(0, HABIT_CONSTRAINTS.titleMaxLength),
     note: input.note.trim().slice(0, HABIT_CONSTRAINTS.noteMaxLength),
     habitType,
+    dailyTarget: getDailyTarget(input),
     icon: cleanIcon,
     color: HABIT_CONSTRAINTS.colorPattern.test(input.color) ? input.color : '#2557D6',
     cadenceType: input.cadenceType,
@@ -504,7 +520,8 @@ export function computeHabitStreak(
   habit: Habit,
   logs: HabitLogsMap,
   todayKey: string,
-  excuses: HabitExcusesMap = {}
+  excuses: HabitExcusesMap = {},
+  habitProgress: HabitProgressMap = {},
 ): number {
   if (habit.archived || todayKey < habit.startDate) return 0;
   const capEnd = habit.endDate && habit.endDate < todayKey ? habit.endDate : todayKey;
@@ -515,7 +532,8 @@ export function computeHabitStreak(
     if (dk < habit.startDate) break;
     if (!isHabitScheduledOnDate(habit, dk)) continue;
     const key = makeLogKey(habit.id, dk);
-    if (logs[key]) {
+    const ratio = progressRatio(getHabitDayProgress(habit, dk, logs, habitProgress));
+    if (ratio >= 0.5 && (ratio === 1 || !excuses[key])) {
       streak += 1;
     } else if (excuses[key]) {
       // Excused day freezes the streak cleanly
@@ -538,7 +556,8 @@ export function computeHabitLongestStreak(
   habit: Habit,
   logs: HabitLogsMap,
   todayKey: string,
-  excuses: HabitExcusesMap = {}
+  excuses: HabitExcusesMap = {},
+  habitProgress: HabitProgressMap = {},
 ): { longestStreak: number; totalCompleted: number } {
   if (todayKey < habit.startDate) return { longestStreak: 0, totalCompleted: 0 };
   const capEnd = habit.endDate && habit.endDate < todayKey ? habit.endDate : todayKey;
@@ -554,9 +573,10 @@ export function computeHabitLongestStreak(
     if (dk < habit.startDate) continue;
     if (!isHabitScheduledOnDate(habit, dk)) continue;
     const key = makeLogKey(habit.id, dk);
-    if (logs[key]) {
+    const ratio = progressRatio(getHabitDayProgress(habit, dk, logs, habitProgress));
+    if (ratio >= 0.5 && (ratio === 1 || !excuses[key])) {
       running += 1;
-      totalCompleted += 1;
+      if (ratio === 1) totalCompleted += 1;
       if (running > longest) longest = running;
     } else if (excuses[key]) {
       // Freeze preserves running streak
@@ -576,6 +596,8 @@ export interface DaySnapshot {
   excusedHabits: Habit[];
   uncompletedHabits: Habit[];
   restHabits: Habit[];
+  contribution: number;
+  progressByHabit: HabitProgressMap;
   percentage: number | null;
 }
 
@@ -586,21 +608,30 @@ export function computeDaySnapshot(
   habits: Habit[],
   logs: HabitLogsMap,
   dateKey: string,
-  excuses: HabitExcusesMap = {}
+  excuses: HabitExcusesMap = {},
+  habitProgress: HabitProgressMap = {},
 ): DaySnapshot {
   const active = habits.filter((h) => !h.archived && isHabitActiveOnDate(h, dateKey));
   const dueHabits = active.filter((h) => isHabitScheduledOnDate(h, dateKey));
   const restHabits = active.filter((h) => !isHabitScheduledOnDate(h, dateKey));
-  const completedHabits = dueHabits.filter((h) => Boolean(logs[makeLogKey(h.id, dateKey)]));
-  const excusedHabits = dueHabits.filter(
-    (h) => !logs[makeLogKey(h.id, dateKey)] && Boolean(excuses[makeLogKey(h.id, dateKey)])
-  );
-  const uncompletedHabits = dueHabits.filter(
-    (h) => !logs[makeLogKey(h.id, dateKey)] && !excuses[makeLogKey(h.id, dateKey)]
-  );
+  const completedHabits: Habit[] = [];
+  const excusedHabits: Habit[] = [];
+  const uncompletedHabits: Habit[] = [];
+  const progressByHabit: HabitProgressMap = {};
+  let contribution = 0;
+  for (const habit of dueHabits) {
+    const progress = getHabitDayProgress(habit, dateKey, logs, habitProgress);
+    const ratio = progressRatio(progress);
+    if (ratio === 1) completedHabits.push(habit);
+    else if (excuses[makeLogKey(habit.id, dateKey)]) {
+      excusedHabits.push(habit);
+      continue;
+    } else uncompletedHabits.push(habit);
+    progressByHabit[habit.id] = progress;
+    contribution += ratio;
+  }
   const effectiveDue = completedHabits.length + uncompletedHabits.length;
-  const percentage =
-    effectiveDue > 0 ? Math.round((completedHabits.length / effectiveDue) * 100) : null;
+  const percentage = adherencePercent(contribution, effectiveDue);
 
   return {
     dateKey,
@@ -609,6 +640,8 @@ export function computeDaySnapshot(
     excusedHabits,
     uncompletedHabits,
     restHabits,
+    contribution,
+    progressByHabit,
     percentage,
   };
 }
@@ -622,7 +655,8 @@ export function computeMonthlyAnalytics(
   excuses: HabitExcusesMap,
   year: number,
   monthIndex: number,
-  todayKey: string
+  todayKey: string,
+  habitProgress: HabitProgressMap = {},
 ): MonthlyAnalytics {
   const visibleHabits = habits.filter((h) => !h.archived);
   const daysInMonth = new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
@@ -631,6 +665,7 @@ export function computeMonthlyAnalytics(
 
   let totalScheduled = 0;
   let totalCompleted = 0;
+  let totalContribution = 0;
 
   const days: MonthlyDayCell[] = [];
   const weekStartsInMonth = new Set<string>();
@@ -642,39 +677,25 @@ export function computeMonthlyAnalytics(
     const weekdayIndex = getWeekdayIndex(dk);
     weekStartsInMonth.add(getWeekStartKey(dk));
 
-    let scheduledCount = 0;
-    let completedCount = 0;
-    let excusedCount = 0;
+    const snapshot = isFuture ? null : computeDaySnapshot(visibleHabits, logs, dk, excuses, habitProgress);
+    const completedCount = snapshot?.completedHabits.length ?? 0;
+    const scheduledCount = completedCount + (snapshot?.uncompletedHabits.length ?? 0);
+    const excusedCount = snapshot?.excusedHabits.length ?? 0;
+    const contribution = snapshot?.contribution ?? 0;
+    totalScheduled += scheduledCount;
+    totalCompleted += completedCount;
+    totalContribution += contribution;
 
-    if (!isFuture) {
-      for (const h of visibleHabits) {
-        if (!isHabitDueOnDate(h, dk)) continue;
-        const logKey = makeLogKey(h.id, dk);
-        if (logs[logKey]) {
-          scheduledCount += 1;
-          completedCount += 1;
-        } else if (excuses[logKey]) {
-          excusedCount += 1;
-        } else {
-          scheduledCount += 1;
-        }
-      }
-      totalScheduled += scheduledCount;
-      totalCompleted += completedCount;
-    }
+    const percentage = snapshot?.percentage ?? null;
+    const ratio = scheduledCount ? contribution / scheduledCount : 0;
+    const intensity = ratio === 1 ? 4 : ratio >= .75 ? 3 : ratio >= .4 ? 2 : ratio > 0 ? 1 : 0;
 
-    const percentage =
-      !isFuture && scheduledCount > 0 ? Math.round((completedCount / scheduledCount) * 100) : null;
-
-    let intensity: 0 | 1 | 2 | 3 | 4 = 0;
-    if (percentage !== null && completedCount > 0) {
-      if (percentage === 100) intensity = 4;
-      else if (percentage >= 75) intensity = 3;
-      else if (percentage >= 40) intensity = 2;
-      else intensity = 1;
-    }
-
+    const countedHabits = snapshot?.dueHabits.flatMap(habit => {
+      const entry = snapshot.progressByHabit[habit.id];
+      return entry && entry.target > 1 && entry.count > 0 ? [{ habit, entry }] : [];
+    });
     days.push({
+      countedHabits,
       dateKey: dk,
       dayNumber: day,
       weekdayIndex,
@@ -692,7 +713,7 @@ export function computeMonthlyAnalytics(
   let bestWeekRange: string | null = null;
   for (const ws of weekStartsInMonth) {
     if (ws > todayKey) continue;
-    const st = computeElapsedWeekStats(visibleHabits, logs, ws, todayKey, excuses);
+    const st = computeElapsedWeekStats(visibleHabits, logs, ws, todayKey, excuses, habitProgress);
     if (st.elapsedPercentage !== null && st.elapsedScheduled > 0) {
       if (bestWeekPercentage === null || st.elapsedPercentage > bestWeekPercentage) {
         bestWeekPercentage = st.elapsedPercentage;
@@ -708,14 +729,16 @@ export function computeMonthlyAnalytics(
     logs,
     currentWeekStart,
     todayKey,
-    excuses
+    excuses,
+    habitProgress,
   );
   const prevWeekStats = computeElapsedWeekStats(
     visibleHabits,
     logs,
     prevWeekStart,
     todayKey,
-    excuses
+    excuses,
+    habitProgress,
   );
 
   const currentWeekPct = currentWeekStats.elapsedPercentage;
@@ -725,12 +748,13 @@ export function computeMonthlyAnalytics(
 
   const habitStreaks: HabitStreakSummary[] = visibleHabits
     .map((habit) => {
-      const currentStreak = computeHabitStreak(habit, logs, todayKey, excuses);
+      const currentStreak = computeHabitStreak(habit, logs, todayKey, excuses, habitProgress);
       const { longestStreak, totalCompleted: total } = computeHabitLongestStreak(
         habit,
         logs,
         todayKey,
-        excuses
+        excuses,
+        habitProgress,
       );
       return {
         habit,
@@ -750,7 +774,7 @@ export function computeMonthlyAnalytics(
     totalScheduled,
     totalCompleted,
     monthPercentage:
-      totalScheduled > 0 ? Math.round((totalCompleted / totalScheduled) * 100) : null,
+      adherencePercent(totalContribution, totalScheduled),
     bestWeekPercentage,
     bestWeekRange,
     currentWeekPct,

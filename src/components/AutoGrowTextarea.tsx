@@ -53,7 +53,6 @@ export const AutoGrowTextarea = React.forwardRef<HTMLTextAreaElement, AutoGrowTe
       onChange,
       onInput,
       onKeyDown,
-      onFocus,
       ...rest
     },
     forwardedRef
@@ -84,18 +83,6 @@ export const AutoGrowTextarea = React.forwardRef<HTMLTextAreaElement, AutoGrowTe
         (Number.parseFloat(computed.borderBottomWidth) || 0);
       const effectiveMin = Math.max(minHeight ?? 0, cssMin);
 
-      let scrollParent: HTMLElement | null = null;
-      for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
-        const overflowY = window.getComputedStyle(p).overflowY;
-        if (overflowY === 'auto' || overflowY === 'scroll') {
-          scrollParent = p;
-          break;
-        }
-      }
-      const prevScrollTop = scrollParent?.scrollTop;
-      const prevHeight = el.style.height;
-      const prevOverflow = el.style.overflowY;
-
       el.style.height = 'auto';
       const contentHeight = el.scrollHeight + (computed.boxSizing === 'border-box' ? borderY : 0);
       const { height, scrollable } = computeAutoGrowHeight(
@@ -103,15 +90,8 @@ export const AutoGrowTextarea = React.forwardRef<HTMLTextAreaElement, AutoGrowTe
         effectiveMin,
         resolvedMaxHeight
       );
-      const nextHeight = `${height}px`;
-      const nextOverflow = scrollable ? 'auto' : 'hidden';
-      el.style.height = prevHeight !== nextHeight ? nextHeight : prevHeight;
-      if (prevOverflow !== nextOverflow) {
-        el.style.overflowY = nextOverflow;
-      }
-      if (scrollParent && prevScrollTop !== undefined && scrollParent.scrollTop !== prevScrollTop) {
-        scrollParent.scrollTop = prevScrollTop;
-      }
+      el.style.height = `${height}px`;
+      el.style.overflowY = scrollable ? 'auto' : 'hidden';
     }, [minHeight, resolvedMaxHeight]);
 
     useLayoutEffect(() => {
@@ -146,7 +126,7 @@ export const AutoGrowTextarea = React.forwardRef<HTMLTextAreaElement, AutoGrowTe
         e.target.value = cleaned;
       }
       onChange?.(e);
-      resizeNow();
+      if (value === undefined) resizeNow();
     };
 
     const handleInput: React.InputEventHandler<HTMLTextAreaElement> = (e) => {
@@ -166,11 +146,6 @@ export const AutoGrowTextarea = React.forwardRef<HTMLTextAreaElement, AutoGrowTe
       }
     };
 
-    const handleFocus = (e: React.FocusEvent<HTMLTextAreaElement>) => {
-      onFocus?.(e);
-      resizeNow();
-    };
-
     const mergedClassName = [
       'ht-autogrow',
       singleLine ? 'ht-autogrow-single' : '',
@@ -188,7 +163,6 @@ export const AutoGrowTextarea = React.forwardRef<HTMLTextAreaElement, AutoGrowTe
         onChange={handleChange}
         onInput={handleInput}
         onKeyDown={handleKeyDown}
-        onFocus={handleFocus}
         className={mergedClassName}
         style={minHeight !== undefined ? { minHeight, ...style } : style}
         {...rest}

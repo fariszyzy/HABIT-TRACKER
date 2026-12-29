@@ -1,3 +1,5 @@
+import { formatHabitCount } from './habits/HabitCountAction';
+import { habitColorStyle } from './timeline/habitColorStyle';
 import { useState } from 'react';
 import { CalendarDays } from 'lucide-react';
 import { ARABIC_WEEKDAYS, type MonthlyAnalytics, type MonthlyDayCell } from '../types/habit';
@@ -11,7 +13,8 @@ const LABELS = {
 
 function status(cell: MonthlyDayCell): keyof typeof LABELS {
   if (cell.isFuture) return 'future';
-  if (cell.completedCount > 0) return cell.completedCount === cell.scheduledCount ? 'done' : 'partial';
+  if (cell.percentage === 100) return 'done';
+  if (cell.intensity > 0) return 'partial';
   if (cell.isToday) return 'today';
   if (cell.scheduledCount > 0) return 'missed';
   return cell.excusedCount > 0 ? 'excused' : 'empty';
@@ -20,7 +23,7 @@ function status(cell: MonthlyDayCell): keyof typeof LABELS {
 function description(cell: MonthlyDayCell) {
   const score = cell.scheduledCount > 0
     ? formatScheduledRatioPhrase(cell.completedCount, cell.scheduledCount) : null;
-  return [formatArabicShortDate(cell.dateKey), LABELS[status(cell)], score].filter(Boolean).join(' · ');
+  return [formatArabicShortDate(cell.dateKey), LABELS[status(cell)], score, cell.percentage === null ? null : cell.percentage + '%'].filter(Boolean).join(' · ');
 }
 
 export function MonthlyInsightsSection({ analytics, onInspectDay }: {
@@ -55,5 +58,10 @@ export function MonthlyInsightsSection({ analytics, onInspectDay }: {
       <span role="status">{displayed && description(displayed)}</span>
       <button type="button" className="eq-tl-action" onClick={() => onInspectDay(selected)}>تفاصيل اليوم</button>
     </div>
+    {!!displayed?.countedHabits?.length && <div className="eq-tl-counted-day" aria-label="عدادات العادات">
+      {displayed.countedHabits.map(({ habit, entry }) => <span key={habit.id} style={habitColorStyle(habit.color)}>
+        <bdi dir="auto">{habit.title}</bdi> <bdi dir="ltr">{formatHabitCount(entry)}</bdi>
+      </span>)}
+    </div>}
   </section>;
 }

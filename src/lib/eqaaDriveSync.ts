@@ -14,7 +14,10 @@ import type {
   HabitExcusesMap,
   HabitLogNotesMap,
   HabitLogsMap,
+  HabitDayProgress,
+  HabitProgressMap,
 } from '../types/habit';
+import { getDailyTarget, isBinaryHabit, isHabitDayKey, normalizeDayProgress, normalizeHabitDays } from '../utils/habitProgress';
 import type { LectureTopic, SmleSettings } from '../types/smle';
 
 export const EQAA_STATE_FILENAME = 'eqaa-state-v1.json';
@@ -24,6 +27,7 @@ export const EQAA_SYNC_DEBOUNCE_MS = 2_500;
 export const EQAA_STORAGE_KEYS = {
   habits: 'iqa_habits_v1',
   logs: 'iqa_logs_v1',
+  habitProgress: 'iqa_habit_progress_v1',
   excuses: 'iqa_excuses_v1',
   logNotes: 'iqa_log_notes_v1',
   dayNotes: 'iqa_day_notes_v1',
@@ -47,6 +51,7 @@ export const FORBIDDEN_CLOUD_SECRET_KEYS = [
 export type EqaaCollectionDomain =
   | 'habits'
   | 'logs'
+  | 'habitProgress'
   | 'excuses'
   | 'logNotes'
   | 'dayNotes'
@@ -68,6 +73,7 @@ export interface EqaaStatePayload {
   deviceId: string;
   habits: EqaaVersionedMap<Habit>;
   logs: EqaaVersionedMap<boolean>;
+  habitProgress?: EqaaVersionedMap<HabitDayProgress>;
   excuses: EqaaVersionedMap<boolean>;
   logNotes: EqaaVersionedMap<string>;
   dayNotes: EqaaVersionedMap<string>;
@@ -78,6 +84,7 @@ export interface EqaaStatePayload {
 export interface EqaaLocalSnapshot {
   habits: Habit[];
   logs: HabitLogsMap;
+  habitProgress?: HabitProgressMap;
   excuses: HabitExcusesMap;
   logNotes: HabitLogNotesMap;
   dayNotes: DayNotesMap;
@@ -211,6 +218,7 @@ export function mergeEqaaStatePayloads(
     deviceId,
     habits: mergeVersionedMap(local.habits, remote.habits),
     logs: mergeVersionedMap(local.logs, remote.logs),
+    habitProgress: mergeVersionedMap(local.habitProgress ?? emptyVersionedMap(), remote.habitProgress ?? emptyVersionedMap()),
     excuses: mergeVersionedMap(local.excuses, remote.excuses),
     logNotes: mergeVersionedMap(local.logNotes, remote.logNotes),
     dayNotes: mergeVersionedMap(local.dayNotes, remote.dayNotes),
@@ -218,8 +226,7 @@ export function mergeEqaaStatePayloads(
     smleSettings: pickSettings(),
   };
 
-  assertNoLocalSecretsInPayload(merged);
-  return merged;
+  return reconcileHabitDays(merged);
 }
 
 function normalizeVersionedMap<T>(raw: unknown): EqaaVersionedMap<T> {
@@ -257,18 +264,87 @@ export function normalizeRemotePayload(raw: unknown): EqaaStatePayload | null {
       ? { value: obj.smleSettings.value as SmleSettings, updatedAt: obj.smleSettings.updatedAt }
       : null;
 
-  return {
+  return reconcileHabitDays({
     version: 1,
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : new Date(0).toISOString(),
     deviceId: typeof obj.deviceId === 'string' ? obj.deviceId : 'remote',
     habits: normalizeVersionedMap<Habit>(obj.habits),
     logs: normalizeVersionedMap<boolean>(obj.logs),
+    habitProgress: normalizeVersionedMap<HabitDayProgress>(obj.habitProgress),
     excuses: normalizeVersionedMap<boolean>(obj.excuses),
     logNotes: normalizeVersionedMap<string>(obj.logNotes),
     dayNotes: normalizeVersionedMap<string>(obj.dayNotes),
     smleLectures: normalizeVersionedMap<LectureTopic>(obj.smleLectures),
     smleSettings,
-  };
+  });
+}
+
+/**
+ * Reconcile the progress entry, legacy completion, and freeze as one day.
+ * A newer legacy edit still works. On a tie, freeze wins, then explicit progress.
+ */
+function reconcileHabitDays(payload: EqaaStatePayload): EqaaStatePayload {
+  const linkedId = payload.smleSettings?.value.linkedHabitId;
+  const habits = { ...payload.habits, items: { ...payload.habits.items } };
+  for (const [key, item] of Object.entries(habits.items)) {
+    if (!item.value || typeof item.value !== 'object') {
+      delete habits.items[key];
+      continue;
+    }
+    const dailyTarget = getDailyTarget(item.value, linkedId);
+    if (item.value.dailyTarget !== undefined || dailyTarget > 1) {
+      habits.items[key] = { ...item, value: { ...item.value, dailyTarget } };
+    }
+  }
+  const progress = mergeVersionedMap<HabitDayProgress>(payload.habitProgress ?? emptyVersionedMap(), emptyVersionedMap());
+  const logs = mergeVersionedMap(payload.logs, emptyVersionedMap());
+  const excuses = mergeVersionedMap(payload.excuses, emptyVersionedMap());
+  for (const key of new Set([...Object.keys(progress.items), ...Object.keys(progress.tombstones)])) {
+    const item = progress.items[key];
+    const habit = isHabitDayKey(key) ? habits.items[key.slice(0, -11)]?.value : undefined;
+    const entry = habit && normalizeDayProgress(item?.value, isBinaryHabit(habit, linkedId));
+    if (!entry) delete progress.items[key];
+    const progressAt = entry ? item.updatedAt : progress.tombstones[key];
+    if (!progressAt) continue;
+
+    const log = logs.items[key];
+    const logAt = log?.updatedAt ?? logs.tombstones[key];
+    const excuse = excuses.items[key];
+    const excuseAt = excuse?.value === true ? excuse.updatedAt : undefined;
+    const progressMs = parseTimestampMs(progressAt);
+    const logMs = parseTimestampMs(logAt);
+    if (excuseAt && parseTimestampMs(excuseAt) >= Math.max(progressMs, logMs)) {
+      delete logs.items[key];
+      delete progress.items[key];
+      logs.tombstones[key] = excuseAt;
+      progress.tombstones[key] = excuseAt;
+      continue;
+    }
+
+    const updatedAt = logMs > progressMs ? logAt! : progressAt;
+    const next = logMs > progressMs
+      ? (entry && { target: entry.target, count: log?.value === true ? entry.target : 0 })
+      : entry;
+    if (next) {
+      progress.items[key] = { value: next, updatedAt };
+      delete progress.tombstones[key];
+    }
+    const full = next ? next.count >= next.target : logMs > progressMs && log?.value === true;
+    if (full) {
+      logs.items[key] = { value: true, updatedAt };
+      delete logs.tombstones[key];
+    } else {
+      delete logs.items[key];
+      logs.tombstones[key] = updatedAt;
+    }
+    if (excuseAt) {
+      delete excuses.items[key];
+      excuses.tombstones[key] = updatedAt;
+    }
+  }
+  const next = { ...payload, habits, habitProgress: progress, logs, excuses };
+  assertNoLocalSecretsInPayload(next);
+  return next;
 }
 
 export function buildEqaaStatePayload(
@@ -304,6 +380,7 @@ export function buildEqaaStatePayload(
     deviceId,
     habits: buildRecordMap(snapshot.habits.map((h) => [h.id, h]), 'habits'),
     logs: buildRecordMap(Object.entries(snapshot.logs).filter(([, v]) => v === true), 'logs'),
+    habitProgress: buildRecordMap(Object.entries(snapshot.habitProgress ?? {}), 'habitProgress'),
     excuses: buildRecordMap(Object.entries(snapshot.excuses).filter(([, v]) => v === true), 'excuses'),
     logNotes: buildRecordMap(Object.entries(snapshot.logNotes).filter(([, v]) => v.trim().length > 0), 'logNotes'),
     dayNotes: buildRecordMap(Object.entries(snapshot.dayNotes).filter(([, v]) => v.trim().length > 0), 'dayNotes'),
@@ -313,8 +390,7 @@ export function buildEqaaStatePayload(
       : null,
   };
 
-  assertNoLocalSecretsInPayload(payload);
-  return payload;
+  return reconcileHabitDays(payload);
 }
 
 export function payloadToSnapshot(payload: EqaaStatePayload): EqaaLocalSnapshot {
@@ -346,8 +422,9 @@ export function payloadToSnapshot(payload: EqaaStatePayload): EqaaLocalSnapshot 
 
   return {
     habits,
-    logs,
-    excuses,
+    ...normalizeHabitDays(habits, logs, excuses, Object.fromEntries(
+      Object.entries(payload.habitProgress?.items ?? {}).map(([key, entry]) => [key, entry.value]),
+    ), payload.smleSettings?.value.linkedHabitId),
     logNotes,
     dayNotes,
     smleLectures,
@@ -373,6 +450,7 @@ export function payloadToSyncMeta(
     updatedAt: {
       habits: extractTs(payload.habits),
       logs: extractTs(payload.logs),
+      habitProgress: extractTs(payload.habitProgress ?? emptyVersionedMap()),
       excuses: extractTs(payload.excuses),
       logNotes: extractTs(payload.logNotes),
       dayNotes: extractTs(payload.dayNotes),
@@ -382,6 +460,7 @@ export function payloadToSyncMeta(
     tombstones: {
       habits: { ...payload.habits.tombstones },
       logs: { ...payload.logs.tombstones },
+      habitProgress: { ...payload.habitProgress?.tombstones },
       excuses: { ...payload.excuses.tombstones },
       logNotes: { ...payload.logNotes.tombstones },
       dayNotes: { ...payload.dayNotes.tombstones },
@@ -410,6 +489,7 @@ export function readLocalEqaaSnapshot(
   return {
     habits: Array.isArray(habitsRaw) ? (habitsRaw as Habit[]) : [],
     logs: readJson<HabitLogsMap>(storage, EQAA_STORAGE_KEYS.logs, {}),
+    habitProgress: readJson<HabitProgressMap>(storage, EQAA_STORAGE_KEYS.habitProgress, {}),
     excuses: readJson<HabitExcusesMap>(storage, EQAA_STORAGE_KEYS.excuses, {}),
     logNotes: readJson<HabitLogNotesMap>(storage, EQAA_STORAGE_KEYS.logNotes, {}),
     dayNotes: readJson<DayNotesMap>(storage, EQAA_STORAGE_KEYS.dayNotes, {}),
@@ -425,6 +505,7 @@ export function writeLocalEqaaSnapshot(
   if (!storage) return;
   storage.setItem(EQAA_STORAGE_KEYS.habits, JSON.stringify(snapshot.habits));
   storage.setItem(EQAA_STORAGE_KEYS.logs, JSON.stringify(snapshot.logs));
+  storage.setItem(EQAA_STORAGE_KEYS.habitProgress, JSON.stringify(snapshot.habitProgress ?? {}));
   storage.setItem(EQAA_STORAGE_KEYS.excuses, JSON.stringify(snapshot.excuses));
   storage.setItem(EQAA_STORAGE_KEYS.logNotes, JSON.stringify(snapshot.logNotes));
   storage.setItem(EQAA_STORAGE_KEYS.dayNotes, JSON.stringify(snapshot.dayNotes));
@@ -448,6 +529,7 @@ function stableComparable(payload: EqaaStatePayload): string {
     version: payload.version,
     habits: sortMap(payload.habits),
     logs: sortMap(payload.logs),
+    habitProgress: sortMap(payload.habitProgress ?? emptyVersionedMap()),
     excuses: sortMap(payload.excuses),
     logNotes: sortMap(payload.logNotes),
     dayNotes: sortMap(payload.dayNotes),
@@ -470,6 +552,7 @@ let syncInFlight: Promise<EqaaSyncResult> | null = null;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let cachedDb: AnkiDb | null = null;
 let memoryMeta: EqaaSyncMeta = {};
+let localRevision = 0;
 
 function emitStatus() {
   for (const listener of statusListeners) listener();
@@ -527,6 +610,14 @@ async function loadMeta(db: AnkiDb): Promise<EqaaSyncMeta> {
   return memoryMeta;
 }
 
+export function nextEqaaHabitDayTimestamp(key: string): string {
+  const last = Math.max(...(['habitProgress', 'logs', 'excuses'] as const).flatMap(domain => [
+    parseTimestampMs(memoryMeta.updatedAt?.[domain]?.[key]),
+    parseTimestampMs(memoryMeta.tombstones?.[domain]?.[key]),
+  ]));
+  return new Date(Math.max(Date.now(), last + 1)).toISOString();
+}
+
 export function recordEqaaUpserts(
   domain: EqaaCollectionDomain,
   ids: readonly string[],
@@ -544,6 +635,7 @@ export function recordEqaaUpserts(
   updatedAt[domain] = domainTs;
   tombstones[domain] = domainTombs;
   memoryMeta = { ...memoryMeta, updatedAt, tombstones };
+  localRevision += 1;
   setStatus({ dirty: true });
   void resolveDb()
     .then((db) => db.saveEqaaSyncMeta(memoryMeta))
@@ -567,6 +659,7 @@ export function recordEqaaDeletes(
   updatedAt[domain] = domainTs;
   tombstones[domain] = domainTombs;
   memoryMeta = { ...memoryMeta, updatedAt, tombstones };
+  localRevision += 1;
   setStatus({ dirty: true });
   void resolveDb()
     .then((db) => db.saveEqaaSyncMeta(memoryMeta))
@@ -578,6 +671,7 @@ export function recordEqaaSmleSettingsChange(at = new Date().toISOString()): voi
     ...memoryMeta,
     updatedAt: { ...(memoryMeta.updatedAt ?? {}), smleSettings: at },
   };
+  localRevision += 1;
   setStatus({ dirty: true });
   void resolveDb()
     .then((db) => db.saveEqaaSyncMeta(memoryMeta))
@@ -650,8 +744,9 @@ export async function syncEqaaStateWithDrive(options?: {
         );
       }
 
-      const localSnapshot = readLocalEqaaSnapshot(storage);
-      const localPayload = buildEqaaStatePayload(localSnapshot, meta, deviceId, nowIso);
+      const currentPayload = () => buildEqaaStatePayload(readLocalEqaaSnapshot(storage), memoryMeta, deviceId, nowIso);
+      let localPayload = currentPayload();
+      let mergedRevision = localRevision;
 
       let mergedPayload = localPayload;
       let mergedFromRemote = false;
@@ -668,6 +763,9 @@ export async function syncEqaaStateWithDrive(options?: {
       if (remoteFile && (remoteChanged || options?.forceUpload || !meta.lastSyncedAt)) {
         const rawRemote = await drive.downloadJson<unknown>(remoteFile.id);
         const remotePayload = normalizeRemotePayload(rawRemote);
+        localPayload = currentPayload();
+        mergedPayload = localPayload;
+        mergedRevision = localRevision;
         if (remotePayload) {
           remoteComparable = stableComparable(remotePayload);
           mergedPayload = mergeEqaaStatePayloads(localPayload, remotePayload, deviceId);
@@ -675,6 +773,8 @@ export async function syncEqaaStateWithDrive(options?: {
           if (stableComparable(mergedPayload) !== localComparable) {
             mergedFromRemote = true;
             const mergedSnapshot = payloadToSnapshot(mergedPayload);
+            const mergedMeta = payloadToSyncMeta(mergedPayload, { fileId: remoteFile.id, syncedAt: nowIso }, deviceId);
+            memoryMeta = { ...memoryMeta, updatedAt: mergedMeta.updatedAt, tombstones: mergedMeta.tombstones };
             writeLocalEqaaSnapshot(mergedSnapshot, storage);
             notifyStateApplied(mergedSnapshot);
           }
@@ -726,9 +826,15 @@ export async function syncEqaaStateWithDrive(options?: {
         },
         deviceId,
       );
-      memoryMeta = nextMeta;
-      await db.saveEqaaSyncMeta(nextMeta);
-      setStatus({ syncing: false, lastSyncedAt: nowIso, lastError: null, dirty: false });
+      if (localRevision === mergedRevision) memoryMeta = nextMeta;
+      else {
+        // Force a pull of this upload on the next pass while retaining new local timestamps.
+        memoryMeta = { ...memoryMeta, fileId: nextMeta.fileId, modifiedTime: undefined, headRevisionId: undefined };
+      }
+      await db.saveEqaaSyncMeta(memoryMeta);
+      const dirty = localRevision !== mergedRevision;
+      setStatus({ syncing: false, lastSyncedAt: nowIso, lastError: null, dirty });
+      if (dirty) scheduleEqaaDriveSync();
       return { ok: true, mergedFromRemote, uploaded, lastSyncedAt: nowIso };
     } catch (failure) {
       if (failure instanceof DriveError && failure.status === 401) {
@@ -773,6 +879,7 @@ export function cancelScheduledEqaaDriveSync(): void {
 export async function clearEqaaSyncMetadata(): Promise<void> {
   cancelScheduledEqaaDriveSync();
   memoryMeta = {};
+  localRevision = 0;
   setStatus({ syncing: false, lastSyncedAt: null, lastError: null, dirty: false });
   try {
     const db = await resolveDb();
@@ -797,6 +904,7 @@ export function __resetEqaaSyncForTests() {
   syncInFlight = null;
   cachedDb = null;
   memoryMeta = {};
+  localRevision = 0;
   syncStatus = { syncing: false, lastSyncedAt: null, lastError: null, dirty: false };
   emitStatus();
 }

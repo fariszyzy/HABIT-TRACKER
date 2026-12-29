@@ -50,6 +50,44 @@ test('useVisualViewport leaves the CSS viewport fallback in place without visual
   stop();
 });
 
+test('viewport panning while typing does not repeatedly reveal the focused textarea', (t) => {
+  const viewport = Object.assign(new EventTarget(), { height: 820, offsetTop: 0 });
+  const { win, flush } = viewportFixture(viewport);
+  const scrolls: number[] = [];
+  const owner = {
+    clientTop: 0, clientHeight: 300, scrollHeight: 1000, scrollTop: 100,
+    getBoundingClientRect: () => ({ top: 0 }),
+    scrollTo: ({ top }: ScrollToOptions) => scrolls.push(top!),
+  };
+  class Textarea {
+    tagName = 'TEXTAREA';
+    isConnected = true;
+    isContentEditable = false;
+    matches() { return false; }
+    closest() { return owner; }
+    getBoundingClientRect() { return { top: 450, bottom: 520, height: 70 }; }
+  }
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
+  Object.defineProperty(globalThis, 'HTMLElement', { configurable: true, value: Textarea });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'HTMLElement', original);
+    else Reflect.deleteProperty(globalThis, 'HTMLElement');
+  });
+  Object.assign(win.document, { activeElement: new Textarea() });
+  const stop = syncVisualViewport(win);
+  t.after(stop);
+  viewport.height = 370;
+  viewport.dispatchEvent(new Event('resize'));
+  flush();
+  assert.equal(scrolls.length, 1);
+  for (const offset of [4, 8, 12]) {
+    viewport.offsetTop = offset;
+    viewport.dispatchEvent(new Event('scroll'));
+    flush();
+  }
+  assert.equal(scrolls.length, 1);
+});
+
 test('useVisualViewport follows resize and pan, resets after dismissal, and cancels work on unmount', () => {
   const viewport = Object.assign(new EventTarget(), { height: 820, offsetTop: 0 });
   const { win, properties, attributes, frames, flush } = viewportFixture(viewport);
@@ -58,14 +96,21 @@ test('useVisualViewport follows resize and pan, resets after dismissal, and canc
   viewport.dispatchEvent(new Event('resize'));
   flush();
   assert.equal(properties.get('--app-vv-height'), '370px');
-  assert.equal(properties.get('--app-kb-inset'), '450px');
   assert.ok(attributes.has('data-keyboard-open'));
+
+  viewport.height = 374;
+  viewport.offsetTop = 4;
+  viewport.dispatchEvent(new Event('resize'));
+  viewport.dispatchEvent(new Event('scroll'));
+  assert.equal(frames.size, 1);
+  flush();
+  assert.equal(properties.get('--app-vv-height'), '374px');
+  assert.equal(properties.get('--app-vv-offset-top'), '4px');
 
   viewport.offsetTop = 20;
   viewport.dispatchEvent(new Event('scroll'));
   flush();
   assert.equal(properties.get('--app-vv-offset-top'), '20px');
-  assert.equal(properties.get('--app-kb-inset'), '430px');
 
   viewport.height = 820;
   viewport.offsetTop = 0;

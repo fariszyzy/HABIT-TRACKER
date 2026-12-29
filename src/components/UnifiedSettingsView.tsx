@@ -59,6 +59,7 @@ export interface UnifiedSettingsViewProps {
   onSelectTheme: (preference: ThemePreference) => void;
   focusMode: boolean;
   onToggleFocusMode: () => void;
+  celebrations?: { enabled: boolean; setEnabled: (value: boolean) => void };
   // Demo / Preview Data Cleanup
   demoData?: {
     habitCount: number;
@@ -575,6 +576,7 @@ function GeneralSettingsSection({
   onSelectTheme,
   focusMode,
   onToggleFocusMode,
+  celebrations,
   demoData,
 }: {
   themePreference: ThemePreference;
@@ -582,6 +584,7 @@ function GeneralSettingsSection({
   focusMode: boolean;
   onToggleFocusMode: () => void;
   demoData?: UnifiedSettingsViewProps['demoData'];
+  celebrations?: UnifiedSettingsViewProps['celebrations'];
 }) {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showInstallGuide, setShowInstallGuide] = useState(false);
@@ -708,6 +711,18 @@ function GeneralSettingsSection({
               </div>
             </div>
           </div>
+
+          {celebrations && <div className="anki-s-row">
+            <div className="anki-s-row-meta"><span className="anki-s-row-label">تأثيرات الاحتفال والتحفيز</span></div>
+            <div className="anki-s-row-control">
+              <label className="anki-switch">
+                <input type="checkbox" role="switch" className="anki-switch-input" aria-label="تأثيرات الاحتفال والتحفيز"
+                  checked={celebrations.enabled} data-testid="settings-celebrations-toggle"
+                  onChange={event => celebrations.setEnabled(event.target.checked)} />
+                <span className="anki-switch-track" aria-hidden="true"><span className="anki-switch-thumb" /></span>
+              </label>
+            </div>
+          </div>}
 
           <div className="anki-s-row">
             <div className="anki-s-row-meta">
@@ -1130,6 +1145,7 @@ export function UnifiedSettingsView({
   onSelectTheme,
   focusMode,
   onToggleFocusMode,
+  celebrations,
   demoData,
   todayKey,
   habits,
@@ -1195,6 +1211,7 @@ export function UnifiedSettingsView({
               onSelectTheme={onSelectTheme}
               focusMode={focusMode}
               onToggleFocusMode={onToggleFocusMode}
+              celebrations={celebrations}
               demoData={demoData}
             />
           )}

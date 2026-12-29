@@ -10,6 +10,40 @@ import {
 } from '../components/AutoGrowTextarea.tsx';
 
 describe('Keyboard-aware viewport & AutoGrowTextarea helpers', () => {
+  it('moves only the nearest designated scroll owner by the minimum needed', async () => {
+    const { ensureElementVisibleInScrollParent } = await import('./keyboardViewport');
+    const moved: string[] = [];
+    const box = (top: number, bottom: number) => ({ top, bottom, height: bottom - top });
+    const scrollable = (name: string) => ({
+      clientTop: 0, clientHeight: 100, scrollHeight: 500, scrollTop: 0,
+      classList: { contains: () => false },
+      getBoundingClientRect: () => box(220, 320),
+      scrollTo: ({ top }: ScrollToOptions) => moved.push(`${name}:${top}`),
+    });
+    const owner = scrollable('owner');
+    const inner = { ...scrollable('inner'), parentElement: owner };
+    const field = {
+      isConnected: true, parentElement: inner, closest: () => owner,
+      tagName: 'INPUT', getBoundingClientRect: () => box(305, 340),
+      ownerDocument: {
+        scrollingElement: scrollable('document'), querySelector: () => null,
+        defaultView: { innerHeight: 770, getComputedStyle: () => ({ overflowY: 'auto', position: 'static' }) },
+      },
+    };
+    const viewport = { visibleHeight: 420, offsetTop: 0, keyboardInset: 350, isKeyboardOpen: true };
+    ensureElementVisibleInScrollParent(field as unknown as HTMLElement, 'auto', viewport);
+    assert.deepEqual(moved, ['owner:28']);
+    moved.length = 0;
+    field.getBoundingClientRect = () => box(280, 318);
+    ensureElementVisibleInScrollParent(field as unknown as HTMLElement, 'auto', viewport);
+    assert.deepEqual(moved, []);
+
+    field.tagName = 'TEXTAREA';
+    field.getBoundingClientRect = () => box(290, 450);
+    ensureElementVisibleInScrollParent(field as unknown as HTMLElement, 'auto', viewport);
+    assert.deepEqual(moved, [], 'an already visible line of the journal textarea stays in place');
+  });
+
   it('detects virtual keyboard opening on iPad landscape and computes exact visible height', () => {
     // Full screen, no keyboard
     const closed = computeKeyboardViewportMetrics({
@@ -93,65 +127,4 @@ describe('Keyboard-aware viewport & AutoGrowTextarea helpers', () => {
     );
   });
 
-  it('does NOT jump page scroll or inflate .eq-main padding when an already-visible Habits journal textarea is focused', async () => {
-    const { ensureElementVisibleInScrollParent, shouldApplyPageKeyboardInset } = await import('./keyboardViewport.ts');
-    const origHTMLElement = globalThis.HTMLElement;
-    const origWindow = globalThis.window;
-    const origDocument = globalThis.document;
-
-    let scrollCalls = 0;
-    class FakeEl {
-      tagName = 'TEXTAREA';
-      isConnected = true;
-      isContentEditable = false;
-      parentElement: FakeEl | null = null;
-      ownerDocument: unknown = null;
-      scrollHeight = 140;
-      clientHeight = 140;
-      clientTop = 0;
-      scrollTop = 0;
-      classList = { contains: () => false };
-      matches() { return false; }
-      getAttribute() { return null; }
-      getBoundingClientRect() {
-        // Matches real iPad landscape repro: top is well above 430px keyboard, bottom extends below it
-        return { top: 324, bottom: 556, left: 40, right: 320, width: 280, height: 232 };
-      }
-      scrollTo() { scrollCalls += 1; }
-    }
-
-    const body = Object.assign(new FakeEl(), { tagName: 'BODY' });
-    const scrollingEl = Object.assign(new FakeEl(), { tagName: 'HTML', scrollTop: 0 });
-    const ta = Object.assign(new FakeEl(), { tagName: 'TEXTAREA', parentElement: body });
-    const topBar = Object.assign(new FakeEl(), {
-      tagName: 'HEADER',
-      getBoundingClientRect: () => ({ top: 0, bottom: 53, left: 0, right: 1180, width: 1180, height: 53 }),
-    });
-    const doc = {
-      body,
-      scrollingElement: scrollingEl,
-      querySelector: (sel: string) => (sel === '.eq-topbar' ? topBar : null),
-    };
-    const win = {
-      innerHeight: 820,
-      getComputedStyle: () => ({ overflowY: 'visible', position: 'static' }),
-    };
-    ta.ownerDocument = doc;
-    (doc as unknown as { defaultView: unknown }).defaultView = win;
-
-    Object.assign(globalThis, { HTMLElement: FakeEl, window: win, document: doc });
-    try {
-      const kbMetrics = { visibleHeight: 430, offsetTop: 0, keyboardInset: 390, isKeyboardOpen: true };
-      // Textarea top is well above 430px keyboard (top 324, head bottom 396 <= 414) -> NO page inset inflation and NO jump!
-      assert.equal(shouldApplyPageKeyboardInset(ta as unknown as HTMLElement, kbMetrics), false);
-      ensureElementVisibleInScrollParent(ta as unknown as HTMLElement, 'auto', kbMetrics);
-      assert.equal(scrollCalls, 0);
-
-      // Textarea genuinely covered by keyboard (top 403) -> DO apply page inset so user can scroll to type
-      ta.getBoundingClientRect = () => ({ top: 403, bottom: 635, left: 40, right: 320, width: 280, height: 232 });
-      assert.equal(shouldApplyPageKeyboardInset(ta as unknown as HTMLElement, kbMetrics), true);
-    } finally {
-      Object.assign(globalThis, { HTMLElement: origHTMLElement, window: origWindow, document: origDocument });
-    }
-  });
 });

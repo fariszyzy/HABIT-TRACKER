@@ -1,9 +1,12 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import type { useAnkiStore } from '../hooks/useAnkiStore';
 import type { LocalMedia } from '../types/anki';
+import { normalizeDeckPath } from '../lib/ankiDeckTree';
+import { AnkiDeckPicker } from './AnkiDeckPicker';
 import { AnkiRichTextEditor } from './AnkiRichTextEditor';
 import { AnkiTagInput } from './AnkiTagInput';
+import { NativeModal } from './ui/NativeModal';
 
 const AnkiIoEditor = lazy(() => import('./AnkiIoEditor').then(m => ({ default: m.AnkiIoEditor })));
 
@@ -41,8 +44,14 @@ export function AnkiAddNoteModal({
   const [ioEditorKey, setIoEditorKey] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const openerRef = useRef<HTMLElement | null>(null);
+  const noteDeckOptions = useMemo(() => store.noteDecks.map(({ id, name }) => ({
+    id,
+    deckName: normalizeDeckPath(name),
+  })), [store.noteDecks]);
+  const deckIdsByPath = useMemo(
+    () => new Map(noteDeckOptions.map(({ deckName, id }) => [deckName, id])),
+    [noteDeckOptions],
+  );
 
   // Sync defaults when profile decks/models change.
   useEffect(() => {
@@ -64,60 +73,21 @@ export function AnkiAddNoteModal({
     setFormError('');
   }, [modelId]);
 
-  // Capture opener, move initial focus into the dialog, and restore focus on close/unmount.
   useEffect(() => {
-    if (!open) return;
-    setFormError('');
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    openerRef.current = previous;
-    dialogRef.current?.focus();
-
-    return () => {
-      const opener = openerRef.current;
-      openerRef.current = null;
-      if (!opener) return;
-      requestAnimationFrame(() => {
-        if (opener.isConnected) opener.focus();
-      });
-    };
+    if (open) setFormError('');
   }, [open]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => document.removeEventListener('keydown', onKeyDown, true);
-  }, [open, onClose]);
 
   if (!open) return null;
 
   const model = store.newNoteModels.find(available => available.id === modelId) ?? store.newNoteModels[0];
-  const resolvedDeckId = deckId ?? store.noteDecks[0]?.id;
+  const selectedDeck = noteDeckOptions.find(deck => deck.id === deckId) ?? noteDeckOptions[0];
+  const resolvedDeckId = selectedDeck?.id;
   const isIoModel = model?.name === 'Image Occlusion';
 
   return (
-    <div
-      className="anki-modal-backdrop fixed z-50 flex items-center justify-center p-3 sm:p-5 bg-black/50 backdrop-blur-xs"
-      onClick={event => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-      dir="rtl"
-    >
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="anki-add-note-title"
-        data-testid="anki-add-note-modal"
-        className="eq-anki-overlay anki-modal-surface flex w-full max-w-2xl flex-col overflow-hidden rounded-3xl outline-none"
-      >
+    <NativeModal onDismiss={onClose} dir="rtl" labelledBy="anki-add-note-title"
+      testId="anki-add-note-modal" className="anki-add-note-dialog">
+      <div className="eq-anki-overlay anki-modal-surface flex w-full max-w-2xl flex-col overflow-hidden">
         <header className="anki-modal-header flex shrink-0 items-center justify-between gap-3 border-b border-[var(--anki-border)] px-4 sm:px-5 py-3.5">
           <h2 id="anki-add-note-title" className="font-display text-base sm:text-lg font-bold text-[var(--anki-text)]">
             إضافة ملاحظة جديدة
@@ -127,13 +97,13 @@ export function AnkiAddNoteModal({
             aria-label="إغلاق"
             data-testid="anki-add-note-close-btn"
             onClick={onClose}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-xl text-[var(--anki-text-muted)] hover:bg-[var(--anki-surface-inset)] hover:text-[var(--anki-text)] cursor-pointer"
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[var(--anki-text-muted)] hover:bg-[var(--anki-surface-inset)] hover:text-[var(--anki-text)] cursor-pointer"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
         </header>
 
-        <div className="eq-form-scroll flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 pt-4 pb-6 space-y-4">
+        <div className="eq-form-scroll flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-5 pt-4 pb-6 space-y-4">
           {store.dryRunMode && (
             <p
               role="status"
@@ -154,20 +124,23 @@ export function AnkiAddNoteModal({
           )}
           <div className="grid gap-3 sm:grid-cols-2">
             <ModalField label="المجموعة">
-              <select
-                className="anki-v3-input"
-                dir="auto"
-                data-testid="anki-new-note-deck"
-                value={resolvedDeckId ?? ''}
-                onChange={event => {
+              <AnkiDeckPicker
+                testIdPrefix="anki-new-note-deck"
+                value={selectedDeck?.deckName ?? ''}
+                decks={noteDeckOptions}
+                totalDueCount={0}
+                showAll={false}
+                showCounts={false}
+                fullWidth
+                disabled={noteDeckOptions.length === 0}
+                canSelectDeck={path => deckIdsByPath.has(path)}
+                onChange={path => {
+                  const id = deckIdsByPath.get(path);
+                  if (id === undefined) return;
                   setFormError('');
-                  setDeckId(Number(event.target.value));
+                  setDeckId(id);
                 }}
-              >
-                {store.noteDecks.map(deck => (
-                  <option key={deck.id} value={deck.id}>{deck.name}</option>
-                ))}
-              </select>
+              />
             </ModalField>
 
             <ModalField label="القالب">
@@ -313,6 +286,6 @@ export function AnkiAddNoteModal({
           </footer>
         )}
       </div>
-    </div>
+    </NativeModal>
   );
 }

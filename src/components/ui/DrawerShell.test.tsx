@@ -20,7 +20,7 @@ test('RTL drawer anchors its panel and scrolls fields independently of the foote
   assert.match(css, /\[data-edge='end'\]:dir\(rtl\)[^{}]*\{\s*--eq-drawer-entry-x: -100%/s);
   assert.match(css, /translate3d\(var\(--eq-drawer-entry-x\), 0, 0\)/);
   assert.match(css, /prefers-reduced-motion: reduce[^}]*animation: none/);
-  assert.match(css, /eq-form-scroll\s*\{\s*scroll-padding-bottom: 24px/);
+  assert.match(css, /eq-form-scroll\s*\{\s*scroll-padding-bottom: 8px/);
 });
 
 test('production source has no remaining quit copy containing امتناع', () => {

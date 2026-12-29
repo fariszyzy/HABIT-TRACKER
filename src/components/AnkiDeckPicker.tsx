@@ -27,16 +27,9 @@ export interface AnkiDeckPickerProps {
   fullWidth?: boolean;
   testIdPrefix?: string;
   allLabel?: string;
-}
-
-function collectParentPaths(nodes: DeckTreeNode[], target = new Set<string>()): Set<string> {
-  for (const node of nodes) {
-    if (node.children.length > 0) {
-      target.add(node.path);
-      collectParentPaths(node.children, target);
-    }
-  }
-  return target;
+  showAll?: boolean;
+  canSelectDeck?: (path: string) => boolean;
+  autoFocusSearch?: boolean;
 }
 
 export function AnkiDeckPicker({
@@ -55,11 +48,15 @@ export function AnkiDeckPicker({
   fullWidth = false,
   testIdPrefix = 'anki-deck',
   allLabel = 'كل المجموعات',
+  showAll = true,
+  canSelectDeck,
+  autoFocusSearch = true,
 }: AnkiDeckPickerProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [dueOnly, setDueOnly] = useState(false);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [searchCollapsed, setSearchCollapsed] = useState<Set<string>>(() => new Set());
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const onOpenChangeRef = useRef(onOpenChange);
@@ -81,7 +78,7 @@ export function AnkiDeckPicker({
     () => (value ? findDeckNode(tree, value) : undefined),
     [tree, value],
   );
-  const selectedLabel = value ? getDeckDisplayName(value) : allLabel;
+  const selectedLabel = value ? getDeckDisplayName(value) : showAll ? allLabel : 'اختر مجموعة';
   const selectedDue = value ? (selectedNode?.totalDue ?? 0) : totalDueCount;
   const isSearching = query.trim().length > 0;
 
@@ -114,22 +111,21 @@ export function AnkiDeckPicker({
   }, [isActive, disabled, open]);
 
   useEffect(() => {
-    if (open && isActive && !disabled) searchInputRef.current?.focus({ preventScroll: true });
-  }, [open, isActive, disabled]);
-
-  const expandedWhileSearching = useMemo(
-    () => (isSearching ? collectParentPaths(filteredTree) : undefined),
-    [isSearching, filteredTree],
-  );
+    if (open && isActive && !disabled && autoFocusSearch && !window.matchMedia('(pointer: coarse)').matches) {
+      searchInputRef.current?.focus({ preventScroll: true });
+    }
+  }, [open, isActive, disabled, autoFocusSearch]);
 
   const selectDeck = (path: string) => {
+    if (path ? canSelectDeck && !canSelectDeck(path) : !showAll) return;
     onChange(path);
     setOpenState(false);
     triggerRef.current?.focus();
   };
 
   const toggleExpand = (path: string) => {
-    setCollapsed(current => {
+    const setCollapsedPaths = isSearching ? setSearchCollapsed : setCollapsed;
+    setCollapsedPaths(current => {
       const next = new Set(current);
       if (next.has(path)) next.delete(path);
       else next.add(path);
@@ -140,9 +136,10 @@ export function AnkiDeckPicker({
   const renderNodes = (nodes: DeckTreeNode[], depth: number) =>
     nodes.map(node => {
       const hasChildren = node.children.length > 0;
-      const isExpanded = hasChildren && (isSearching ? Boolean(expandedWhileSearching?.has(node.path)) : !collapsed.has(node.path));
+      const isExpanded = hasChildren && !(isSearching ? searchCollapsed : collapsed).has(node.path);
       const isSelected = value === node.path;
       const hasDue = node.totalDue > 0;
+      const selectable = canSelectDeck?.(node.path) ?? true;
 
       return (
         <li key={node.id} className="min-w-0">
@@ -152,7 +149,19 @@ export function AnkiDeckPicker({
             }`}
             style={{ paddingInlineStart: `${8 + depth * 16}px` }}
           >
-            {hasChildren ? (
+            {!selectable ? (
+              <button
+                type="button"
+                aria-expanded={isExpanded}
+                data-testid={`${testIdPrefix}-toggle-${encodeURIComponent(node.path)}`}
+                onClick={() => toggleExpand(node.path)}
+                className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1.5 text-start text-xs font-semibold text-[var(--eq-ink)]"
+                title={node.path}
+              >
+                {isExpanded ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+                <span className="truncate" dir="auto">{node.name}</span>
+              </button>
+            ) : hasChildren ? (
               <button
                 type="button"
                 aria-expanded={isExpanded}
@@ -176,7 +185,7 @@ export function AnkiDeckPicker({
               </span>
             )}
 
-            <button
+            {selectable && <button
               type="button"
               role="option"
               aria-selected={isSelected}
@@ -204,7 +213,7 @@ export function AnkiDeckPicker({
                   {node.totalDue}
                 </span>
               )}
-            </button>
+            </button>}
           </div>
 
           {hasChildren && isExpanded && (
@@ -227,7 +236,7 @@ export function AnkiDeckPicker({
         aria-expanded={open}
         onClick={() => setOpenState(!open)}
         className={`eq-anki-deck-btn${fullWidth ? ' w-full justify-between !min-h-[42px]' : ''}${disabled ? ' opacity-55 cursor-default' : ''}`}
-        title={value || allLabel}
+        title={value || selectedLabel}
       >
         <span className="flex min-w-0 items-center gap-1.5">
           <span className="text-[11px] text-[var(--eq-ink-secondary)] shrink-0" aria-hidden="true">▾</span>
@@ -250,14 +259,17 @@ export function AnkiDeckPicker({
           <div className="flex items-center gap-2">
             <div className="relative min-w-0 flex-1">
               <Search
-                className="h-3.5 w-3.5 text-[var(--eq-ink-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                className="h-3.5 w-3.5 text-[var(--eq-ink-muted)] absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
                 aria-hidden="true"
               />
               <input
                 ref={searchInputRef}
                 type="search"
                 value={query}
-                onChange={event => setQuery(event.target.value)}
+                onChange={event => {
+                  setQuery(event.target.value);
+                  setSearchCollapsed(new Set());
+                }}
                 placeholder="ابحث عن مجموعة..."
                 aria-label="ابحث عن مجموعة"
                 data-testid={`${testIdPrefix}-search-input`}
@@ -281,7 +293,7 @@ export function AnkiDeckPicker({
             )}
           </div>
 
-          <button
+          {showAll && <button
             type="button"
             role="option"
             aria-selected={value === ''}
@@ -307,7 +319,7 @@ export function AnkiDeckPicker({
                 {totalDueCount}
               </span>
             )}
-          </button>
+          </button>}
 
           <div className="border-t border-[var(--eq-border)] pt-1.5">
             {filteredTree.length > 0 ? (

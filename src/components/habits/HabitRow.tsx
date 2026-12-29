@@ -1,10 +1,12 @@
 import type { CSSProperties } from 'react';
 import { Bell, Minus, Plus, Snowflake } from 'lucide-react';
-import type { CellStatus, ElapsedWeekStats, Habit, HabitExcusesMap, HabitLogsMap } from '../../types/habit';
+import type { CellStatus, ElapsedWeekStats, Habit, HabitExcusesMap, HabitLogsMap, HabitProgressMap } from '../../types/habit';
 import { resolveHabitIcon } from '../../utils/habitIcons';
 import { formatRemainingDays } from '../../utils/arabicGrammar';
 import { getFiniteHabitPill, isPendingHabitCell, type SmlePreviewQueue } from '../../utils/habitPresentation';
 import { HABIT_STATUS_LABEL, HabitDoneGlyph, HabitHaloStrip } from './HabitHaloStrip';
+import { getHabitDayProgress } from '../../utils/habitProgress';
+import { HabitCountAction } from './HabitCountAction';
 import { SmleQueuePopover } from './SmleQueuePopover';
 
 export function HabitIconTile({ habit }: { habit: Habit }) {
@@ -34,18 +36,25 @@ export function HabitDayAction({ habit, status, onToggle }: {
 interface HabitRowProps {
   habit: Habit; week: ElapsedWeekStats; selected: string; today: string;
   logs: HabitLogsMap; excuses: HabitExcusesMap; smle?: SmlePreviewQueue;
+  habitProgress?: HabitProgressMap;
+  onAdjust?: (habitId: string, dateKey: string, delta: 1 | -1) => void;
   onToggle: (habitId: string, dateKey: string) => void;
   onEdit: (habit: Habit) => void; onLaunchSmle: (id: string) => void;
 }
 
-export function HabitRow({ habit, week, selected, today, logs, excuses, smle, onToggle, onEdit, onLaunchSmle }: HabitRowProps) {
+export function HabitRow({ habit, week, selected, today, logs, excuses, habitProgress, smle, onToggle, onAdjust, onEdit, onLaunchSmle }: HabitRowProps) {
   const selectedStatus = week.perHabit[habit.id].cells[selected];
   const status = selected > today && selectedStatus === 'completed' ? 'upcoming' : selectedStatus;
-  const remaining = getFiniteHabitPill(habit, logs, today, excuses);
+  const progress = week.perHabit[habit.id].progress?.[selected] ?? getHabitDayProgress(habit, selected, {}, {});
+  const remaining = getFiniteHabitPill(habit, logs, today, excuses, habitProgress);
   return (
     <article className="eq-h-row" data-testid={'habit-row-' + habit.id} style={{ '--eq-h-color': habit.color } as CSSProperties}>
       <div className="eq-h-identity">
-        <HabitDayAction habit={habit} status={status} onToggle={() => onToggle(habit.id, selected)} />
+        {progress.target > 1
+          ? <HabitCountAction habit={habit} progress={progress} frozen={status === 'excused'}
+            disabled={!onAdjust || (status !== 'completed' && !isPendingHabitCell(status))}
+            onAdjust={delta => onAdjust?.(habit.id, selected, delta)} />
+          : <HabitDayAction habit={habit} status={status} onToggle={() => onToggle(habit.id, selected)} />}
         <HabitIconTile habit={habit} />
         <div className="eq-h-identity-copy">
           <button type="button" className="eq-h-title" onClick={() => onEdit(habit)} title={habit.title}>

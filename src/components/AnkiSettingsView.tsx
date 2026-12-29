@@ -4,6 +4,7 @@ import type { useAnkiStore } from '../hooks/useAnkiStore';
 import { AMBOSS_HIGHLIGHT_COLOR_PRESETS } from '../lib/ankiAmboss';
 import { DEFAULT_PROFILE_SETTINGS, type ProfileSettings } from '../lib/ankiDb';
 import { formatLastSyncedArabic } from '../lib/ankiCloze';
+import { AnkiBridgeStatus } from './anki/AnkiBridgeStatus';
 import { buildDeckTree } from '../lib/ankiDeckTree';
 import {
   collectCardKnownFieldNames,
@@ -12,9 +13,12 @@ import {
   normalizeResourceFieldName,
   toggleHiddenResourceField,
 } from '../lib/ankiResourceFields';
-import type { QueuedEvent, ReviewHorizon } from '../types/anki';
+import type { ReviewHorizon } from '../types/anki';
 import { useGoogleDriveAuth } from '../lib/googleDriveAuth';
 import { AnkiDeckPicker } from './AnkiDeckPicker';
+import { ConflictResolver, conflictReason } from './anki/AnkiConflictInspector';
+
+export { ConflictResolver } from './anki/AnkiConflictInspector';
 
 const EMPTY_RESOURCE_FIELDS: readonly string[] = [];
 
@@ -122,18 +126,6 @@ const horizonOptions: Record<ReviewHorizon, string> = {
   whole: 'المجموعة كاملة',
 };
 
-const conflictLabels: Record<string, string> = {
-  overlapping_fields: 'تعديلان على الحقل نفسه',
-  overlapping_tags: 'تعارض في الوسوم بين الحاسوب والجهاز المحلي',
-  intervening_review_or_schedule: 'تغيّر موعد البطاقة أو تمت مراجعتها على جهاز آخر',
-  intervening_note_edit: 'تغيّر نص البطاقة على جهاز آخر',
-  note_deleted: 'حُذفت الملاحظة على الحاسوب',
-  card_deleted_or_moved: 'حُذفت البطاقة أو نُقلت',
-  card_suspension_failed: 'تعذّر تعليق البطاقة في أنكي',
-  card_operation_unavailable: 'تعذّر تنفيذ إجراء البطاقة حالياً',
-  previous_review_unresolved: 'المراجعة السابقة تحتاج إلى حل',
-};
-
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <label className="grid min-w-0 gap-1.5 text-sm font-medium text-[var(--anki-text)]">
@@ -174,248 +166,18 @@ function ToggleSwitch({
   );
 }
 
-function renderConflictTags(tags: readonly string[], baseline: readonly string[]) {
-  if (tags.length === 0) {
-    return <span className="text-xs text-[var(--anki-text-muted)]">بدون وسوم</span>;
-  }
-  const baseKeys = new Set(baseline.map(tag => tag.toLowerCase()));
-  return (
-    <div className="flex flex-wrap gap-1.5" dir="ltr">
-      {tags.map(tag => {
-        const isAdded = !baseKeys.has(tag.toLowerCase());
-        return (
-          <span
-            key={tag}
-            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium break-all ${
-              isAdded
-                ? 'border-[var(--anki-amber-border)] bg-[var(--anki-amber-bg)] text-[var(--anki-text)]'
-                : 'border-[var(--anki-border)] bg-[var(--anki-surface-subtle)] text-[var(--anki-text-muted)]'
-            }`}
-          >
-            {isAdded ? `+ ${tag}` : tag}
-          </span>
-        );
-      })}
-    </div>
-  );
-}
-
-export function ConflictResolver({ row, store, close }: { row: QueuedEvent; store: Store; close: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const fields = row.conflict?.details?.fields;
-  const tagConflict = row.conflict?.details?.tags;
-  const isTagConflict = row.conflict?.reason === 'overlapping_tags' || Boolean(tagConflict);
-  const [chosen, setChosen] = useState<string[]>([]);
-  const [useLocalTags, setUseLocalTags] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
-  }, []);
-
-  async function resolve(useOffline?: string[], useOfflineTags?: boolean) {
-    setSaving(true);
-    setError('');
-    try {
-      await store.resolveConflict(row, useOffline, useOfflineTags);
-      close();
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'تعذّر حفظ الحل.');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  const nonInterleaved = row.event.kind === 'note-edit' && (fields || tagConflict)
-    ? Object.keys(row.event.fields).filter(
-      name => !(fields && name in fields) && row.event.kind === 'note-edit' && row.event.fields[name] !== row.event.baseFields?.[name],
-    )
-    : [];
-  const hasInteractiveDiff = Boolean(fields || tagConflict);
-  const canApply = chosen.length > 0 || nonInterleaved.length > 0 || useLocalTags;
-
-  return (
-    <dialog
-      ref={dialog}
-      onCancel={event => { event.preventDefault(); if (!saving) close(); }}
-      aria-labelledby="anki-conflict-title"
-      data-testid="anki-conflict-resolver"
-      className="eq-anki-overlay m-auto max-h-[85vh] w-[calc(100%-2rem)] max-w-xl overflow-auto rounded-2xl bg-[var(--anki-surface-subtle)] p-5 text-[var(--anki-text)] border border-[var(--anki-border)] backdrop:bg-black/50"
-    >
-      <div className="space-y-4">
-        <h3 id="anki-conflict-title" className="font-display text-lg font-bold">
-          {conflictLabels[row.conflict?.reason ?? ''] ?? 'تغيير يحتاج إلى مراجعة'}
-        </h3>
-        {hasInteractiveDiff ? (
-          <>
-            {fields && Object.entries(fields).map(([name, values]) => (
-              <fieldset className="grid min-w-0 gap-2 rounded-xl border border-[var(--anki-border)] p-3" key={name}>
-                <legend className="px-1 font-semibold" dir="auto">{name}</legend>
-                <dl className="space-y-2 break-words text-sm">
-                  <dt className="text-[var(--anki-text-muted)]">نسخة الحاسوب</dt>
-                  <dd className="whitespace-pre-wrap rounded-lg bg-[var(--anki-surface)] border border-[var(--anki-border)] p-2 [overflow-wrap:anywhere]" dir="auto">
-                    {values.pc}
-                  </dd>
-                  <dt className="text-[var(--anki-text-muted)]">التعديل المحلي</dt>
-                  <dd className="whitespace-pre-wrap rounded-lg bg-[var(--anki-surface)] border border-[var(--anki-border)] p-2 [overflow-wrap:anywhere]" dir="auto">
-                    {values.offline}
-                  </dd>
-                </dl>
-                <label className="flex gap-2 text-sm items-center">
-                  <input
-                    type="checkbox"
-                    disabled={saving}
-                    checked={chosen.includes(name)}
-                    onChange={event => setChosen(items => (
-                      event.target.checked ? [...items, name] : items.filter(item => item !== name)
-                    ))}
-                  />
-                  اختيار التعديل المحلي لهذا الحقل
-                </label>
-              </fieldset>
-            ))}
-            {tagConflict && (
-              <fieldset
-                className="grid min-w-0 gap-2 rounded-xl border border-[var(--anki-border)] p-3"
-                data-testid="anki-conflict-tags-fieldset"
-              >
-                <legend className="px-1 font-semibold">الوسوم (Tags)</legend>
-                <dl className="space-y-2 break-words text-sm">
-                  <dt className="text-[var(--anki-text-muted)]">نسخة الحاسوب</dt>
-                  <dd className="rounded-lg bg-[var(--anki-surface)] border border-[var(--anki-border)] p-2">
-                    {renderConflictTags(tagConflict.pc, tagConflict.base)}
-                  </dd>
-                  <dt className="text-[var(--anki-text-muted)]">التعديل المحلي</dt>
-                  <dd className="rounded-lg bg-[var(--anki-surface)] border border-[var(--anki-border)] p-2">
-                    {renderConflictTags(tagConflict.offline, tagConflict.base)}
-                  </dd>
-                </dl>
-                <label className="flex gap-2 text-sm items-center">
-                  <input
-                    type="checkbox"
-                    disabled={saving}
-                    checked={useLocalTags}
-                    data-testid="anki-conflict-use-local-tags"
-                    onChange={event => setUseLocalTags(event.target.checked)}
-                  />
-                  اختيار الوسوم المحلية
-                </label>
-              </fieldset>
-            )}
-          </>
-        ) : (
-          <p className="text-sm text-[var(--anki-text-muted)]">
-            {isTagConflict
-              ? 'تعارض في الوسوم. احتفظ بنسخة الحاسوب أو راجع التغيير المحلي في ملف التصدير.'
-              : 'احتفظ بنسخة الحاسوب. يتوفر التغيير المحلي في ملف التصدير.'}
-          </p>
-        )}
-        {error && <p role="alert" className="text-sm text-[var(--anki-again)]">{error}</p>}
-        <div className="flex flex-wrap gap-2">
-          {hasInteractiveDiff && (
-            <button
-              type="button"
-              className="anki-v3-btn anki-v3-btn-primary"
-              disabled={saving || !canApply}
-              data-testid="anki-conflict-apply"
-              onClick={() => void resolve([...chosen, ...nonInterleaved], tagConflict ? useLocalTags : undefined)}
-            >
-              حفظ الاختيارات للمزامنة
-            </button>
-          )}
-          <button
-            type="button"
-            className="anki-v3-btn"
-            disabled={saving}
-            data-testid="anki-conflict-keep-pc"
-            onClick={() => void resolve()}
-          >
-            الاحتفاظ بنسخة الحاسوب
-          </button>
-          <button type="button" className="anki-v3-btn" disabled={saving} onClick={close}>
-            إغلاق
-          </button>
-        </div>
-      </div>
-    </dialog>
-  );
-}
-
 function ConflictRow({ store }: { store: Store }) {
-  const [active, setActive] = useState<string>();
-  const opener = useRef<HTMLButtonElement>(null);
-  const heading = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState(false);
   const pending = store.profileQueue.filter(row => row.status === 'conflict');
-  const next = pending.find(row => row.event.id === active);
-
-  if (pending.length === 0) {
-    return (
-      <div className="anki-s-row" data-testid="anki-conflict-queue">
-        <div className="anki-s-row-meta">
-          <span tabIndex={-1} ref={heading} className="anki-s-row-label">
-            تعارضات المزامنة (0)
-          </span>
-          <span className="anki-s-row-hint">لا توجد تعديلات متعارضة بين الحاسوب وهذا الجهاز.</span>
-        </div>
-        <div className="anki-s-row-control">
-          <span className="anki-status-pill anki-status-pill-ok">
-            <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>لا توجد تعارضات</span>
-          </span>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="anki-s-row flex-col items-stretch gap-3" data-testid="anki-conflict-queue">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span tabIndex={-1} ref={heading} className="anki-s-row-label">
-          تعارضات المزامنة ({pending.length})
-        </span>
-        <span className="anki-status-pill anki-status-pill-warn">
-          <span className="anki-status-dot" aria-hidden="true" />
-          <span>يحتاج مراجعة</span>
-        </span>
-      </div>
-      <div className="flex flex-col gap-2">
-        {pending.map(row => (
-          <div
-            key={row.event.id}
-            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--anki-border)] bg-[var(--anki-surface-subtle)] px-3 py-2.5"
-          >
-            <p className="text-sm text-[var(--anki-text)]">
-              {conflictLabels[row.conflict?.reason ?? ''] ?? 'تغيير يحتاج إلى مراجعة'}
-            </p>
-            <button
-              type="button"
-              className="anki-v3-btn"
-              onClick={event => {
-                opener.current = event.currentTarget;
-                setActive(row.event.id);
-              }}
-            >
-              عرض التعارض
-            </button>
-          </div>
-        ))}
-      </div>
-      {next && (
-        <ConflictResolver
-          row={next}
-          store={store}
-          close={() => {
-            setActive(undefined);
-            requestAnimationFrame(() => {
-              (opener.current?.isConnected ? opener.current : heading.current)?.focus();
-            });
-          }}
-        />
-      )}
+  return <div className="anki-s-row" data-testid="anki-conflict-queue">
+    <div className="anki-s-row-meta">
+      <span className="anki-s-row-label">تعارضات المزامنة ({pending.length})</span>
+      <span className="anki-s-row-hint">{pending.length ? conflictReason(pending[0]) : 'لا توجد تعارضات'}</span>
     </div>
-  );
+    {pending.length > 0 && <button type="button" className="anki-v3-btn anki-conflict-trigger"
+      onClick={() => setOpen(true)}>عرض التعارضات</button>}
+    {open && <ConflictResolver store={store} close={() => setOpen(false)} />}
+  </div>;
 }
 
 interface AnkiSettingsViewProps {
@@ -470,7 +232,7 @@ export function AnkiSettingsView({
   }, []);
 
   const driveAuth = useGoogleDriveAuth();
-  const syncing = store.snapshot.status === 'syncing';
+  const syncing = store.snapshot.status === 'syncing' || store.ankiWebBusy;
   const url = editedUrl ?? store.config.url;
   const listing = store.listing;
   const showCompactSaved = store.hasSavedToken && !store.previewMode && !editingToken;
@@ -720,7 +482,7 @@ export function AnkiSettingsView({
                       <div className="anki-s-row-control">
                         <button
                           type="button"
-                          className="anki-v3-btn"
+                          className="anki-v3-btn anki-bridge-action"
                           data-testid="anki-reconnect-bridge-btn"
                           disabled={syncing || store.dryRunMode}
                           onClick={() => run(store.reconnectBridge)}
@@ -818,9 +580,9 @@ export function AnkiSettingsView({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="submit"
-                      className="anki-v3-btn anki-v3-btn-primary"
+                      className="anki-v3-btn anki-v3-btn-primary anki-bridge-action"
                       data-testid="anki-test-connection-btn"
-                      disabled={syncing || store.dryRunMode || (!store.previewMode && !token.trim() && !store.hasSavedToken)}
+                      disabled={syncing || store.dryRunMode || store.previewMode || (!token.trim() && !store.hasSavedToken)}
                     >
                       اتصال وعرض المجموعات
                     </button>
@@ -838,6 +600,19 @@ export function AnkiSettingsView({
                   {store.bridgeNotice}
                 </p>
               )}
+              <AnkiBridgeStatus store={store} />
+              <div className="anki-s-footer">
+                <button type="button" className="anki-v3-btn anki-bridge-action" data-testid="anki-sync-ankiweb"
+                  disabled={syncing || store.bridgeStarting || !listing || store.dryRunMode || store.previewMode || store.ankiWebUnsupported}
+                  onClick={() => run(store.syncWithAnkiWeb)}>
+                  مزامنة مع أنكي ويب الآن
+                </button>
+                {(store.bridgeStarting || store.ankiWebBusy) && (
+                  <button type="button" className="anki-v3-btn anki-bridge-action" onClick={store.cancelBridgeOperation}>
+                    إيقاف المتابعة
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Card 1B: Offline download scope */}
@@ -927,7 +702,7 @@ export function AnkiSettingsView({
                 </div>
               </div>
 
-              {syncing && (
+              {syncing && !store.bridgeStarting && !store.ankiWebBusy && (
                 <p role="status" className="text-sm text-[var(--anki-text-muted)]">
                   {store.progress
                     ? `${store.progress.media ? 'الوسائط المفحوصة ' : 'البطاقات المنزّلة '}${store.progress.loaded} / ${store.progress.total}`
@@ -939,8 +714,8 @@ export function AnkiSettingsView({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    className="anki-v3-btn anki-v3-btn-primary"
-                    disabled={syncing || !listing || store.dryRunMode}
+                    className="anki-v3-btn anki-v3-btn-primary anki-bridge-action"
+                    disabled={syncing || !listing || store.dryRunMode || store.previewMode}
                     onClick={() => run(() => store.syncWithAnkiDesktop(selection, includeMedia))}
                   >
                     تنزيل للمراجعة دون اتصال
@@ -948,9 +723,9 @@ export function AnkiSettingsView({
                   {listing?.syncWriteEnabled && (
                     <button
                       type="button"
-                      className="anki-v3-btn"
+                      className="anki-v3-btn anki-bridge-action"
                       data-testid="anki-sync-changes"
-                      disabled={syncing || store.dryRunMode || listing.profileId !== store.profileId || listing.collectionId !== store.collectionId}
+                      disabled={syncing || store.dryRunMode || store.previewMode || listing.profileId !== store.profileId || listing.collectionId !== store.collectionId}
                       onClick={() => run(store.syncChanges)}
                     >
                       مزامنة التغييرات مع الحاسوب

@@ -2,12 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_ANKI_AMBOSS_SETTINGS, DEFAULT_ANKI_CONFIG, normalizeAnkiFlag,
   type AmbossConnectionStatus, type AmbossDefinition, type AmbossMeta, type AnkiAmbossCredential, type AnkiAmbossSettings,
-  type AnkiBridgeConfig, type AnkiEase, type AnkiFlag, type AnkiReviewCard, type AnkiSyncSnapshot, type CardSuspendEvent, type LocalMedia,
-  type NoteEditEvent, type QueuedEvent,
+  type AnkiBridgeConfig, type AnkiBridgeLifecycle, type AnkiEase, type AnkiFlag, type AnkiReviewCard, type AnkiSyncSnapshot, type CardSuspendEvent, type LocalMedia,
+  type ConflictResolutionChoice, type NoteEditEvent, type QueuedEvent,
 } from '../types/anki';
 import { toLocalDateKey } from '../utils/habitEngine';
 import { inferSpecialtyFromDeck, validateAnkiBridgeUrl } from '../lib/ankiCloze';
-import { downloadAnkiSnapshot, triggerBridgeDriveIngest, type BridgeDecks } from '../lib/ankiConnect';
+import {
+  BridgeError, createBridgeReadiness, downloadAnkiSnapshot, readBridgeDecks, requestAnkiWebSync, triggerBridgeDriveIngest,
+  watchAnkiWebSync, WRONG_ANKI_PROFILE, type BridgeDecks,
+} from '../lib/ankiConnect';
 import { DEFAULT_PROFILE_SETTINGS, openAnkiDb, type AnkiDb, type CollectionMeta, type LocalAnkiProfile, type ProfileSettings } from '../lib/ankiDb';
 import {
   areTagSetsEqual,
@@ -30,13 +33,12 @@ import {
   hydrateGoogleDriveAuth,
   markDriveTokenExpired,
   prepareGoogleIdentity,
-  refreshDriveAccessTokenSilently,
   setGoogleDriveAuthError,
   useGoogleDriveAuth,
 } from '../lib/googleDriveAuth';
 import { downloadExport, emergencyExport } from '../lib/ankiExport';
 import { cacheSnapshotMedia, mediaRef, ownMediaName, prepareSvgAttachment } from '../lib/ankiMedia';
-import { synchronize } from '../lib/ankiSync';
+import { acknowledgePendingResolutions, synchronize } from '../lib/ankiSync';
 import { maxDuration, previewRatingIntervals, provisionalReview } from '../lib/ankiSchedule';
 import {
   appendAmbossDefinitionToFieldHtml,
@@ -122,52 +124,19 @@ export function resolveChainedEditTags(
   return { tagsChanged, finalTags, finalBaseTags };
 }
 
-export function buildNoteConflictReplacement(
-  row: QueuedEvent,
-  collectionId: string | undefined,
-  useOffline: string[] | undefined,
-  useOfflineTags: boolean | undefined,
-  nextId: () => string,
-  createdAt: string,
-): NoteEditEvent | undefined {
-  const event = row.event;
-  if (event.kind !== 'note-edit' || (!useOffline && !useOfflineTags)) return undefined;
-  const note = row.conflict?.details?.note;
-  if (!note || !collectionId || event.collectionId !== collectionId) {
-    throw new Error('حدّث الملاحظة من الحاسوب أولاً.');
-  }
-  const selectedFieldNames = useOffline ?? [];
-  const fields = Object.fromEntries(
-    selectedFieldNames
-      .filter(name => note.fields[name] && name in event.fields)
-      .map(name => [name, event.fields[name]]),
-  );
-  const includeTags = useOfflineTags === true
-    ? event.tags !== undefined
-    : useOfflineTags === false
-      ? false
-      : event.tags !== undefined;
-  if (!Object.keys(fields).length && !includeTags) return undefined;
-  const { tags: _oldTags, baseTags: _oldBaseTags, ...eventWithoutTags } = event;
-  void _oldTags;
-  void _oldBaseTags;
-  return {
-    ...eventWithoutTags,
-    id: nextId(),
-    createdAt,
-    fields,
-    baseRevision: { note: note.mod },
-    baseFields: Object.fromEntries(Object.keys(fields).map(name => [name, note.fields[name].value])),
-    media_refs: event.media_refs.filter(ref => Object.values(fields).some(value => value.includes(ref.name))),
-    ...(includeTags ? { tags: [...(event.tags ?? [])], baseTags: [...(note.tags ?? [])] } : {}),
-  };
-}
+export { buildNoteConflictReplacement } from '../lib/ankiConflicts';
 
-export function useAnkiStore() {
+export function useAnkiStore(bridgeViewScope?: string) {
   const [db, setDb] = useState<AnkiDb>();
   const [config, setConfig] = useState(DEFAULT_ANKI_CONFIG);
   const [hasSavedToken, setHasSavedToken] = useState(false);
   const [bridgeNotice, setBridgeNotice] = useState<string>();
+  const [bridgeHealth, setBridgeHealth] = useState<AnkiBridgeLifecycle>();
+  const [bridgeStarting, setBridgeStarting] = useState(false);
+  const [ankiWebBusy, setAnkiWebBusy] = useState(false);
+  const [ankiWebUnsupported, setAnkiWebUnsupported] = useState(false);
+  const [ankiWebNotice, setAnkiWebNotice] = useState<string>();
+  const [desktopCommit, setDesktopCommit] = useState<{ collectionId: string }>();
   const [profiles, setProfiles] = useState<CollectionMeta[]>([]);
   const [profile, setProfile] = useState<LocalAnkiProfile>();
   const [queue, setQueue] = useState({ pending: 0, backedUp: 0 });
@@ -220,7 +189,20 @@ export function useAnkiStore() {
   const bridgeGenRef = useRef(0);
   const bridge = useRef<{ url: string; token: string; listing: BridgeDecks } | undefined>(undefined);
   const busy = useRef(false);
-  const backupBusy = useRef(false);
+  const bridgeWork = useRef<AbortController | undefined>(undefined);
+  const passiveBridgeProbe = useRef<AbortController | undefined>(undefined);
+  const cancelBridgeWork = useCallback(() => {
+    bridgeWork.current?.abort();
+    passiveBridgeProbe.current?.abort();
+  }, []);
+  const backupWork = useRef<AbortController | undefined>(undefined);
+  const backupEpoch = useRef(0);
+  const previewEntering = useRef(false);
+  const cancelDriveBackup = useCallback(() => {
+    backupEpoch.current++;
+    backupWork.current?.abort();
+  }, []);
+  useEffect(() => cancelDriveBackup, [cancelDriveBackup]);
   const refreshVersion = useRef(0);
 
   const broadcastChanged = useCallback(() => {
@@ -295,12 +277,20 @@ export function useAnkiStore() {
       attachGoogleDriveAuthDb(instance);
       void hydrateGoogleDriveAuth(instance);
       setDb(instance);
-      if (loaded?.hasToken && !autoReconnectAttempted.current && navigator.onLine && !previewModeRef.current && !dryRunModeRef.current && !bridge.current) {
+      if (loaded?.hasToken && !autoReconnectAttempted.current && navigator.onLine && !document.hidden &&
+          !previewModeRef.current && !dryRunModeRef.current && !bridge.current) {
         autoReconnectAttempted.current = true;
         const gen = ++bridgeGenRef.current;
-        void autoReconnectBridge(instance, loaded.connection, undefined, {
-          canClearToken: () => !canceled && !previewModeRef.current && !dryRunModeRef.current && bridgeGenRef.current === gen,
+        const probe = new AbortController();
+        passiveBridgeProbe.current = probe;
+        void autoReconnectBridge(instance, loaded.connection, (url, token) => readBridgeDecks(url, token, {
+          signal: probe.signal,
+          onHealth: health => { if (bridgeGenRef.current === gen) setBridgeHealth(health); },
+        }), {
+          canClearToken: () => !canceled && !probe.signal.aborted && !previewModeRef.current &&
+            !dryRunModeRef.current && bridgeGenRef.current === gen,
         }).then(result => {
+          if (probe.signal.aborted) return;
           if (!shouldApplyAutoReconnect({
             canceled,
             previewMode: previewModeRef.current,
@@ -326,7 +316,9 @@ export function useAnkiStore() {
             setBridgeNotice(result.message);
             setStatus('idle');
           }
-        }).catch(() => { /* Keep cached cards and saved token intact. */ });
+        }).catch(() => { /* Keep cached cards and saved token intact. */ }).finally(() => {
+          if (passiveBridgeProbe.current === probe) passiveBridgeProbe.current = undefined;
+        });
       }
     }).catch(() => { if (!canceled) setError(unavailable); });
     return () => {
@@ -339,6 +331,15 @@ export function useAnkiStore() {
       clearInterval(timer);
     };
   }, [refresh]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => { if (document.hidden) cancelBridgeWork(); };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      cancelBridgeWork();
+    };
+  }, [bridgeViewScope, cancelBridgeWork]);
 
   useEffect(() => {
     const updateOnline = () => setOnline(navigator.onLine);
@@ -371,7 +372,16 @@ export function useAnkiStore() {
   useEffect(() => cancelAmbossCachePersist, [cancelAmbossCachePersist]);
 
   const enterPreviewMode = useCallback(async () => {
-    const mod = previewFactory.current ?? await import('../lib/ankiPreview');
+    if (previewEntering.current) return;
+    previewEntering.current = true;
+    cancelDriveBackup();
+    cancelBridgeWork();
+    let mod: typeof import('../lib/ankiPreview');
+    try {
+      mod = previewFactory.current ?? await import('../lib/ankiPreview');
+    } finally {
+      previewEntering.current = false;
+    }
     previewFactory.current = mod;
     bridgeGenRef.current++;
     ambossGenRef.current++;
@@ -387,7 +397,7 @@ export function useAnkiStore() {
     setError(null);
     previewModeRef.current = true;
     setPreviewState(mod.createPreviewState());
-  }, [cancelAmbossCachePersist]);
+  }, [cancelAmbossCachePersist, cancelBridgeWork, cancelDriveBackup]);
 
   const exitPreviewMode = useCallback(() => {
     previewModeRef.current = false;
@@ -401,15 +411,17 @@ export function useAnkiStore() {
   }, [cancelAmbossCachePersist]);
 
   const enterDryRunMode = useCallback(() => {
-    if (previewModeRef.current || !profileRef.current) return;
+    if (previewEntering.current || previewModeRef.current || !profileRef.current) return;
+    dryRunModeRef.current = true;
+    cancelDriveBackup();
+    cancelBridgeWork();
     bridgeGenRef.current++;
     cancelAmbossCachePersist();
     // Dry-Run keeps already-loaded AMBOSS credential and warm cache read-only in memory.
     setDryRunNotice(undefined);
     setError(null);
-    dryRunModeRef.current = true;
     setDryRunState(createDryRunState(profileRef.current, config));
-  }, [config, cancelAmbossCachePersist]);
+  }, [config, cancelAmbossCachePersist, cancelBridgeWork, cancelDriveBackup]);
 
   const exitDryRunMode = useCallback(() => {
     dryRunModeRef.current = false;
@@ -453,13 +465,22 @@ export function useAnkiStore() {
     setPreviewState(current => current ? action(current) : current);
   }, []);
 
-  const disconnectBridge = () => {
-    if (previewMode || dryRunModeRef.current) return;
+  const clearBridgeSession = () => {
     bridgeGenRef.current++;
     bridge.current = undefined;
     setListing(undefined);
     setStatus('idle');
     setBridgeNotice(undefined);
+    setBridgeHealth(undefined);
+    setAnkiWebUnsupported(false);
+    setAnkiWebNotice(undefined);
+    setDesktopCommit(undefined);
+  };
+
+  const disconnectBridge = () => {
+    if (previewModeRef.current || dryRunModeRef.current) return;
+    cancelBridgeWork();
+    clearBridgeSession();
   };
 
   const dryRunMatchesProfile = Boolean(dryRunState && profile && (profile.meta?.profileId ?? '') === dryRunState.profileId);
@@ -768,14 +789,37 @@ export function useAnkiStore() {
     };
   }, [previewMode, ambossHasManualSnippet, ambossHasTemplateSnippet, ambossSettings.enabled, ambossStatus, online, ambossCacheCount]);
 
-  async function download(selection: ProfileSettings = settings, session = bridge.current, includeMedia = true) {
+  const bridgeObservation = (signal: AbortSignal) => ({
+    signal,
+    onHealth: (health: AnkiBridgeLifecycle) => { if (!signal.aborted) setBridgeHealth(health); },
+  });
+
+  async function prepareDesktop(session: NonNullable<typeof bridge.current>, signal: AbortSignal) {
+    const readiness = createBridgeReadiness(session.url, session.token, {
+      ...bridgeObservation(signal), launch: true, onStarting: setBridgeStarting,
+    });
+    const health = await readiness.check();
+    if (health.profileId !== session.listing.profileId || health.collectionId !== session.listing.collectionId) {
+      throw new BridgeError(WRONG_ANKI_PROFILE, 409, 'wrong_profile');
+    }
+    return { health, request: readiness.request };
+  }
+
+  async function download(
+    selection: ProfileSettings, session: NonNullable<typeof bridge.current>, includeMedia: boolean, signal: AbortSignal,
+    checkReady = true,
+  ) {
     if (!session || !db) throw new Error('اربط جسر الحاسوب لتنزيل البطاقات.');
     setStatus('syncing');
     setMediaMessage(undefined);
     void navigator.storage?.persist?.().catch(() => {});
+    const request = checkReady ? (await prepareDesktop(session, signal)).request : createBridgeReadiness(session.url, session.token, {
+      ...bridgeObservation(signal), launch: true, onStarting: setBridgeStarting,
+    }).request;
     const data = await downloadAnkiSnapshot(session.url, session.token, selection, session.listing.profileId, (loaded, total) => {
       setProgress({ loaded, total });
-    });
+    }, signal, request);
+    signal.throwIfAborted();
     if (data.collectionId !== session.listing.collectionId) throw new Error('تغيّر ملف أنكي النشط.');
     await update(async local => {
       await local.installSnapshot(data, {
@@ -786,33 +830,49 @@ export function useAnkiStore() {
     });
     if (includeMedia) {
       try {
-        const missing = await cacheSnapshotMedia(db, { ...session, profileId: data.profileId }, data, (loaded, total) => {
+        const missing = await cacheSnapshotMedia(db, { ...session, profileId: data.profileId, signal, request }, data, (loaded, total) => {
           setProgress({ loaded, total, media: true });
         });
         if (missing) setMediaMessage('وسائط غير متاحة على الحاسوب أو تجاوزت حد الحجم: ' + missing);
       } finally {
         setMediaRevision(value => value + 1);
-        await update(async () => {});
+        if (!signal.aborted) await update(async () => {});
       }
     }
+    signal.throwIfAborted();
     removeLegacy(legacyKeys.flags, legacyKeys.links, legacyKeys.specialties);
     setStatus('connected');
   }
 
-  async function withBridge(action: () => Promise<void>): Promise<boolean> {
-    if (busy.current) return false;
+  async function withBridge(action: (signal: AbortSignal) => Promise<void>): Promise<boolean> {
+    if (busy.current || previewEntering.current || previewModeRef.current || dryRunModeRef.current || document.hidden) return false;
     busy.current = true;
+    passiveBridgeProbe.current?.abort();
+    const controller = new AbortController();
+    bridgeWork.current = controller;
+    const { signal } = controller;
     setError(null);
+    setAnkiWebNotice(undefined);
     setStatus('syncing');
     try {
-      await action();
-      return true;
+      await action(signal);
+      return !signal.aborted;
     } catch (failure) {
-      setError(message(failure));
-      setStatus('error');
+      if (!signal.aborted) {
+        if (failure instanceof BridgeError && (failure.code === 'anki_sync_active' || failure.code === 'bridge_busy')) {
+          setAnkiWebNotice(failure.message);
+          setStatus(bridge.current ? 'connected' : 'idle');
+        } else {
+          setError(message(failure));
+          setStatus('error');
+        }
+      }
       return false;
     } finally {
+      if (signal.aborted) setStatus(bridge.current ? 'connected' : 'idle');
+      setBridgeStarting(false);
       setProgress(undefined);
+      bridgeWork.current = undefined;
       busy.current = false;
     }
   }
@@ -827,23 +887,25 @@ export function useAnkiStore() {
       return Promise.resolve(false);
     }
     if (!db) return Promise.reject(new Error(unavailable));
-    return withBridge(async () => {
-      bridgeGenRef.current++;
-      disconnectBridge();
-      setStatus('syncing');
+    return withBridge(async signal => {
+      clearBridgeSession();
       try {
-        const result = await connectBridgeSession(db, rawUrl, token, remember);
+        const result = await connectBridgeSession(db, rawUrl, token, remember, (url, key) => readBridgeDecks(url, key, {
+          ...bridgeObservation(signal), launch: true, onStarting: setBridgeStarting,
+        }), signal);
+        signal.throwIfAborted();
         setHasSavedToken(result.hasSavedToken);
         setBridgeNotice(undefined);
         broadcastChanged();
         await refresh(db);
+        signal.throwIfAborted();
         const session = { url: result.url, token: result.token, listing: result.listing };
         bridge.current = session;
         setListing(result.listing);
         setStatus('connected');
         if (config.autoSyncOnOpen) {
           const saved = profiles.find(item => item.profileId === result.listing.profileId);
-          if (saved) await download(saved.selection, session);
+          if (saved) await download(saved.selection, session, true, signal, false);
         }
       } catch (failure) {
         const remaining = await db.savedBridgeToken().catch(() => '');
@@ -863,13 +925,10 @@ export function useAnkiStore() {
       return;
     }
     if (!db) throw new Error(unavailable);
-    bridgeGenRef.current++;
+    cancelBridgeWork();
     await db.clearBridgeToken();
     setHasSavedToken(false);
-    setBridgeNotice(undefined);
-    bridge.current = undefined;
-    setListing(undefined);
-    setStatus('idle');
+    clearBridgeSession();
     broadcastChanged();
   };
 
@@ -890,7 +949,45 @@ export function useAnkiStore() {
     }
     const session = bridge.current;
     const previous = profiles.find(item => item.profileId === session.listing.profileId)?.selection;
-    return withBridge(() => download(selection ?? previous ?? DEFAULT_PROFILE_SETTINGS, session, includeMedia));
+    return withBridge(signal => download(selection ?? previous ?? DEFAULT_PROFILE_SETTINGS, session, includeMedia, signal));
+  };
+
+  async function monitorAnkiWeb(
+    session: NonNullable<typeof bridge.current>, signal: AbortSignal, initial?: AnkiBridgeLifecycle,
+  ) {
+    if (signal.aborted) return;
+    setAnkiWebBusy(true);
+    setAnkiWebNotice(undefined);
+    try {
+      await watchAnkiWebSync(session.url, session.token, initial, bridgeObservation(signal));
+    } catch (failure) {
+      if (!signal.aborted) setAnkiWebNotice(message(failure));
+    } finally {
+      setAnkiWebBusy(false);
+    }
+  }
+
+  const syncWithAnkiWeb = () => {
+    const session = bridge.current;
+    if (!session || ankiWebUnsupported) return Promise.resolve(false);
+    return withBridge(async signal => {
+      setAnkiWebNotice(undefined);
+      try {
+        const status = await requestAnkiWebSync(session.url, session.token, signal, bridgeObservation(signal).onHealth);
+        signal.throwIfAborted();
+        if (!status) {
+          setAnkiWebUnsupported(true);
+          setAnkiWebNotice('هذا الإصدار من الجسر لا يدعم المزامنة مع أنكي ويب من التطبيق. استخدم زر المزامنة في أنكي على الحاسوب.');
+          return;
+        }
+        setBridgeHealth(current => ({ ...current, ankiweb_sync: status }));
+        await monitorAnkiWeb(session, signal, { ankiweb_sync: status });
+      } catch (failure) {
+        if (!signal.aborted) setAnkiWebNotice(message(failure));
+      } finally {
+        if (!signal.aborted) setStatus('connected');
+      }
+    });
   };
 
   const syncChanges = () => {
@@ -902,23 +999,41 @@ export function useAnkiStore() {
       notifyDryRunBlocked();
       return Promise.resolve();
     }
-    return withBridge(async () => {
+    return withBridge(async signal => {
       const session = bridge.current;
       if (!session || !db || !collectionId || !session.listing.syncWriteEnabled ||
           profileId !== session.listing.profileId || collectionId !== session.listing.collectionId) {
         throw new Error('اربط نفس مجموعة أنكي ونزّلها قبل المزامنة.');
       }
-      const result = await synchronize(db, { ...session, profileId, collectionId }, (loaded, total) => {
-        setProgress({ loaded, total, media: true });
-      });
-      setMediaRevision(value => value + 1);
-      await update(async () => {});
-      setMediaMessage('تغييرات أكّدها الحاسوب: ' + result.applied +
-        (result.conflicts ? ' · تعارضات: ' + result.conflicts : '') +
-        (result.tagConflicts ? ' (منها تعارض وسوم: ' + result.tagConflicts + ')' : '') +
-        (result.legacy ? ' · تغييرات من نسخة سابقة محفوظة للتصدير: ' + result.legacy : '') +
-        (result.missingMedia ? ' · وسائط غير متاحة: ' + result.missingMedia : ''));
-      setStatus('connected');
+      const { health, request } = await prepareDesktop(session, signal);
+      let committed = false;
+      try {
+        const result = await synchronize(db, { ...session, profileId, collectionId, signal, request,
+          conflictResolutions: health.capabilities?.conflict_resolutions === true,
+          paginatedConflictResolutions: health.capabilities?.paginated_conflict_resolutions === true,
+        }, (loaded, total) => {
+          setProgress({ loaded, total, media: true });
+        }, () => {
+          if (signal.aborted) return;
+          committed = true;
+          setDesktopCommit({ collectionId });
+          // The previous health sample predates this Desktop write.
+          setBridgeHealth(current => current && { ...current, ankiweb_sync: undefined });
+        });
+        signal.throwIfAborted();
+        setBridgeNotice(result.resolutionError);
+        setStatus('connected');
+        if (result.resolutionError) return;
+        setMediaRevision(value => value + 1);
+        await update(async () => {});
+        setMediaMessage('تغييرات أكّدها الحاسوب: ' + result.applied +
+          (result.conflicts ? ' · تعارضات: ' + result.conflicts : '') +
+          (result.tagConflicts ? ' (منها تعارض وسوم: ' + result.tagConflicts + ')' : '') +
+          (result.legacy ? ' · تغييرات من نسخة سابقة محفوظة للتصدير: ' + result.legacy : '') +
+          (result.missingMedia ? ' · وسائط غير متاحة: ' + result.missingMedia : ''));
+      } finally {
+        if (committed) await monitorAnkiWeb(session, signal);
+      }
     });
   };
 
@@ -931,12 +1046,25 @@ export function useAnkiStore() {
       notifyDryRunBlocked();
       return Promise.resolve();
     }
-    return withBridge(async () => {
+    return withBridge(async signal => {
       const session = bridge.current;
-      if (!session || !session.listing.syncWriteEnabled) {
+      if (!session || !db || !session.listing.collectionId || !session.listing.syncWriteEnabled) {
         throw new Error('دمج نسخ Drive غير مفعّل على هذا الجسر.');
       }
-      const result = await triggerBridgeDriveIngest(session.url, session.token);
+      const { health, request } = await prepareDesktop(session, signal);
+      const resolutionError = await acknowledgePendingResolutions(db, { ...session,
+        profileId: session.listing.profileId, collectionId: session.listing.collectionId,
+        signal, request, conflictResolutions: health.capabilities?.conflict_resolutions === true,
+        paginatedConflictResolutions: health.capabilities?.paginated_conflict_resolutions === true,
+      });
+      signal.throwIfAborted();
+      setBridgeNotice(resolutionError);
+      if (resolutionError) {
+        setStatus('connected');
+        return;
+      }
+      const result = await triggerBridgeDriveIngest(session.url, session.token, signal);
+      signal.throwIfAborted();
       if (result.drivePoller) {
         const updated = { ...session.listing, drivePoller: result.drivePoller };
         bridge.current = { ...session, listing: updated };
@@ -948,7 +1076,7 @@ export function useAnkiStore() {
   };
 
   const backup = useCallback(async () => {
-    if (previewMode) {
+    if (previewEntering.current || previewModeRef.current) {
       notifyPreviewDisabled();
       return;
     }
@@ -956,33 +1084,39 @@ export function useAnkiStore() {
       notifyDryRunBlocked();
       return;
     }
-    if (!db || backupBusy.current) return;
-    const token = getActiveDriveToken() ?? await refreshDriveAccessTokenSilently();
+    if (!db || backupWork.current) return;
+    const token = getActiveDriveToken();
     if (!token) return;
-    const signal = getGoogleDriveAbortSignal();
-    backupBusy.current = true;
+    const controller = new AbortController();
+    backupWork.current = controller;
+    const authSignal = getGoogleDriveAbortSignal();
+    const signal = authSignal ? AbortSignal.any([controller.signal, authSignal]) : controller.signal;
+    const epoch = backupEpoch.current;
+    const canWrite = () => epoch === backupEpoch.current && !previewEntering.current &&
+      !previewModeRef.current && !dryRunModeRef.current;
+    const drive = new AnkiDrive(token, signal, () => {
+      if (!canWrite()) throw new DOMException('Drive backup cancelled', 'AbortError');
+    });
     setDriveBusy(true);
     setDriveLocalError(undefined);
     setGoogleDriveAuthError(null);
     try {
-      await update(async local => {
-        const drive = new AnkiDrive(token, signal);
-        for (const id of pendingProfiles) await backupPending(local, drive, id);
-      });
+      for (const id of pendingProfiles) await backupPending(db, drive, id);
+      drive.assertActive();
+      broadcastChanged();
+      await refresh(db);
     } catch (failure) {
-      if (!signal?.aborted) {
-        if (failure instanceof DriveError && failure.status === 401) {
-          await markDriveTokenExpired();
-        }
+      if (!signal.aborted && canWrite()) {
         setDriveLocalError(message(failure));
+        if (failure instanceof DriveError && failure.status === 401) await markDriveTokenExpired(controller.signal);
+        // Earlier items in a batch pass may already have been committed.
+        if (canWrite()) await refresh(db).catch(() => {});
       }
-      // Earlier items in a batch pass may already have been committed.
-      await refresh(db).catch(() => {});
     } finally {
-      backupBusy.current = false;
+      backupWork.current = undefined;
       setDriveBusy(false);
     }
-  }, [previewMode, notifyPreviewDisabled, notifyDryRunBlocked, db, pendingProfiles, update, refresh]);
+  }, [notifyPreviewDisabled, notifyDryRunBlocked, db, pendingProfiles, broadcastChanged, refresh]);
 
   useEffect(() => {
     if (!driveConnected || previewMode || dryRunMode) return;
@@ -1062,6 +1196,7 @@ export function useAnkiStore() {
     reviewedToday: ((activeProfile?.meta && toLocalDateKey(new Date(activeProfile.meta.capturedAt)) === today) ?
       activeProfile.meta.reviewedToday : 0) + localToday,
     streakDays, dueCards, decks, isLiveConnected: activeStatus === 'connected',
+    bridgeHealth: previewMode ? undefined : bridgeHealth,
   };
 
   function selected() {
@@ -1526,38 +1661,18 @@ export function useAnkiStore() {
     return update(local => local.recordEdit(event, old?.id ?? null, attachments));
   };
 
-  const resolveConflict = (row: QueuedEvent, useOffline?: string[], useOfflineTags?: boolean) => {
+  const resolveConflict = (rows: QueuedEvent[], choice: ConflictResolutionChoice) => {
+    if (previewModeRef.current) {
+      notifyPreviewDisabled();
+      return Promise.resolve();
+    }
     if (dryRunModeRef.current) {
       notifyDryRunBlocked();
       return Promise.resolve();
     }
-    let replacement: NoteEditEvent | undefined;
-    try {
-      replacement = buildNoteConflictReplacement(
-        row,
-        collectionId,
-        useOffline,
-        useOfflineTags,
-        operationId,
-        new Date().toISOString(),
-      );
-    } catch (failure) {
-      return Promise.reject(failure);
-    }
-    if (previewMode) {
-      return updatePreviewProfile(state => {
-        const queue = state.queue.map(item => item.event.id === row.event.id ? { ...item, status: 'resolved' as const } : item);
-        if (!replacement) return { ...state, queue };
-        const edits = new Map(state.profile.edits);
-        edits.set(replacement.noteId, replacement);
-        return {
-          ...state,
-          profile: { ...state.profile, edits },
-          queue: [...queue, { event: replacement, status: 'pending' as const }],
-        };
-      });
-    }
-    return update(local => local.resolveConflict(row, replacement));
+    if (busy.current) return Promise.reject(new Error('انتظر اكتمال المزامنة.'));
+    return update(local => local.resolveConflicts(rows, choice, operationId,
+      () => !previewModeRef.current && !dryRunModeRef.current));
   };
 
   const saveAmbossDefinitionToCard = useCallback(async (
@@ -1724,6 +1839,9 @@ export function useAnkiStore() {
     config: activeConfig, snapshot, profiles: activeProfiles, profileId, settings, reviewCards, listing: activeListing, progress, queue: activeQueue,
     connectBridge, disconnectBridge, forgetBridgeToken, reconnectBridge, hasSavedToken, bridgeNotice,
     syncWithAnkiDesktop, syncChanges, collectionId,
+    bridgeStarting, ankiWebBusy, ankiWebNotice, syncWithAnkiWeb, ankiWebUnsupported,
+    cancelBridgeOperation: cancelBridgeWork,
+    desktopApplied: Boolean(collectionId && desktopCommit?.collectionId === collectionId),
     previewMode, previewNotice, enterPreviewMode, exitPreviewMode, triggerPreviewConflict,
     dryRunMode: dryRunMatchesProfile, dryRunNotice: dryRunMatchesProfile ? dryRunNotice : undefined, enterDryRunMode, exitDryRunMode, clearDryRunNotice,
     ambossSettings: previewMode ? { ...DEFAULT_ANKI_AMBOSS_SETTINGS, enabled: false } : ambossSettings,
@@ -1764,7 +1882,8 @@ export function useAnkiStore() {
     setCardFlag: (id: number, flag: AnkiFlag) => updateCardPreferenceOptimistic(id, { flag }),
     toggleFlagCard: (id: number, flagged: boolean) => updateCardPreferenceOptimistic(id, { flag: flagged ? 1 : 0, flagged }),
     answerCard, suspendCard, undoSuspend, editCard, readCardMedia, online, mediaUsage: activeMediaUsage, mediaMessage: activeMediaMessage,
-    createNote, createIoNote, editIoNote, newNoteModels, allTags, noteDecks: activeProfile?.decks ?? [], profileQueue: activeProfileQueue, resolveConflict,
+    createNote, createIoNote, editIoNote, newNoteModels, allTags, noteDecks: activeProfile?.decks ?? [],
+    profileQueue: activeDryRunState ? profileQueue : activeProfileQueue, resolveConflict,
     triggerDriveIngest,
     undoReview: () => {
       if (previewMode) {

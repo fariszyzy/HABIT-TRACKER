@@ -51,6 +51,40 @@ const journalSource = (overrides: Partial<DayJournalSource> = {}): DayJournalSou
   scope: 'local', ready: true, notes: {}, drafts: createDayJournalDrafts(), save: async () => ({ ok: true }), ...overrides,
 });
 
+it('samples the least-used active palette colors on create and keeps the saved color on edit', (t) => {
+  const { habits: [sample] } = makeSeedWithSmleAndFreeze();
+  const palette = HABIT_PALETTE.map(({ hex }) => hex);
+  const habits = palette.flatMap((color, index) => [
+    { ...sample, id: 'active-' + index, startDate: TODAY, endDate: '', archived: false,
+      color: color.toLowerCase() },
+    { ...sample, id: 'other-' + index, startDate: TODAY, endDate: '', color, archived: index < 2 },
+  ]);
+  const random = t.mock.method(Math, 'random', () => 0.99);
+  const render = (editingHabit: Habit | null, existing = habits) => renderToStaticMarkup(
+    <HabitDrawer open editingHabit={editingHabit} habits={existing} todayKey={TODAY}
+      onClose={noop} onSave={async () => {}} />,
+  );
+  assert.match(render(null), new RegExp('--eq-h-color:' + palette[1]));
+  random.mock.mockImplementation(() => 0);
+  assert.match(render(null, habits.filter(habit => habit.color.toLowerCase() !== palette[3].toLowerCase())),
+    new RegExp('--eq-h-color:' + palette[3]));
+  const samples = random.mock.callCount();
+  assert.match(render(habits[3]), new RegExp('--eq-h-color:' + palette[1]));
+  assert.equal(random.mock.callCount(), samples);
+});
+
+it('keeps the day drawer Freeze button in the action slot after completion', () => {
+  const { habits: [habit] } = makeSeedWithSmleAndFreeze();
+  const render = (done: boolean) => renderToStaticMarkup(
+    <DayDetailDrawer dateKey={TODAY} todayKey={TODAY}
+      habits={[{ ...habit, cadenceType: 'daily', startDate: TODAY, endDate: '' }]}
+      logs={{ [makeLogKey(habit.id, TODAY)]: done }} excuses={{}} logNotes={{}} journal={journalSource()}
+      onClose={noop} onToggleDay={noop} onToggleExcused={noop} onSaveHabitLogNote={async () => {}} onEditHabit={noop} />,
+  );
+  assert.match(render(false), /day-drawer-freeze-[^"]+" data-slot-hidden="false"[^>]*>.*?<button[^>]*day-drawer-note-toggle-/s);
+  assert.match(render(true), /day-drawer-freeze-[^"]+" disabled="" data-slot-hidden="true"[^>]*>.*?<button[^>]*day-drawer-note-toggle-/s);
+});
+
 describe('Phase 2 Open Book Habits', () => {
   it('renders seven folder tabs, the selected folio, elapsed adherence, SMLE trigger and upcoming inset', () => {
     const { habits, logs, excuses, stats } = makeSeedWithSmleAndFreeze();
@@ -348,7 +382,7 @@ describe('Habits Drawer regression tests', () => {
 
     const drawerSrc = readFileSync(resolve('src/components/HabitDrawer.tsx'), 'utf8');
     assert.ok(!drawerSrc.includes("'var(--eq-success)'"));
-    assert.ok(drawerSrc.includes('HABIT_PALETTE[2].hex'));
+    assert.match(drawerSrc, /DEFAULT_QUIT_COLOR = '#0F8A5F'/);
     assert.ok(drawerSrc.includes('errors.color'));
     assert.ok(drawerSrc.includes('data-testid="habit-color-error"'));
   });
@@ -475,20 +509,14 @@ describe('Habits Drawer regression tests', () => {
     assert.match(altHtml, /class="eq-h-day-pickers"[^>]*data-locked="false"/);
   });
 
-  it('wires TopBar height variable and sticky Habits sub-bar CSS safeguards', () => {
-    const topBarSrc = readFileSync(resolve('src/components/TopBar.tsx'), 'utf8');
-    assert.ok(topBarSrc.includes('--eq-topbar-height'));
-    assert.ok(topBarSrc.includes('ResizeObserver'));
-    assert.ok(topBarSrc.includes("root.style.setProperty('--eq-topbar-height', '0px')"));
-
-    const shellCss = readFileSync(resolve('src/styles/eqaa-shell.css'), 'utf8');
-    assert.ok(shellCss.includes('scroll-padding-top:'));
-    assert.ok(shellCss.includes('padding-top: env(safe-area-inset-top);'));
-    assert.ok(shellCss.includes('top: 0;'));
+  it('keeps the sticky Habits subbar tied to the active workspace scroller', () => {
+    const workspace = readFileSync(resolve('src/components/habits/HabitsWorkspace.tsx'), 'utf8');
+    assert.match(workspace, /closest\('\.eq-main'\)/);
+    assert.match(workspace, /scroller\.scrollTop > 4/);
+    assert.match(workspace, /scroller\.addEventListener\('scroll',/);
 
     const habitsCss = readFileSync(resolve('src/styles/eqaa-habits.css'), 'utf8');
-    assert.match(habitsCss, /\.eq-h-subbar\s*\{[\s\S]*?position:\s*sticky;/);
-    assert.match(habitsCss, /top:\s*var\(--eq-topbar-height/);
+    assert.match(habitsCss, /\.eq-h-subbar\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;/);
     assert.match(habitsCss, /\.eq-h-subbar\[data-stuck="true"\]/);
     assert.match(habitsCss, /\.eq-h-opt-acc-summary::-webkit-details-marker\s*\{\s*display:\s*none;\s*\}/);
     assert.match(habitsCss, /grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/);

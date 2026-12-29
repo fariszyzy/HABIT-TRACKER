@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { Check, Focus, Plus, Settings } from 'lucide-react';
 import type { ResolvedTheme, ThemePreference } from '../hooks/useThemeMode';
 import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
@@ -31,48 +31,17 @@ export function TopBar({
   activeView, onSelectView, onOpenNewHabit, ankiDueCount = 0, focusMode = false,
   onToggleFocusMode, primaryAction,
 }: TopBarProps) {
-  const headerRef = useRef<HTMLElement>(null);
-
-  useLayoutEffect(() => {
-    const root = document.documentElement;
-    if (focusMode) {
-      root.style.setProperty('--eq-topbar-height', '0px');
-      return;
-    }
-
-    const header = headerRef.current;
-    if (!header) return;
-
-    const syncHeight = () => {
-      const height = Math.round(header.getBoundingClientRect().height);
-      if (height > 0) {
-        root.style.setProperty('--eq-topbar-height', `${height}px`);
-      }
-    };
-
-    syncHeight();
-    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncHeight) : null;
-    observer?.observe(header);
-    window.addEventListener('resize', syncHeight);
-
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener('resize', syncHeight);
-      root.style.setProperty('--eq-topbar-height', '0px');
-    };
-  }, [focusMode]);
-
   if (focusMode) return null;
   const habitLabel = activeView === 'timeline' ? 'جدولة عادة أو مشروع' : 'عادة جديدة';
   const habitActionLabel = activeView === 'timeline' ? habitLabel : 'إضافة عادة جديدة';
   const showFullHabitAction = !primaryAction && (activeView === 'habits' || activeView === 'timeline');
 
   return (
-    <header ref={headerRef} className="eq-topbar">
+    <header className="eq-topbar">
       <div className="eq-topbar-inner">
-        <button type="button" onClick={() => onSelectView('habits')} className="eq-brand">
+        <button type="button" onClick={() => onSelectView('habits')} className="eq-brand" aria-label="إيقاع" title="إيقاع">
           <span className="eq-brand-mark"><Check size={16} strokeWidth={2.7} aria-hidden="true" /></span>
-          <span>إيقاع</span>
+          <span className="eq-brand-label">إيقاع</span>
         </button>
         <nav className="eq-nav eq-mobile-nav" aria-label="التنقل الرئيسي">
           {NAV_ITEMS.map(({ id, label }) => (

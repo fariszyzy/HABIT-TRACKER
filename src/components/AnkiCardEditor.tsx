@@ -684,7 +684,7 @@ export function AnkiCardEditor({
           </p>
         )}
 
-        <div className="eq-form-scroll min-h-0 overflow-y-auto space-y-3 pb-6">
+        <div className="space-y-3 pb-6">
           <div className="grid gap-3">
             {primaryFields.map(renderFieldCard)}
           </div>

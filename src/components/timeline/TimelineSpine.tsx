@@ -3,6 +3,7 @@ import type { Habit, HabitDurationProgress } from '../../types/habit';
 import { formatDaysCount, formatStartsInDays } from '../../utils/arabicGrammar';
 import { describeHabitCadence, formatArabicShortDate } from '../../utils/habitEngine';
 import { resolveHabitIcon } from '../../utils/habitIcons';
+import { habitColorStyle } from './habitColorStyle';
 
 export type SpineEntry = { habit: Habit; progress: HabitDurationProgress };
 
@@ -21,7 +22,7 @@ export function TimelineSpine({ entries, todayKey, onEdit, onArchive }: {
     const isUpcoming = progress.state === 'upcoming';
     const Icon = resolveHabitIcon(habit.icon, habit.habitType);
     return <article className="eq-tl-node" key={habit.id}>
-      <div className="eq-tl-spine-card" data-upcoming={isUpcoming}>
+      <div className="eq-tl-spine-card" data-upcoming={isUpcoming} style={habitColorStyle(habit.color)}>
         <div className="eq-tl-between">
           <button type="button" className="eq-tl-identity" onClick={() => onEdit(habit)}>
             <span className="eq-tl-habit-icon"><Icon size={15} aria-hidden="true" /></span>
@@ -29,7 +30,7 @@ export function TimelineSpine({ entries, todayKey, onEdit, onArchive }: {
           </button>
           <div className="eq-tl-actions">
             {isUpcoming ? <span className="eq-tl-badge" data-tone="rose">{formatStartsInDays(progress.daysUntilStart)}</span>
-              : <span className="eq-tl-badge">منجز <bdi dir="ltr">{progress.completedSoFar}/{progress.scheduledSoFar}</bdi></span>}
+              : <span className="eq-tl-badge">منجز <bdi dir="ltr">{progress.completedSoFar}/{progress.scheduledSoFar}{progress.overallPercentage === null ? '' : ` · ${progress.overallPercentage}%`}</bdi></span>}
             <button type="button" className="eq-tl-action" aria-label={'أرشفة عادة ' + habit.title} onClick={() => onArchive(habit.id)}>
               <Archive size={15} aria-hidden="true" />
             </button>

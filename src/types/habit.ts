@@ -8,6 +8,7 @@ export interface Habit {
   title: string;
   note: string;
   habitType: HabitType;
+  dailyTarget?: number;
   icon: string;
   color: string;
   cadenceType: CadenceType;
@@ -32,6 +33,14 @@ export type HabitFormInput = Omit<Habit, 'id' | 'archived' | 'order'>;
 
 /** Map of `${habitId}_${YYYY-MM-DD}` -> true when completed */
 export type HabitLogsMap = Record<string, boolean>;
+
+export interface HabitDayProgress {
+  count: number;
+  target: number;
+}
+
+/** A zero count retains the day's target and prevents stale progress from being restored. */
+export type HabitProgressMap = Record<string, HabitDayProgress>;
 
 /** Map of `${habitId}_${YYYY-MM-DD}` -> true when excused (freeze/sick/travel day) */
 export type HabitExcusesMap = Record<string, boolean>;
@@ -59,6 +68,7 @@ export interface DaySummary {
   isFuture: boolean;
   scheduledCount: number;
   completedCount: number;
+  contribution: number;
   excusedCount: number;
   completedColors: string[];
 }
@@ -69,6 +79,8 @@ export interface HabitWeekBreakdown {
   elapsedCompleted: number;
   elapsedExcused: number;
   elapsedPercentage: number | null;
+  contribution: number;
+  progress: HabitProgressMap;
   fullWeekScheduled: number;
   cells: Record<string, CellStatus>;
 }
@@ -100,6 +112,7 @@ export interface HabitDurationProgress {
 }
 
 export interface MonthlyDayCell {
+  countedHabits?: { habit: Habit; entry: HabitDayProgress }[];
   dateKey: string;
   dayNumber: number;
   weekdayIndex: number;
@@ -182,6 +195,7 @@ export const ARABIC_MONTHS = [
 ] as const;
 
 export const HABIT_CONSTRAINTS = {
+  maxDailyTarget: 50,
   titleMinLength: 1,
   titleMaxLength: 80,
   noteMaxLength: 200,

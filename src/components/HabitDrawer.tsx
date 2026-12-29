@@ -1,3 +1,4 @@
+import { getDailyTarget, isBinaryHabit, isDailyTarget } from '../utils/habitProgress';
 import React, { useState } from 'react';
 import { Archive, Bell, CalendarDays, ChevronDown, StickyNote, Target, Trash2 } from 'lucide-react';
 import {
@@ -14,6 +15,7 @@ import {
   addDays,
   computeEndDateForDuration,
   formatArabicShortDate,
+  getHabitLifecycleState,
   getWeekDateKeys,
   getWeekStartKey,
   isHabitScheduledOnDate,
@@ -39,6 +41,8 @@ import { QuitShieldIcon } from './QuitShieldIcon';
 export interface HabitDrawerProps {
   open: boolean;
   editingHabit: Habit | null;
+  linkedSmleId?: string;
+  habits?: readonly Habit[];
   todayKey: string;
   onClose: () => void;
   onSave: (input: HabitFormInput, editingId?: string) => Promise<void>;
@@ -46,7 +50,22 @@ export interface HabitDrawerProps {
   onDelete?: (habitId: string) => Promise<void>;
 }
 
-function makeInitialForm(editingHabit: Habit | null, todayKey: string): HabitFormInput {
+const DEFAULT_QUIT_COLOR = '#0F8A5F';
+
+function pickBuildColor(habits: readonly Habit[], todayKey: string): string {
+  const counts = new Map<string, number>();
+  for (const habit of habits) {
+    if (getHabitLifecycleState(habit, todayKey) !== 'active') continue;
+    const color = habit.color.toLowerCase();
+    counts.set(color, (counts.get(color) ?? 0) + 1);
+  }
+  const usage = HABIT_PALETTE.map(({ hex }) => counts.get(hex.toLowerCase()) ?? 0);
+  const min = Math.min(...usage);
+  const choices = HABIT_PALETTE.filter((_, index) => usage[index] === min);
+  return choices[Math.floor(Math.random() * choices.length)].hex;
+}
+
+function makeInitialForm(editingHabit: Habit | null, todayKey: string, buildColor: string): HabitFormInput {
   if (editingHabit) {
     return {
       title: editingHabit.title,
@@ -69,7 +88,7 @@ function makeInitialForm(editingHabit: Habit | null, todayKey: string): HabitFor
     note: '',
     habitType: 'build',
     icon: 'target',
-    color: HABIT_PALETTE[0].hex,
+    color: buildColor,
     cadenceType: 'daily',
     everyOtherOffset: 0,
     weekdays: [0, 2, 4, 6],
@@ -83,13 +102,18 @@ function makeInitialForm(editingHabit: Habit | null, todayKey: string): HabitFor
 
 function HabitDrawerInner({
   editingHabit,
+  linkedSmleId,
+  habits = [],
   todayKey,
   onClose,
   onSave,
   onArchive,
   onDelete,
 }: Omit<HabitDrawerProps, 'open'>) {
-  const [form, setForm] = useState<HabitFormInput>(() => makeInitialForm(editingHabit, todayKey));
+  const [buildColor] = useState(() => editingHabit?.color ?? pickBuildColor(habits, todayKey));
+  const [hasUserChosenColor, setHasUserChosenColor] = useState(Boolean(editingHabit));
+  const [form, setForm] = useState<HabitFormInput>(() => makeInitialForm(editingHabit, todayKey, buildColor));
+  const [dailyTargetInput, setDailyTargetInput] = useState(() => String(editingHabit ? getDailyTarget(editingHabit, linkedSmleId) : 1));
   const [intervalDaysInput, setIntervalDaysInput] = useState<string>(() =>
     String(editingHabit?.intervalDays || 2)
   );
@@ -104,6 +128,17 @@ function HabitDrawerInner({
     readNotificationPermissionState()
   );
   const [notifMessage, setNotifMessage] = useState<string | null>(null);
+
+  const countable = !isBinaryHabit({ habitType: form.habitType, id: editingHabit?.id }, linkedSmleId);
+  const enteredTarget = Number(dailyTargetInput);
+  const previewTarget = countable && isDailyTarget(enteredTarget) ? enteredTarget : 1;
+  const setTargetInput = (value: string) => {
+    setDailyTargetInput(value);
+    setErrors(({ dailyTarget: _error, ...rest }) => rest);
+  };
+  const stepTarget = (delta: number) => setTargetInput(String(
+    Math.min(HABIT_CONSTRAINTS.maxDailyTarget, Math.max(1, previewTarget + delta)),
+  ));
 
   const previewHabit: Habit = {
     id: 'preview',
@@ -132,10 +167,7 @@ function HabitDrawerInner({
           : habitType === 'build' && prev.icon === 'shield-check'
             ? 'target'
             : prev.icon,
-      color:
-        habitType === 'quit' && prev.color === HABIT_PALETTE[0].hex
-          ? HABIT_PALETTE[2].hex
-          : prev.color,
+      color: hasUserChosenColor ? prev.color : habitType === 'quit' ? DEFAULT_QUIT_COLOR : buildColor,
     }));
     if (habitType === 'quit') setIconCategory('quit');
   };
@@ -187,7 +219,7 @@ function HabitDrawerInner({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    let candidateForm = form;
+    let candidateForm = { ...form, dailyTarget: countable ? enteredTarget : 1 };
     const validationErrors = validateHabitFormInput(candidateForm);
 
     if (form.cadenceType === 'every_n_days') {
@@ -201,7 +233,7 @@ function HabitDrawerInner({
       ) {
         validationErrors.intervalDays = `الفترة بين الأيام يجب أن تكون بين ${HABIT_CONSTRAINTS.minIntervalDays} و ${HABIT_CONSTRAINTS.maxIntervalDays} يوماً.`;
       } else {
-        candidateForm = { ...form, intervalDays: parsedInterval };
+        candidateForm = { ...candidateForm, intervalDays: parsedInterval };
         delete validationErrors.intervalDays;
       }
     }
@@ -356,6 +388,7 @@ function HabitDrawerInner({
       <form
         id="habit-editor-form"
         onSubmit={handleSubmit}
+        noValidate
         className="eq-h-form"
         data-testid="habit-drawer"
       >
@@ -387,6 +420,7 @@ function HabitDrawerInner({
                 >
                   {form.habitType === 'quit' ? 'قطع عادة · ' : ''}
                   {scheduledDaysCount} أيام بالأسبوع
+                  {previewTarget > 1 && ` · ${previewTarget.toLocaleString('ar-u-nu-arab')} مرات في اليوم`}
                   {form.reminderTime ? ` · 🔔 ${form.reminderTime}` : ''}
                 </div>
               </div>
@@ -434,6 +468,21 @@ function HabitDrawerInner({
             <span>قطع عادة</span>
           </button>
         </div>
+
+        {countable && <div className="eq-h-target-field">
+          <label htmlFor="habit-daily-target">عدد المرات في اليوم</label>
+          <div className="eq-h-target-stepper">
+            <button type="button" className="eq-h-mini-act" disabled={previewTarget <= 1}
+              aria-label="تقليل الهدف اليومي" onClick={() => stepTarget(-1)}>−</button>
+            <input id="habit-daily-target" type="number" min={1} max={HABIT_CONSTRAINTS.maxDailyTarget}
+              inputMode="numeric" step={1} value={dailyTargetInput} aria-invalid={Boolean(errors.dailyTarget)}
+              aria-describedby={errors.dailyTarget ? 'habit-target-error' : undefined}
+              onChange={event => setTargetInput(event.target.value)} />
+            <button type="button" className="eq-h-mini-act" disabled={previewTarget >= HABIT_CONSTRAINTS.maxDailyTarget}
+              aria-label="زيادة الهدف اليومي" onClick={() => stepTarget(1)}>+</button>
+          </div>
+          {errors.dailyTarget && <p id="habit-target-error" role="alert">{errors.dailyTarget}</p>}
+        </div>}
 
         {/* 3. Compact Icon Picker + Name Input Row */}
         <div className="space-y-2">
@@ -562,6 +611,7 @@ function HabitDrawerInner({
                 className={`eq-h-c-swatch ${active ? 'active' : ''}`}
                 style={{ backgroundColor: swatch.hex }}
                 onClick={() => {
+                  setHasUserChosenColor(true);
                   setForm((prev) => ({ ...prev, color: swatch.hex }));
                   if (errors.color) setErrors((prev) => ({ ...prev, color: '' }));
                 }}

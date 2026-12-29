@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { AnkiAddNoteModal } from '../components/AnkiAddNoteModal.tsx';
 import { AnkiCardEditor, formatAttachmentMeta, partitionEditFields } from '../components/AnkiCardEditor.tsx';
+import { readActiveFormats } from '../components/AnkiRichTextEditor.tsx';
 import { AnkiDeckPicker } from '../components/AnkiDeckPicker.tsx';
 import { AnkiImageLightbox } from '../components/AnkiImageLightbox.tsx';
 import { AnkiIoEditor } from '../components/AnkiIoEditor.tsx';
@@ -60,6 +61,116 @@ import {
 import { prepareAttachment, sha256 } from './ankiMedia.ts';
 import { createPreviewState } from './ankiPreview.ts';
 import { cardContent } from './ankiRender.ts';
+
+// Small DOM fixture for exercising the editor's range handling in the Node suite.
+interface FormatNode {
+  nodeType: 1 | 3;
+  tagName?: string;
+  data?: string;
+  childNodes: FormatNode[];
+  parentNode: FormatNode | null;
+  style: Partial<CSSStyleDeclaration>;
+  isConnected: boolean;
+  contains(other: FormatNode): boolean;
+}
+
+function makeFormatNode(tagOrText: string, children?: FormatNode[], style: Partial<CSSStyleDeclaration> = {}): FormatNode {
+  const node: FormatNode = {
+    nodeType: children ? 1 : 3,
+    tagName: children ? tagOrText.toUpperCase() : undefined,
+    data: children ? undefined : tagOrText,
+    childNodes: children ?? [],
+    parentNode: null,
+    style,
+    isConnected: true,
+    contains(other: FormatNode): boolean {
+      return other === node || node.childNodes.some(child => child.contains(other));
+    },
+  };
+  for (const child of node.childNodes) child.parentNode = node;
+  return node;
+}
+
+function readSelectionFormats(start: FormatNode, startOffset: number, end = start, endOffset = startOffset, root = start) {
+  const texts = (node: FormatNode): FormatNode[] => node.nodeType === 3 ? [node] : node.childNodes.flatMap(texts);
+  const textNodes = texts(root);
+  const nodeLength = (node: FormatNode) => texts(node).reduce((length, text) => length + (text.data?.length ?? 0), 0);
+  const position = (node: FormatNode): number => {
+    const parent = node.parentNode;
+    return parent ? position(parent) + parent.childNodes.slice(0, parent.childNodes.indexOf(node))
+      .reduce((length, child) => length + nodeLength(child), 0) : 0;
+  };
+  const point = (node: FormatNode, offset: number) => position(node) + (node.nodeType === 3 ? offset
+    : node.childNodes.slice(0, offset).reduce((length, child) => length + nodeLength(child), 0));
+  const editor = Object.assign(root, { ownerDocument: {
+    defaultView: { getComputedStyle: (node: FormatNode) => ({ textDecorationLine: '', ...node.style }) },
+    createTreeWalker: (ancestor: FormatNode) => {
+      const descendants = textNodes.filter(node => node !== ancestor && ancestor.contains(node));
+      let index = 0;
+      return { root: ancestor, nextNode: () => descendants[index++] ?? null };
+    },
+  } });
+  const range = {
+    startContainer: start, startOffset, endContainer: end, endOffset,
+    commonAncestorContainer: start.contains(end) ? start : root,
+    collapsed: start === end && startOffset === endOffset,
+    intersectsNode: (node: FormatNode) => point(start, startOffset) < position(node) + nodeLength(node)
+      && point(end, endOffset) > position(node),
+  };
+  const { bold, italic, underline } = readActiveFormats(editor as unknown as HTMLElement, range as unknown as Range);
+  return { bold, italic, underline };
+}
+
+describe('Anki rich-text formatting selection state', () => {
+  const all = { bold: true, italic: true, underline: true };
+  const none = { bold: false, italic: false, underline: false };
+  const orders = ['biu', 'bui', 'ibu', 'iub', 'ubi', 'uib'].map(order => [...order]);
+  for (const tags of [...orders, ['strong', 'em', 'u'], ['span', 'span', 'span']]) {
+    it(`reads every nested format at the outer ${tags.join('/')} boundary`, () => {
+      const styles = tags[0] === 'span' ? [{ fontWeight: '700' }, { fontStyle: 'italic' }, { textDecoration: 'underline' }] : [];
+      const text = makeFormatNode('sample');
+      const outer = tags.reduceRight((node, tag, index) => makeFormatNode(tag, [node], styles[index]), text);
+      const root = makeFormatNode('div', [outer]);
+      assert.deepEqual(readSelectionFormats(outer, 0, outer, 1, root), all);
+    });
+  }
+
+  it('uses nested insertion formatting at a text caret, element boundary, and end of the editor', () => {
+    const text = makeFormatNode('sample');
+    const underline = makeFormatNode('u', [text]);
+    const bold = makeFormatNode('b', [makeFormatNode('i', [underline])]);
+    const root = makeFormatNode('div', [bold]);
+    assert.deepEqual(readSelectionFormats(text, 0, text, 0, root), all);
+    assert.deepEqual(readSelectionFormats(bold, 0, bold, 0, root), all);
+    assert.deepEqual(readSelectionFormats(root, 1, root, 1, root), all);
+  });
+
+  it('reports only formats shared by the entire selected text despite partial browser state', t => {
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: { queryCommandState: () => true } });
+    t.after(() => { Reflect.deleteProperty(globalThis, 'document'); });
+    const one = makeFormatNode('one');
+    const two = makeFormatNode(' two');
+    const bold = makeFormatNode('b', [makeFormatNode('i', [one]), two]);
+    const root = makeFormatNode('div', [bold]);
+    assert.deepEqual(readSelectionFormats(one, 0, two, 4, root), { ...none, bold: true });
+    assert.deepEqual(readSelectionFormats(one, 0, two, 1, root), { ...none, bold: true, italic: true });
+  });
+
+  it('ignores empty and whitespace-only text between fully formatted segments', () => {
+    const segment = (text: string) => makeFormatNode('u', [makeFormatNode('i', [makeFormatNode('b', [makeFormatNode(text)])])]);
+    const root = makeFormatNode('div', [segment('one'), makeFormatNode(''), makeFormatNode(' \n '), segment('two')]);
+    assert.deepEqual(readSelectionFormats(root, 0, root, 4), all);
+  });
+
+  it('reports no formats for plain text even when browser command state is stale', t => {
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: { queryCommandState: () => true } });
+    t.after(() => { Reflect.deleteProperty(globalThis, 'document'); });
+    const text = makeFormatNode('plain');
+    const root = makeFormatNode('div', [text]);
+    assert.deepEqual(readSelectionFormats(root, 0, root, 1), none);
+    assert.deepEqual(readSelectionFormats(text, 1, text, 1, root), none);
+  });
+});
 
 function makeWordCard(overrides: Partial<RichAnkiCard> = {}): RichAnkiCard {
   return {
@@ -359,9 +470,9 @@ describe('Phase 2 Anki UI components', () => {
         run={() => {}}
       />,
     );
-    assert.match(basicHtml, /role="dialog"[^>]*aria-modal="true"[^>]*data-testid="anki-add-note-modal"/);
+    assert.match(basicHtml, /<dialog[^>]*data-testid="anki-add-note-modal"[^>]*aria-labelledby="anki-add-note-title"/);
     assert.match(basicHtml, /إضافة ملاحظة جديدة/);
-    assert.match(basicHtml, /data-testid="anki-new-note-deck"/);
+    assert.match(basicHtml, /<button[^>]*data-testid="anki-new-note-deck-picker-trigger"/);
     assert.match(basicHtml, /data-testid="anki-new-note-model"/);
     assert.match(basicHtml, /data-testid="anki-new-note"/);
     assert.match(basicHtml, /name="Front"/);
@@ -623,7 +734,7 @@ describe('Phase 2 Anki UI components', () => {
     assert.equal(jsScheme, '••••');
   });
 
-  it('B2: AnkiAddNoteModal sets tabIndex=-1, dir="auto" on deck select, and disables submit in dry-run mode', () => {
+  it('B2: Add Note labels the deck picker and disables submit in dry-run mode', () => {
     const html = renderToStaticMarkup(
       <AnkiAddNoteModal
         open
@@ -636,10 +747,38 @@ describe('Phase 2 Anki UI components', () => {
         run={() => {}}
       />,
     );
-    assert.match(html, /tabindex="-1"[^>]*role="dialog"/);
-    assert.match(html, /dir="auto"[^>]*data-testid="anki-new-note-deck"/);
+    assert.match(html, /data-testid="anki-new-note-deck-picker-trigger"[^>]*title="Medicine::Cardiology"/);
+    assert.match(html, /dir="auto">Cardiology<\/span>/);
     assert.match(html, /data-testid="anki-add-note-dry-run-notice"/);
     assert.match(html, /disabled=""[^>]*data-testid="anki-add-note-submit-btn"/);
+  });
+
+  it('Phase 3A #9: Add Note opens a native modal and allows nested overlays to consume Escape', () => {
+    const modal = readFileSync(resolve('src/components/AnkiAddNoteModal.tsx'), 'utf8');
+    const native = readFileSync(resolve('src/components/ui/NativeModal.tsx'), 'utf8');
+    const floating = readFileSync(resolve('src/components/ui/FloatingPopover.tsx'), 'utf8');
+    assert.match(modal, /<NativeModal/);
+    assert.doesNotMatch(modal, /addEventListener\('keydown'/);
+    assert.match(native, /element\.showModal\(\)/);
+    assert.match(native, /createPortal\(content, document\.body\)/);
+    assert.match(native, /acquireBodyScrollLock\(\)/);
+    assert.match(native, /onCancel=.*[\s\S]*event\.target !== event\.currentTarget \|\| event\.defaultPrevented/);
+    assert.match(floating, /if \(dialog !== targetDialog\) return;\s*dismissOnEscape\(event/);
+    assert.match(floating, /dialog\?\.addEventListener\('cancel', cancel, true\)/);
+  });
+
+  it('Phase 3A #7: Add Note uses real deck IDs and preserves the selection independently of the model', () => {
+    const modal = readFileSync(resolve('src/components/AnkiAddNoteModal.tsx'), 'utf8');
+    const picker = readFileSync(resolve('src/components/AnkiDeckPicker.tsx'), 'utf8');
+    assert.match(modal, /store\.noteDecks\.map\(\(\{ id, name \}\)/);
+    assert.match(modal, /normalizeDeckPath\(name\)/);
+    assert.match(modal, /find\(deck => deck\.id === deckId\)/);
+    assert.match(modal, /showAll=\{false\}[\s\S]*canSelectDeck=\{path => deckIdsByPath\.has\(path\)\}/);
+    assert.match(modal, /const id = deckIdsByPath\.get\(path\);\s*if \(id === undefined\) return;[\s\S]*setDeckId\(id\)/);
+    assert.match(modal, /setFormError\(''\);\s*\}, \[modelId\]\);/);
+    assert.match(picker, /!selectable \? \([\s\S]*aria-expanded=\{isExpanded\}[\s\S]*selectable && <button\s+type="button"\s+role="option"/);
+    assert.match(picker, /showAll && <button[\s\S]*testIdPrefix\}-option-all/);
+    assert.match(picker, /!window\.matchMedia\('\(pointer: coarse\)'\)\.matches/);
   });
 
   it('B3: AnkiIoViewer keyboard guard suppresses shortcuts when any [role="dialog"] is open', () => {
@@ -1652,7 +1791,8 @@ describe('Phase 1 Redesign: 3-Way Theme, Pure Focus, Graphite Dark Frame, Cloze 
     assert.ok(floating.includes('dismissOnEscape(event'));
     assert.ok(floating.includes('trigger.focus({ preventScroll: true })'));
     assert.ok(floating.includes('window.visualViewport'));
-    assert.match(floating, /createPortal\([\s\S]+document\.body/);
+    assert.match(floating, /portalContainer \?\? anchor\.current\?\.closest\('dialog\[open\]'\) \?\? document\.body/);
+    assert.match(floating, /createPortal\([\s\S]+container,/);
     for (const name of ['AnkiFilterPopover', 'AnkiFlagPopover', 'AnkiLecturePopover', 'AnkiDeckPicker']) {
       const path = name === 'AnkiDeckPicker' ? 'src/components/' : 'src/components/anki/';
       assert.match(readFileSync(resolve(path + name + '.tsx'), 'utf8'), /<FloatingPopover/);

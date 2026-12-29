@@ -64,6 +64,7 @@ export interface SubmitReviewResult {
   updatedLecture: LectureTopic;
   retrievedTodayAfter: number;
   reachedGoal: boolean;
+  crossedGoal: boolean;
 }
 
 function generateLectureId(): string {
@@ -418,6 +419,7 @@ export function useSmleStore(_user: EqaaAccountUser | null, _authReady: boolean,
       const nextList = currentLectures.map((l) => (l.id === target.id ? updatedLecture : l));
       const retrievedTodayAfter = countRetrievedToday(nextList, todayKey);
       const reachedGoal = retrievedTodayAfter >= currentSettings.dailyLectureGoal;
+      const crossedGoal = reachedGoal && countRetrievedToday(currentLectures, todayKey) < currentSettings.dailyLectureGoal;
 
       changeLocalState((prev) => ({
         ...prev,
@@ -434,6 +436,7 @@ export function useSmleStore(_user: EqaaAccountUser | null, _authReady: boolean,
         updatedLecture,
         retrievedTodayAfter,
         reachedGoal,
+        crossedGoal,
       };
     },
     [changeLocalState, todayKey]

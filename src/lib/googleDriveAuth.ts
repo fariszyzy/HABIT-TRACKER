@@ -1002,7 +1002,8 @@ export async function connectGoogleDriveInteractive(options?: {
   }
 }
 
-export async function markDriveTokenExpired(): Promise<void> {
+export async function markDriveTokenExpired(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return;
   if (currentState.status === 'disconnected') return;
   clearExpiryTimer();
   abortController?.abort();
@@ -1013,15 +1014,15 @@ export async function markDriveTokenExpired(): Promise<void> {
     accessToken: null,
   });
   const db = await getDb();
-  if (db && hasAccount) {
-    await persistSession({
+  if (db && hasAccount && !signal?.aborted) {
+    await db.saveDriveAuthSession({
       accessToken: '',
       expiresAt: 0,
       userDisplayName: currentState.userDisplayName,
       userEmail: currentState.userEmail,
       connectedAt: currentState.connectedAt ?? deps.now(),
       source: currentState.source ?? 'gis',
-    }, db);
+    }, signal).catch(() => {});
   }
 }
 

@@ -87,3 +87,20 @@ test('Timeline journal uses the account/date draft for rejected saves and retrie
   source.drafts.acknowledge(draftKey, notes[todayKey]);
   assert.equal(source.drafts.get(draftKey)?.status, 'clean');
 });
+
+test('Month Folio, Spine, and Journal scope different habit colors to their own entries', () => {
+  const teal = { ...active, color: '#0B7A8A' };
+  const bothLogs = { ...logs, [makeLogKey(teal.id, '2026-02-01')]: true, [makeLogKey(teal.id, todayKey)]: true };
+  const source = journal({ notes: { '2026-02-01': 'مذكرة' } });
+  const habits = [ongoing, teal];
+  const html = renderToStaticMarkup(<TimelineView {...{ habits, todayKey }} archivedHabits={[]} logs={bothLogs}
+    excuses={{}} journal={source} archiveOpen={false} onArchiveOpenChange={noAction} onEdit={noAction}
+    onArchive={noAction} onRestoreArchived={noAction} onDeleteArchived={noAction} onInspectDay={noAction} />);
+  assert.match(html, /class="eq-tl-spine-card"[^>]+--eq-tl-habit-color:#0B7A8A/);
+  assert.match(html, /class="eq-tl-rank"[^>]+--eq-tl-habit-color:#0B7A8A/);
+  assert.doesNotMatch(html, /class="eq-tl-(?:archive-link|folio-head)"[^>]+--eq-tl-habit-color/);
+  const journalHtml = renderToStaticMarkup(<JournalLog {...{ habits, source, todayKey }} logs={bothLogs}
+    excuses={{}} monthKey="2026-02" onInspectDay={noAction} />);
+  assert.match(journalHtml, /role="img"[^>]+--eq-tl-habit-color:#2557D6/);
+  assert.match(journalHtml, /role="img"[^>]+--eq-tl-habit-color:#0B7A8A/);
+});

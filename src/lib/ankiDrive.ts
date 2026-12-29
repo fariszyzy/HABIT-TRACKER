@@ -155,17 +155,27 @@ export class DriveError extends Error {
 const validId = (value: string) => /^[a-zA-Z0-9_-]+$/.test(value);
 
 export class AnkiDrive {
-  constructor(private token: DriveToken, private signal?: AbortSignal) {}
+  constructor(private token: DriveToken, readonly signal?: AbortSignal, private checkMode?: () => void) {}
+
+  assertActive() {
+    this.signal?.throwIfAborted();
+    this.checkMode?.();
+  }
 
   private async call<T>(url: URL, options: RequestInit = {}): Promise<T> {
     if (Date.now() >= this.token.expiresAt) throw new DriveError(401);
     const headers = new Headers(options.headers);
     headers.set('Authorization', 'Bearer ' + this.token.value);
     const timeout = AbortSignal.timeout(60_000);
+    this.assertActive();
     const response = await fetch(url, {
       ...options, headers, cache: 'no-store', redirect: 'error', credentials: 'omit',
       signal: this.signal ? AbortSignal.any([this.signal, timeout]) : timeout,
-    }).catch(cause => { throw new Error('تعذّر الاتصال بـ Drive. بقيت التغييرات محفوظة على هذا الجهاز.', { cause }); });
+    }).catch(cause => {
+      this.assertActive();
+      throw new Error('تعذّر الاتصال بـ Drive. بقيت التغييرات محفوظة على هذا الجهاز.', { cause });
+    });
+    this.assertActive();
     if (!response.ok) throw new DriveError(response.status);
     return response.json() as Promise<T>;
   }
@@ -310,6 +320,7 @@ export class AnkiDrive {
     const url = new URL(driveApi + '/files/' + id);
     url.searchParams.set('alt', 'media');
     const timeout = AbortSignal.timeout(60_000);
+    this.assertActive();
     const response = await fetch(url, {
       headers: { Authorization: 'Bearer ' + this.token.value },
       cache: 'no-store',
@@ -432,18 +443,23 @@ export function eventManifest(
 }
 
 export async function backupPending(db: AnkiDb, drive: AnkiDrive, profile: string) {
+  drive.assertActive();
   const queue = (await db.queue(profile)).filter(row => row.status === 'pending');
   if (!queue.length) return;
   const root = await drive.resolveRoot(await db.rootHint());
+  drive.assertActive();
   const [pendingId, mediaFolderId, device] = await Promise.all([
-    drive.child(root, 'pending'), drive.child(root, 'pending_media'), db.deviceId(),
+    drive.child(root, 'pending'), drive.child(root, 'pending_media'), db.deviceId(drive.signal),
   ]);
-  await db.saveRootHint(root);
+  drive.assertActive();
+  await db.saveRootHint(root, drive.signal);
   for (const row of queue) await backupBatch(row);
 
   async function backupBatch(row: QueuedEvent) {
+    drive.assertActive();
     const event = row.event;
     const media = await requiredMedia(db, event);
+    drive.assertActive();
     let reservation = row.drive;
     if (!reservation) {
       const mediaFileIds: Record<string, string> = Object.create(null);
@@ -451,14 +467,16 @@ export async function backupPending(db: AnkiDb, drive: AnkiDrive, profile: strin
         if (mediaFileIds[ref.id]) continue;
         if (ownMediaName(ref.name)) {
           const existing = await drive.existingMedia(mediaFolderId, ref);
-          mediaFileIds[ref.id] = existing ?? await db.reserveDriveMedia(root, mediaFolderId, ref.sha256, await drive.newId());
+          const proposed = existing ?? await drive.newId();
+          drive.assertActive();
+          mediaFileIds[ref.id] = existing ?? await db.reserveDriveMedia(root, mediaFolderId, ref.sha256, proposed, drive.signal);
         } else {
           mediaFileIds[ref.id] = await drive.newId();
         }
       }
-      reservation = await db.reserveDrive(event, {
-        rootId: root, pendingId, mediaFolderId, batchFileId: await drive.newId(), mediaFileIds,
-      });
+      const batchFileId = await drive.newId();
+      drive.assertActive();
+      reservation = await db.reserveDrive(event, { rootId: root, pendingId, mediaFolderId, batchFileId, mediaFileIds }, drive.signal);
     }
     if (reservation.rootId !== root || reservation.pendingId !== pendingId || reservation.mediaFolderId !== mediaFolderId) {
       throw new Error('تغيّر مجلد النسخ بعد بدء النسخ. أعد الاتصال بالمجلد الأصلي.');
@@ -475,6 +493,7 @@ export async function backupPending(db: AnkiDb, drive: AnkiDrive, profile: strin
     }
     const body = new Blob([JSON.stringify(eventManifest(event, device, media, verified))], { type: 'application/json' });
     const batchId = await drive.upload(reservation.batchFileId, pendingId, batchName(event, device), body.type, body);
-    await db.markBackedUp(event, batchId, verified);
+    drive.assertActive();
+    await db.markBackedUp(event, batchId, verified, drive.signal);
   }
 }

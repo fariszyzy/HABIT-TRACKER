@@ -74,5 +74,5 @@ test('PWAInstallGuideModal wires capture-phase Escape dismissal and cleanup', ()
   assert.ok(src.includes("if (event.key !== 'Escape') return;"));
   assert.ok(src.includes('event.stopPropagation();'));
   assert.ok(src.includes("window.addEventListener('keydown', onKeyDown, true);"));
-  assert.ok(src.includes("return () => window.removeEventListener('keydown', onKeyDown, true);"));
+  assert.match(src, /return \(\) => \{\s*window\.removeEventListener\('keydown', onKeyDown, true\);\s*unlock\(\);/);
 });

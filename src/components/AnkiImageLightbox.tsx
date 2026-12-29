@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Minus, Plus, RotateCcw, X } from 'lucide-react';
+import { acquireBodyScrollLock } from '../utils/scrollLock';
 
 export interface LightboxImage {
   src: string;
@@ -33,6 +34,7 @@ export function AnkiImageLightbox({ image, onClose }: AnkiImageLightboxProps) {
     setZoom(1);
     restoreCallbackRef.current = image.restoreFocus;
     lastActiveRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const unlock = acquireBodyScrollLock();
 
     if (dialog && !dialog.open) {
       if (typeof dialog.showModal === 'function') {
@@ -48,6 +50,7 @@ export function AnkiImageLightbox({ image, onClose }: AnkiImageLightboxProps) {
         if (typeof dialog.close === 'function') dialog.close();
         else dialog.removeAttribute('open');
       }
+      unlock();
       const restore = restoreCallbackRef.current;
       restoreCallbackRef.current = undefined;
       const prev = lastActiveRef.current;
@@ -110,7 +113,7 @@ export function AnkiImageLightbox({ image, onClose }: AnkiImageLightboxProps) {
         }}
       >
         {/* Top Controls Bar */}
-        <div className="shrink-0 flex items-center justify-between gap-3 px-4 py-3 sm:px-6 pointer-events-none">
+        <div className="eq-anki-lightbox-controls shrink-0 flex items-center justify-between gap-3 px-4 pb-3 sm:px-6 pointer-events-none">
           <div
             className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-white/15 bg-black/60 px-2 py-1 backdrop-blur-md"
             dir="ltr"
@@ -153,7 +156,7 @@ export function AnkiImageLightbox({ image, onClose }: AnkiImageLightboxProps) {
             data-testid="anki-lightbox-close"
             aria-label="إغلاق الصورة"
             onClick={onClose}
-            className="pointer-events-auto inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/15 bg-black/60 text-white backdrop-blur-md transition-colors hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-[#C9A47B] cursor-pointer"
+            className="pointer-events-auto inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/15 bg-black/60 text-white backdrop-blur-md transition-colors hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-[#C9A47B] cursor-pointer"
           >
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
